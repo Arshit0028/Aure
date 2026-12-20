@@ -1,5 +1,5 @@
 import ComparisonEditor from "./ComparisonEditor.jsx";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -192,6 +192,7 @@ export default function ComparisonDetail() {
   const view = draft || c;
   const totals = useMemo(() => (view ? computeTotals(view) : null), [view]);
 
+  const setL = useCallback((i, fn) => setDraft((d) => ({ ...d, lines: d.lines.map((l, j) => (j === i ? fn(l) : l)) })), []);
   if (loading && !c) return <Skeleton height={420} />;
   if (error && !c) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The comparison could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>;
   if (!c) return null;
@@ -199,7 +200,6 @@ export default function ComparisonDetail() {
   const base = `/procurement/comparisons/${id}`;
   const editing = Boolean(draft);
   const setV = (key, p) => setDraft((d) => ({ ...d, vendors: d.vendors.map((v) => (v.key === key ? { ...v, ...p } : v)) }));
-  const setL = (i, fn) => setDraft((d) => ({ ...d, lines: d.lines.map((l, j) => (j === i ? fn(l) : l)) }));
   const addLine = (heading = "") => setDraft((d) => ({ ...d, lines: [...d.lines, { sno: String(d.lines.length + 1), lotHeading: heading, description: "", quantity: 1, uom: "NOS", item: null, pick: null, quotes: [] }] }));
   const addVendor = () => setDraft((d) => {
     let n = d.vendors.length + 1; while (d.vendors.some((v) => v.key === `V${n}`)) n += 1;

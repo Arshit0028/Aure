@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { Plus, Search, Trash2 } from "lucide-react";
 import { Select } from "../../components/primitives.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
@@ -23,6 +23,7 @@ export default function ComparisonEditor({ draft, totals, setDraft, setV, setL, 
         .some(field => String(field ?? "").toLowerCase().includes(needle)) ? [i] : []
     )) : null);
   };
+  const clearSearch = useCallback(() => { setQuery(""); setResults(null); }, []);
   const matches = lines.map((line, i) => ({line,i})).filter(({i}) => !results || results.has(i));
   const append = () => {
     search("");
@@ -71,43 +72,50 @@ export default function ComparisonEditor({ draft, totals, setDraft, setV, setL, 
     <datalist id="comparison-lot-options">{lotGroups.filter(g => g.heading).map(g => <option key={g.heading} value={g.heading}/>)}</datalist>
     {!matches.length && results && <button type="button" className="btn" onClick={() => search("")}>Clear search</button>}
     <div className="ce-lines">
-      {matches.map(({line:l,i}) => {
-        const patch = values => setL(i,x => ({...x,...values}));
-        return <article key={l._id || "new"+i} className="ce-line" aria-label={"Line "+(i+1)}>
-          <div className="ce-item">
-            <label>Line<input aria-label="S.No" value={l.sno} onChange={e=>patch({sno:e.target.value})}/></label>
-            <label className="ce-desc">Description<textarea rows={2} aria-label={`Line ${i+1} description`} value={l.description} onChange={e=>patch({description:e.target.value})}/></label>
-            <label className="ce-lot">Lot<input list="comparison-lot-options" maxLength={160} placeholder="Ungrouped" aria-label={`Line ${i+1} lot heading`} value={l.lotHeading || ""} onChange={e=>patch({lotHeading:e.target.value})}/></label>
-            <label>Quantity<input type="number" min="0" step="any" value={l.quantity} onChange={e=>patch({quantity:e.target.value})}/></label>
-            <label>Unit<input aria-label="UOM" value={l.uom} onChange={e=>patch({uom:e.target.value.toUpperCase()})}/></label>
-          </div>
-          <details className="ce-meta">
-            <summary>Item details · {l.pick?.sku || "Select Item Master"}{l.catalogueNo && " · "+l.catalogueNo}</summary>
-            <div className="ce-grid">
-              <div>Item Master<ItemPicker value={l.pick} onChange={it=>patch({pick:it?{_id:it._id,sku:it.sku,name:it.name}:null,item:it?._id || null})} placeholder="Search Item Master"/></div>
-              <label>Catalogue / part no.<input aria-label={`Line ${i+1} catalogue number`} maxLength={120} value={l.catalogueNo || ""} onChange={e=>patch({catalogueNo:e.target.value})}/></label>
-              <label>Make<input aria-label={`Line ${i+1} catalogue make`} maxLength={100} value={l.catalogueMake || ""} onChange={e=>patch({catalogueMake:e.target.value})}/></label>
-            </div>
-            <button type="button" className="btn btn--ghost" onClick={()=>{
-              search("");
-              setDraft(d=>({...d,lines:d.lines.filter((_,j)=>j!==i)}));
-            }}><Trash2 size={14}/> Remove line</button>
-          </details>
-          <div className="ce-grid">
-            {vendors.map(v=>{
-              const q=quoteOf(l,v.key);
-              const best=totals.lineL1[i]===v.key;
-              const update=(field,value)=>setL(i,x=>withQuote(x,v.key,field,value));
-              return <section key={v.key} className={"ce-bid"+(best?" is-best":"")}>
-                <strong>{v.name || "New supplier"} {best && <em>L1</em>}</strong>
-                <label>Model / catalogue<input aria-label={`${v.name} PO specification, line ${i+1}`} maxLength={260} value={q?.offer ?? ""} placeholder="Optional" onChange={e=>update("offer",e.target.value)}/></label>
-                <label>Rate ₹<input type="number" min="0" step="any" inputMode="decimal" aria-label={`${v.name} rate, line ${i+1}`} value={q?.rate ?? ""} placeholder="Unquoted" onChange={e=>update("rate",e.target.value)}/></label>
-                <div className="ce-amount"><span>Amount</span><b>{q?.included?"Included":q?.rate!=null && q.rate!==""?inr(Math.round(Number(q.rate)*Number(l.quantity || 0)*100)/100):"—"}</b></div>
-              </section>;
-            })}
-          </div>
-        </article>;
-      })}
+      {matches.map(({line, i}) => (
+        <ComparisonLine key={line._id || "new" + i} i={i} l={line} vendors={vendors}
+          winner={totals.lineL1[i]} setL={setL} setDraft={setDraft} clearSearch={clearSearch} />
+      ))}
     </div>
   </div>;
 }
+
+
+// A keystroke changes one line. Keep unrelated inputs, focus and item pickers intact.
+const ComparisonLine = memo(function ComparisonLine({ i, l, vendors, winner, setL, setDraft, clearSearch }) {
+  const patch = values => setL(i,x => ({...x,...values}));
+  return <article key={l._id || "new"+i} className="ce-line" aria-label={"Line "+(i+1)}>
+    <div className="ce-item">
+      <label>Line<input aria-label="S.No" value={l.sno} onChange={e=>patch({sno:e.target.value})}/></label>
+      <label className="ce-desc">Description<textarea rows={2} aria-label={`Line ${i+1} description`} value={l.description} onChange={e=>patch({description:e.target.value})}/></label>
+      <label className="ce-lot">Lot<input list="comparison-lot-options" maxLength={160} placeholder="Ungrouped" aria-label={`Line ${i+1} lot heading`} value={l.lotHeading || ""} onChange={e=>patch({lotHeading:e.target.value})}/></label>
+      <label>Quantity<input type="number" min="0" step="any" value={l.quantity} onChange={e=>patch({quantity:e.target.value})}/></label>
+      <label>Unit<input aria-label="UOM" value={l.uom} onChange={e=>patch({uom:e.target.value.toUpperCase()})}/></label>
+    </div>
+    <details className="ce-meta">
+      <summary>Item details · {l.pick?.sku || "Select Item Master"}{l.catalogueNo && " · "+l.catalogueNo}</summary>
+      <div className="ce-grid">
+        <div>Item Master<ItemPicker value={l.pick} onChange={it=>patch({pick:it?{_id:it._id,sku:it.sku,name:it.name}:null,item:it?._id || null})} placeholder="Search Item Master"/></div>
+        <label>Catalogue / part no.<input aria-label={`Line ${i+1} catalogue number`} maxLength={120} value={l.catalogueNo || ""} onChange={e=>patch({catalogueNo:e.target.value})}/></label>
+        <label>Make<input aria-label={`Line ${i+1} catalogue make`} maxLength={100} value={l.catalogueMake || ""} onChange={e=>patch({catalogueMake:e.target.value})}/></label>
+      </div>
+      <button type="button" className="btn btn--ghost" onClick={()=>{
+        clearSearch();
+        setDraft(d=>({...d,lines:d.lines.filter((_,j)=>j!==i)}));
+      }}><Trash2 size={14}/> Remove line</button>
+    </details>
+    <div className="ce-grid">
+      {vendors.map(v=>{
+        const q=quoteOf(l,v.key);
+        const best=winner===v.key;
+        const update=(field,value)=>setL(i,x=>withQuote(x,v.key,field,value));
+        return <section key={v.key} className={"ce-bid"+(best?" is-best":"")}>
+          <strong>{v.name || "New supplier"} {best && <em>L1</em>}</strong>
+          <label>Model / catalogue<input aria-label={`${v.name} PO specification, line ${i+1}`} maxLength={260} value={q?.offer ?? ""} placeholder="Optional" onChange={e=>update("offer",e.target.value)}/></label>
+          <label>Rate ₹<input type="number" min="0" step="any" inputMode="decimal" aria-label={`${v.name} rate, line ${i+1}`} value={q?.rate ?? ""} placeholder="Unquoted" onChange={e=>update("rate",e.target.value)}/></label>
+          <div className="ce-amount"><span>Amount</span><b>{q?.included?"Included":q?.rate!=null && q.rate!==""?inr(Math.round(Number(q.rate)*Number(l.quantity || 0)*100)/100):"—"}</b></div>
+        </section>;
+      })}
+    </div>
+  </article>;
+});

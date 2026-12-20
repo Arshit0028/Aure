@@ -1,3 +1,4 @@
+import { isNationalCode, isNemrCode } from '../../tenancy/plantCodes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,8 +178,8 @@ export async function createDocument(lh,{title,subject,size='A4',compactPurchase
   /* The logo as a watermark behind the content of every page — drawn as each page opens. */
   const code = lh?.plant?.code;
   const logo = compactPurchase && lh.plant
-    ? (['NEMR001','NILS002'].includes(code) ? brandAsset('logo',code) : lh.logo)
-    : code==='NILS002' ? brandAsset('logo','NILS002') : (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
+    ? ((isNemrCode(code) || isNationalCode(code)) ? brandAsset('logo',code) : lh.logo)
+    : isNationalCode(code) ? brandAsset('logo',code) : (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
   // Use the same configured NEMR asset in the header if this plant has no separate logo.
   if(lh&&!lh.logo&&logo)lh.logo=logo;
   // Reserve the actual footer height for purchase documents, including a separate

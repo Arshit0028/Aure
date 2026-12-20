@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, ShoppingCart, Factory, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info } from "lucide-react";
+import { Link } from "react-router-dom";
 import { get, post } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney } from "../components/primitives.jsx";
@@ -19,6 +20,10 @@ const n = (v, d = 3) => numberFormat({ maximumFractionDigits: d }).format(Number
 const day = (d) => (d ? new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "—");
 const TABS = [["BUY", "To buy"], ["MAKE", "To make"], ["ALL", "All requirements"]];
 
+// Web Crypto randomUUID can be absent on an internal plant network.
+const submissionKey = () => globalThis.crypto.randomUUID?.()
+  || Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, "0")).join("");
+
 export default function Mrp() {
   const { can } = useAuth();
   const [data, setData] = useState(null);
@@ -31,9 +36,17 @@ export default function Mrp() {
   const [requiredBy, setRequiredBy] = useState("");
   const [msg, setMsg] = useState(null);
 
+  const pending = useRef(null);
+  const sequence = useRef(0);
   const load = async () => {
+    const run = ++sequence.current;
     setBusy(true); setError(null);
-    try { setData(await get("/mrp/plan")); setPicked({}); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    try {
+      const { data: plan } = await get("/mrp/plan");
+      if (run === sequence.current) { setData(plan); setPicked({}); }
+    } catch (e) {
+      if (run === sequence.current) { setError(e.message); setData(null); setPicked({}); }
+    } finally { if (run === sequence.current) setBusy(false); }
   };
   useEffect(() => { load(); }, []);
 
@@ -45,15 +58,22 @@ export default function Mrp() {
   }, [data, tab, q]);
   const chosen = rows.filter((r) => picked[r.item._id]);
   const raise = async () => {
-    setBusy(true); setMsg(null);
+    if (busy || !chosen.length) return;
+    setBusy(true); setMsg(null); setError(null);
     try {
-      const mr = await post("/production/mrp/create-material-request", {
+      const body = {
         requiredBy: requiredBy || undefined,
         lines: chosen.map((r) => ({ item: r.item._id, quantity: r.suggested, free: r.onHand, shortage: r.net })),
+      };
+      const signature = JSON.stringify(body);
+      if (pending.current?.signature !== signature) pending.current = { signature, key: submissionKey() };
+      const { data: mr } = await post("/production/mrp/create-material-request", body, {
+        headers: { "Idempotency-Key": pending.current.key },
       });
+      pending.current = null;
       setMsg(`Requisition ${mr?.number || ""} raised for ${chosen.length} item(s). Purchasing takes it from there.`);
       await load();
-    } catch (e) { setMsg(e.message); } finally { setBusy(false); }
+    } catch (e) { setError(e.message + " Check the request register or retry the same selection."); } finally { setBusy(false); }
   };
   const s = data?.summary;
 
@@ -61,9 +81,12 @@ export default function Mrp() {
     <>
       <PageHeader
         eyebrow="Production"
-        title="MRP planner"
+        title="Supply coverage"
         subtitle="Material Requirements Planning: what the open work orders and sales orders still need, against stock and what is already ordered — and what to buy or make, by when."
-        actions={<button className="btn" onClick={load} disabled={busy}><RefreshCw size={14} /> {busy ? "Calculating…" : "Recalculate"}</button>}
+        actions={<>
+          <Link className="btn btn--ghost" to="/production/mrp">Back to MRP planner</Link>
+          <button className="btn" onClick={load} disabled={busy}><RefreshCw size={14} /> {busy ? "Calculating…" : "Recalculate"}</button>
+        </>}
       />
       <details className="mrp-explain">
         <summary><Info size={14} /> How the plan is worked out</summary>
@@ -74,7 +97,12 @@ export default function Mrp() {
           <li>Nothing is created until you choose lines and raise a requisition.</li>
         </ol>
       </details>
-      {error && <div className="mrp-alert mrp-alert--bad"><AlertTriangle size={14} /> {error}</div>}
+      {error && <div role="alert" className="mrp-alert mrp-alert--bad"><AlertTriangle size={14} /> {error}</div>}
+      {Boolean(data?.coverageReview?.length) && <div role="alert" className="mrp-alert mrp-alert--bad">
+        <strong>Incomplete plan · verify order links</strong>
+        <p>Job components are included. Additional demand on the affected product lines is excluded until the work orders can be matched.</p>
+        {data.coverageReview.map((row, i) => <div key={i}>{row.order} · {row.job} · {n(row.quantity)} to assign</div>)}
+      </div>}
       {!data && !error && <Skeleton height={240} />}
       {s && (
         <div className="mrp-kpis">
@@ -94,7 +122,7 @@ export default function Mrp() {
           {msg && <div className="mrp-alert"><CheckCircle2 size={14} /> {msg}</div>}
 
           {tab === "MAKE" ? (
-            !data.make.length ? <EmptyState title="Nothing to make" body="Every sales order line has a work order or finished stock." /> : (
+            !data.make.length ? <EmptyState title={data.coverageReview?.length ? "Check order links" : "Nothing to make"} body="No additional covered lines to plan." /> : (
               <table className="grid-table mrp-table">
                 <thead><tr><th>Product</th><th className="right">Sales demand</th><th className="right">From stock</th><th className="right">To make</th><th>BOM</th><th>For</th></tr></thead>
                 <tbody>{data.make.map((m) => (
@@ -103,12 +131,12 @@ export default function Mrp() {
                     <td className="right cell-num">{n(m.demand)}</td><td className="right cell-num">{n(m.fromStock)}</td>
                     <td className="right cell-num"><strong>{n(m.make)}</strong></td>
                     <td>{m.bom ? <span className="mono-xs">{m.bom.number} v{m.bom.version}</span> : m.make > 0 ? <span className="mrp-bad">no approved BOM — components not planned</span> : "—"}</td>
-                    <td className="muted">{m.pegs.map((p) => `${p.number} (${n(p.qty)})`).join(", ")}</td>
+                    <td className="muted">{m.pegs.map((p) => `${p.number} · line ${p.line} (${n(p.qty)})`).join(", ")}</td>
                   </tr>))}</tbody>
               </table>
             )
           ) : !rows.length ? (
-            <EmptyState title={tab === "BUY" ? "Nothing to buy" : "No open requirements"} body={tab === "BUY" ? "Stock and open purchase orders cover every open work order and sales order." : "There are no open work orders or uncovered sales orders."} />
+            <EmptyState title={data.coverageReview?.length ? "Review unassigned demand" : tab === "BUY" ? "Nothing to buy" : "No open requirements"} body={data.coverageReview?.length ? "See order links above." : tab === "BUY" ? "No suggestions match the current plan and search." : "There are no open work orders or uncovered sales orders."} />
           ) : (
             <div className="table-wrap">
               <table className="grid-table mrp-table">
@@ -121,21 +149,26 @@ export default function Mrp() {
                   <Fragment key={r.item._id}>
                     <tr className={r.late ? "mrp-late" : ""}>
                       {tab === "BUY" && can("inventory.create", "inventory.update") && <td><input type="checkbox" checked={Boolean(picked[r.item._id])} onChange={(e) => setPicked({ ...picked, [r.item._id]: e.target.checked })} aria-label={`Select ${r.item.sku}`} /></td>}
-                      <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-label="Show the documents behind this line">{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
-                      <td><ItemCell item={r.item} />{r.belowReorder && <div className="mrp-warn">below reorder level</div>}</td>
+                      <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-expanded={Boolean(open[r.item._id])} aria-label={"Show sources for " + r.item.sku}>{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
+                      <td><ItemCell item={r.item} />{r.belowReorder && <div className="mrp-warn">below reorder level of {n(r.reorderLevel)}</div>}</td>
                       <td className="right cell-num">{n(r.demand)} <span className="muted">{r.item.uom}</span></td>
                       <td className="right cell-num">{n(r.onHand)}{r.reserved ? <div className="muted mono-xs">{n(r.reserved)} reserved</div> : null}</td>
                       <td className="right cell-num">{n(r.onOrder) || "—"}</td><td className="right cell-num">{n(r.inQc) || "—"}</td><td className="right cell-num">{n(r.requested) || "—"}</td>
-                      <td className={`right cell-num${r.net > 0 ? " mrp-bad" : ""}`}>{r.net > 0 ? n(r.net) : "—"}</td>
+                      <td className={`right cell-num${(r.shortBy ?? r.net) > 0 ? " mrp-bad" : ""}`}>{(r.shortBy ?? r.net) > 0 ? n(r.shortBy ?? r.net) : "—"}</td>
                       <td className="right cell-num"><strong>{r.suggested ? n(r.suggested) : "—"}</strong>{r.value ? <div className="muted mono-xs">{fmtMoney(r.value)}</div> : null}</td>
                       <td>{day(r.needBy)}</td><td className={r.late ? "mrp-bad" : ""}>{day(r.orderBy)}{r.leadTimeDays ? <div className="muted mono-xs">{r.leadTimeDays} d lead</div> : null}</td>
                       <td className="muted">{r.preferredSupplier || "—"}</td>
                     </tr>
                     {open[r.item._id] && (
                       <tr className="mrp-peg"><td colSpan={13}>
+                        <p><strong>{n(r.unreserved)} unreserved</strong> · {n(r.reserved)} reserved · {n(r.onOrder + r.inQc + r.requested)} expected or requested. Check batch availability before issue.</p>
+                        {r.reorderQty > 0 && <p>Minimum order quantity {n(r.reorderQty)}</p>}
+                        {r.pegs.adjustments?.map(p => <p key={p.id + "-" + p.line}>
+                          {p.number} · line {p.line} · {n(p.closed)} short-closed · {n(p.reopened)} reopened · {n(p.netClosed)} excluded from supply
+                        </p>)}
                         <div className="mrp-peg__grid">
-                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
-                          <div><strong>On order</strong>{r.pegs.onOrder.length ? r.pegs.onOrder.map((p, i) => <div key={i}>{p.number} — {n(p.qty)}{p.supplier ? ` · ${p.supplier}` : ""}{p.date ? ` · due ${day(p.date)}` : ""}</div>) : <div className="muted">none</div>}</div>
+                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number}{p.order && " · " + p.order}{p.line && " · line " + p.line}{p.version != null && " · BOM v" + p.version} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
+                          <div><strong>On order</strong>{r.pegs.onOrder.length ? r.pegs.onOrder.map((p, i) => <div key={i}>{p.number}{p.line && " · line " + p.line} — {n(p.qty)}{p.supplier ? ` · ${p.supplier}` : ""}{p.date ? ` · due ${day(p.date)}` : ""}</div>) : <div className="muted">none</div>}</div>
                           <div><strong>In QC / requested</strong>{[...r.pegs.inQc, ...r.pegs.requested].length ? [...r.pegs.inQc, ...r.pegs.requested].map((p, i) => <div key={i}>{p.type} {p.number} — {n(p.qty)}</div>) : <div className="muted">none</div>}</div>
                         </div>
                       </td></tr>

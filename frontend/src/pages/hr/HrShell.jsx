@@ -88,7 +88,7 @@ const Bars = ({ data }) => {
 export function HrDashboard() {
   const { can } = useAuth();
   const plantAccess = usePlantAccess();
-  const { data: d, loading } = useResource(can("hr.read") ? "/hr/dashboard" : null);
+  const { data: d, loading, error, reload } = useResource(can("hr.read") ? "/hr/dashboard" : null);
   if (!can("hr.read")) return (
     <div className="hr-page">
       <header className="hr-head"><div><h1>Welcome</h1><p className="hr-muted">Your leave and holidays are under <Link to="/hr/me">My space</Link>.</p></div></header>
@@ -96,12 +96,13 @@ export function HrDashboard() {
     </div>
   );
   if (loading && !d) return <div className="hr-page"><div className="hr-skel" /></div>;
+  if (error) return <div className="hr-page" role="alert">HR figures could not be refreshed. <button className="btn" onClick={reload}>Retry</button></div>;
   if (!d) return null;
   const a = d.attendanceToday;
   return (
     <div className="hr-page">
       <header className="hr-head"><div><h1>HR dashboard{plantAccess ? ` · ${plantLabel(plantAccess)}` : ""}</h1><p className="hr-muted">{new Date(`${d.today}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></div>
-        <div className="hr-actions">{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
+        <div className="hr-actions"><Link className="btn" to="/hr/access?exits">Review exit access</Link>{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
       <div className="ms-split">
       <div className="ms-main ms-main--grid">
       <section className="hr-grid hr-grid--stats">
@@ -122,7 +123,7 @@ export function HrDashboard() {
       )}
       <section className="hr-grid hr-grid--3">
         <div className="hr-card"><h2>Pending leave</h2>
-          {d.pendingLeave.items.length ? <ul className="hr-list">{d.pendingLeave.items.map((l) => <li key={l._id}><span>{l.employee?.name} <small>{l.employee?.code}</small></span><span className="hr-muted">{l.typeCode} · {l.from}{l.to !== l.from ? ` → ${l.to}` : ""} · {l.days} d</span></li>)}</ul> : <p className="hr-muted">Nothing waiting.</p>}
+          {d.pendingLeave.items.length ? <ul className="hr-list">{d.pendingLeave.items.map((l) => <li key={l._id}><span>{l.employee?.name} <small>{l.employee?.code}</small></span><span className="hr-muted">{l.typeCode} · {l.from}{l.to !== l.from ? ` → ${l.to}` : ""} · {l.days} d{l.waitingDays != null && <small> · Waiting {l.waitingDays} full days</small>}</span></li>)}</ul> : <p className="hr-muted">Nothing waiting.</p>}
           <Link to="/hr/leave" className="hr-link">Open leave queue →</Link>
         </div>
         <div className="hr-card"><h2><Cake size={15} /> Birthdays · next 2 weeks</h2>
@@ -132,7 +133,8 @@ export function HrDashboard() {
         </div>
         <div className="hr-card"><h2><Hourglass size={15} /> Probation ending · 30 days</h2>
           {d.probationEnding.length ? <ul className="hr-list">{d.probationEnding.map((b) => <li key={b._id}><Link to={`/hr/employees/${b._id}`}>{b.name}</Link><span className="hr-muted">{b.date.split("-").reverse().join("/")}</span></li>)}</ul> : <p className="hr-muted">None.</p>}
-          {d.documentsExpiring > 0 && <p className="hr-warn"><FileWarning size={14} /> {d.documentsExpiring} employee document(s) expire within 30 days.</p>}
+          {d.documentsExpiring === null && <p className="hr-warn">Document expiry check unavailable. Check the register.</p>}
+          {d.documentsExpiring > 0 && <p className="hr-warn"><FileWarning size={14} /> {d.documentsExpiring} employee document(s) overdue or expiring within 30 days.</p>}
         </div>
       </section>
       <section className="hr-grid hr-grid--3">

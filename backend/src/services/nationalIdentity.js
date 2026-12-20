@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
-import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
-import { currentPlantScope } from '../tenancy/plantScope.js';
+import { NATIONAL_CODES } from '../tenancy/plantCodes.js';
+import { shopfloorPlantIds } from './shopfloorPlants.js';
+import { currentPlantScope, getRequestStore } from '../tenancy/plantScope.js';
 
 export const NATIONAL_NAME='National Enterprises';
 export const NATIONAL_DOMAIN='nationalgroupinc.com';
@@ -17,7 +18,11 @@ export async function nationalPlantId(plant){
  const id=plant?._id||plant;
  if(!mongoose.isValidObjectId(String(id)))return null;
  const P=mongoose.models.Plant;if(!P)return null;
- const row=await P.collection.findOne({_id:new mongoose.Types.ObjectId(String(id)),code:NATIONAL_CODE},{projection:{_id:1}});
+ // Reject a second active alias before choosing a shared sender profile.
+ const { national } = await shopfloorPlantIds(getRequestStore());
+ if (national && String(national) === String(id)) return national;
+ // An inactive plant's historical document must retain its own identity.
+ const row=await P.collection.findOne({_id:new mongoose.Types.ObjectId(String(id)),code:{$in:NATIONAL_CODES},isActive:false},{projection:{_id:1}});
  return row?._id||null;
 }
 export const isNationalPlant=async plant=>Boolean(await nationalPlantId(plant));
@@ -31,6 +36,6 @@ export async function mailHistoryPlantFilter(){
  }
  if(scope?.ids?.length===0)return {_id:{$in:[]}};
  const P=mongoose.models.Plant;
- const national=P?await P.collection.findOne({code:NATIONAL_CODE},{projection:{_id:1}}):null;
- return national?{plant:{$ne:national._id}}:{};
+ const ids=P?await P.collection.distinct('_id',{code:{$in:NATIONAL_CODES}}):[];
+ return ids.length?{plant:{$nin:ids}}:{};
 }

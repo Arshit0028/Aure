@@ -1,3 +1,4 @@
+import { isNationalCode, isWorkspaceCode } from "../../lib/plantCodes.js";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get, post, getWorkingPlant } from '../../api/client.js';
@@ -167,7 +168,7 @@ export default function AccessControl() {
   };
 
   const currentPlantAccess = selected ? plantAccess[String(selected._id)] || null : null;
-  const nationalPlant = plants.find(p => p.code === 'NILS002');
+  const nationalPlant = plants.find(p => isNationalCode(p.code));
   const nationalId = String(nationalPlant?._id || '');
   const national = Boolean(nationalId && String(getWorkingPlant() || "") === nationalId);
   const assignedNational = Boolean(nationalId && (currentPlantAccess?.allPlants || (currentPlantAccess?.plants || []).some(p => String(p._id || p) === nationalId)));
@@ -183,7 +184,7 @@ export default function AccessControl() {
     finally {setRepairingHr(false);}
   };
   const workingId=String(getWorkingPlant() || "");
-  const supportedWorkspace=plants.some(p=>['NILS002','NEMR001'].includes(p.code) && String(p._id)===workingId);
+  const supportedWorkspace=plants.some(p=>isWorkspaceCode(p.code) && String(p._id)===workingId);
   const canSetSsFloors=supportedWorkspace && !currentPlantAccess?.allPlants &&
     (currentPlantAccess?.plants || []).length===1 && String(currentPlantAccess.plants[0]?._id || currentPlantAccess.plants[0])===workingId;
   const floorOptions = SHOPFLOORS.filter(f => (!national || f.key !== 'OTHER' || draftFloors.has('OTHER')) &&

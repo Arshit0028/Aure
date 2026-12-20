@@ -61,8 +61,15 @@ export async function roles(actor) {
   return list.map((r) => ({ _id: r._id, code: r.code, name: r.name || r.code, description: r.description || '', permissions: (r.permissions || []).length, privileged: privileged().includes(r.code), assignable: adminActor || !privileged().includes(r.code) }));
 }
 
-export async function listUsers({ q, role, status = 'ALL' } = {}) {
+export async function listUsers({ q, role, status = 'ALL' } = {}, { lifecycle = false } = {}) {
   const f = {};
+  if (status === 'EXIT_REVIEW') {
+    if (!lifecycle) throw E(403, 'HR access is required for employee status.', 'HR_ACCESS');
+    // Filter before the directory limit. Employee reads retain the request's plant scope.
+    const exits = await M('Employee').find({ status: 'EXITED', user: { $ne: null } }).select('user').lean();
+    f._id = { $in: exits.map(e => e.user) };
+    f.isActive = true;
+  }
   if (status === 'ACTIVE') f.isActive = true;
   if (status === 'INACTIVE') f.isActive = false;
   if (q) { const rx = new RegExp(String(q).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); f.$or = [{ name: rx }, { email: rx }]; }
@@ -78,21 +85,28 @@ export async function listUsers({ q, role, status = 'ALL' } = {}) {
   const [raw, access, emps] = await Promise.all([
     M('User').collection.find({ _id: { $in: ids } }, { projection: { ...VERIFY_PROJECTION, reportsTo: 1 } }).toArray(),
     M('UserPlantAccess') ? M('UserPlantAccess').find({ user: { $in: ids } }).select('user allPlants plants').populate('plants', 'code').lean() : [],
-    M('Employee') ? M('Employee').find({ user: { $in: ids } }).select('user code name').setOptions({ skipPlantScope: true }).lean() : [],
+    M('Employee') ? M('Employee').find({ user: { $in: ids } }).select(lifecycle ? 'user code status exitDate onboarding.status' : 'user code').lean() : [],
   ]);
   const ver = new Map(raw.map((u) => [S(u._id), isAdminVerified(u)])); // round 121: verified by an administrator, for this exact address
   const mgrOf = new Map(raw.map((u) => [S(u._id), u.reportsTo ? S(u.reportsTo) : null]));
-  const nameOf = new Map((await M('User').find({}).select('name').lean()).map((u) => [S(u._id), u.name]));
+  const managerIds = [...new Set([...mgrOf.values()].filter(Boolean))];
+  const managers = managerIds.length ? await M('User').find({ _id: { $in: managerIds } }).select('name').lean() : [];
+  const nameOf = new Map(managers.map(u => [S(u._id), u.name]));
   const acc = new Map(access.map((a) => [S(a.user), a]));
   const emp = new Map(emps.map((e) => [S(e.user), e]));
   return rows.map((u) => {
     const a = acc.get(S(u._id));
+    const linked = emp.get(S(u._id));
     return {
       _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, lastLoginAt: u.lastLoginAt || null, department: u.department?.name || null,
       roles: (u.roles || []).map((r) => ({ _id: r._id, code: r.code, name: r.name })),
       allPlants: Boolean(a?.allPlants), plants: (a?.plants?.length ? a.plants : u.plants || []).map((p) => ({ _id: p._id, code: p.code })),
       reportsTo: mgrOf.get(S(u._id)) ? { _id: mgrOf.get(S(u._id)), name: nameOf.get(mgrOf.get(S(u._id))) } : null,
-      emailVerified: ver.get(S(u._id)) || false, employee: emp.get(S(u._id)) ? { code: emp.get(S(u._id)).code } : null,
+      emailVerified: ver.get(S(u._id)) || false, employee: linked ? {
+        code: linked.code,
+        ...(lifecycle && { status: linked.status, exitDate: linked.status === 'EXITED' ? linked.exitDate : undefined,
+          onboarding: linked.onboarding?.status }),
+      } : null,
       /* false: this login also works in a plant outside the HR person's — an administrator changes it. */
       editable: reach.get(S(u._id)) === 'EDIT',
     };
@@ -157,7 +171,15 @@ export async function updateAccess({ userId, body = {}, actor }) {
     }
     plantNote = body.allPlants ? ' · plants: all' : ` · plants: ${known.map((p) => p.code).join(', ')}`;
   }
-  await M('User').collection.updateOne({ _id: user._id }, { $set });
+  const update = { $set };
+  // Exit review itself is read-only. End device sessions only when an
+  // authorized access editor explicitly deactivates this login.
+  if (!active && user.isActive !== false) {
+    $set.sessions = [];
+    $set.sessionsRevokedAt = new Date();
+    update.$unset = { refreshTokenHash: 1 };
+  }
+  await M('User').collection.updateOne({ _id: user._id }, update);
   forgetUser(user._id); // roles / active changed outside the model: re-read on the next request
   try { (await import('../tenancy/plantScope.js')).invalidatePlantScope(user._id); } catch { /* scope cache refreshes on its own */ }
   await recordAudit({

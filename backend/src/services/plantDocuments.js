@@ -13,7 +13,7 @@ import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { allowedPlantIds, assertPlantAccess, withoutPlantScope } from '../tenancy/plantScope.js';
 import { brandAsset, isNemr } from './pdf/officialBrand.js';
-import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
+import { NATIONAL_CODES, isNationalCode } from '../tenancy/plantCodes.js';
 import { cleanNarrative } from './pdf/quotationContent.js';
 
 /**
@@ -164,7 +164,7 @@ export async function initialiseFromCompany(plantId, actor) {
   if (!id) throw notFound('Plant not found');
   await assertPlantAccess(id, 'Plant');
   if (await PlantDocumentProfile.exists({ plant: id })) throw conflict('This plant already has a document profile.');
-  if(await PlantModel()?.exists({_id:id,code:NATIONAL_CODE}))throw conflict('National needs its own verified legal, GST, address and bank details. Create its own profile instead of copying the company defaults.');
+  if(await PlantModel()?.exists({_id:id,code:{$in:NATIONAL_CODES}}))throw conflict('National needs its own verified legal, GST, address and bank details. Create its own profile instead of copying the company defaults.');
 
   const Company = mongoose.models.SalesCompanyProfile || mongoose.models.CompanyProfile;
   const [c, s, companyAssets] = await Promise.all([
@@ -299,7 +299,7 @@ async function shape(profile, assets, plant) {
     },
     /* The plant's narrative text and which documents print each block (pdf/quotationContent.js). */
     quotationContent: p.quotationContent || {},
-    logo: plant.code===NATIONAL_CODE ? brandAsset('logo',NATIONAL_CODE) : byKind.LOGO || null,
+    logo: isNationalCode(plant.code) ? brandAsset('logo',plant.code) : byKind.LOGO || null,
     signature: byKind.SIGNATURE || null,
     stamp: byKind.STAMP || null,
   };
@@ -322,11 +322,12 @@ export async function loadPlantLetterhead(opts = {}) {
 }
 
 async function resolveLetterhead({ plant, legacy, documentLabel } = {}) {
-  const active = await PlantDocumentProfile.find({ isActive: true }).select('plant').lean();
   const what = documentLabel ? `${documentLabel}: ` : '';
 
-  let plantId = oid(plant);
+  const linkedPlant = oid(plant);
+  let plantId = linkedPlant;
   if (!plantId) {
+    const active = await PlantDocumentProfile.find({ isActive: true }).select('plant').lean();
     if (active.length === 0) {
       if (legacy) return legacy();
       throw conflict(`${what}no plant document profile exists. Set one up under Setup › Plant documents.`);
@@ -340,19 +341,21 @@ async function resolveLetterhead({ plant, legacy, documentLabel } = {}) {
     plantId = active[0].plant;
   }
 
-  const [profile, assets] = await Promise.all([
+  // Most documents already identify the plant. Fetch its inputs together
+  // and only look for other active profiles when legacy fallback is possible.
+  const [profile, assets, record] = await Promise.all([
     PlantDocumentProfile.findOne({ plant: plantId }).lean(),
     PlantBrandAsset.find({ plant: plantId }).lean(),
+    PlantModel()?.findById(plantId).select('code name').lean(),
   ]);
-  const record = await PlantModel()?.findById(plantId).select('code name').lean();
   const code=record?.code;
   const label=record?[record.code,record.name].filter(Boolean).join(' — '):String(plantId);
   if (!profile) {
-    if (active.length === 0 && legacy && code!==NATIONAL_CODE) return legacy();
+    if (linkedPlant && legacy && !isNationalCode(code) && !(await PlantDocumentProfile.exists({ isActive: true }))) return legacy();
     throw conflict(`${what}plant ${label} has no document profile. Set it up under Setup › Plant documents.`);
   }
   if (profile.isActive === false) throw conflict(`${what}plant ${label}'s document profile is inactive.`);
-  if(code===NATIONAL_CODE&&isNemr(profile.legalName))throw conflict(`${what}National's document profile contains the NEMR legal name. Verify National's independent details before printing.`);
+  if(isNationalCode(code)&&isNemr(profile.legalName))throw conflict(`${what}National's document profile contains the NEMR legal name. Verify National's independent details before printing.`);
   const missing = missingFields(profile);
   if (missing.length) throw conflict(`${what}plant ${label}'s document profile is incomplete: ${missing.join(', ')}.`);
 

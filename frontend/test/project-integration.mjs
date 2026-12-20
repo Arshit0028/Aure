@@ -9,7 +9,7 @@ const mongoose=requireBackend('mongoose'),argon2=requireBackend('argon2'),XLSX=r
 const uri='mongodb://127.0.0.1:27017/aure_ci_projects?replicaSet=rs0&directConnection=true';
 const web='http://localhost:5174',api='http://localhost:4001',password='SyntheticProjectOnly42!';
 const root=new URL('../../',import.meta.url),children=[];
-const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
+const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',PLANT_SCOPE_STRICT:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
 function start(cmd,args,cwd){const p=spawn(cmd,args,{cwd:new URL(cwd,root),env,stdio:'inherit'});children.push(p);}
 async function ready(url){for(let i=0;i<120;i++){try{if((await fetch(url)).ok)return;}catch{}await new Promise(r=>setTimeout(r,1000));}throw Error('Service not ready '+url);}
 const id=()=>new mongoose.Types.ObjectId();
@@ -40,8 +40,34 @@ try{
  await db.collection('salesorders').insertOne({_id:order,plant:national,number:'CI-RA-SO',customer,status:'CONFIRMED',lines:[]});
  await db.collection('accounts').insertMany([{_id:cashAccount,code:'CI-NIL-CASH',name:'Cash CI',type:'ASSET',isBank:true,isActive:true},{_id:counterAccount,code:'CI-NIL-COST',name:'Site cost CI',type:'EXPENSE',isActive:true}]);
  await db.collection('items').createIndex({sku:1},{unique:true});
+ const preflight=()=>{
+   const report=spawnSync(process.execPath,['scripts/check-national-catalogue.mjs'],{
+     cwd:new URL('backend/',root),env:{...env,DB_NAME:db.databaseName},encoding:'utf8',timeout:20000
+   });
+   assert.equal(report.status,0,report.stderr);
+   return JSON.parse(report.stdout);
+ };
+ const priorCatalogue=preflight();
+ assert.deepEqual(priorCatalogue.nationalWarehouses,['CI-NIL-STORE']);
+ assert.equal(priorCatalogue.nationalProducts,1);
+ // Rename the existing plants only. All linked records, permissions and
+ // legacy catalogue entries were created before the switch.
+ for (const [_id, previous, code] of [[national,'NILS002','NILS'],[first,'NEMR001','NEMR']]) {
+   const result=await db.collection('plants').updateOne({_id,code:previous},{$set:{code}});
+   assert.equal(result.modifiedCount,1);
+ }
+ assert.deepEqual(preflight(),priorCatalogue);
+ console.log('Read-only catalogue audit matched before and after renaming both plant codes.');
  await mongoose.disconnect();
- start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
+ // Exercise the release bundle in CI. Both UI and API use loopback only.
+ const release = process.env.GITHUB_ACTIONS === 'true';
+ if (release) {
+   const build=spawnSync('npm',['run','build'],{cwd:new URL('frontend/',root),env:{...env,NODE_ENV:'production'},stdio:'inherit'});
+   assert.equal(build.status,0,'Release frontend build failed');
+ }
+ start(process.execPath,['src/index.js'],'backend/');
+ start('npm',['run',release?'preview':'dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');
+ await ready(api+'/health');await ready(web);
  browser=await chromium.launch({headless:true});
  async function signIn(n){const c=await browser.newContext(),p=await c.newPage();await p.goto(web+'/login');await p.locator('input[autocomplete="username"]').fill(n+'@example.test');await p.locator('input[autocomplete="current-password"]').fill(password);await p.getByRole('button',{name:'Sign in to workspace'}).click();await p.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});return {c,p,h:{Authorization:'Bearer '+await p.evaluate(()=>localStorage.getItem('ferp.access')),'X-Plant':String(n==='first'?first:national)}};}
  const m=await signIn('manager'),a=await signIn('approver'),f=await signIn('first'),viewer=await signIn('viewer');
@@ -326,6 +352,7 @@ try{
  await comparisonEditor.getByLabel('Find line').fill('Alternate quoted');
  assert.equal(await comparisonEditor.locator('.ce-line').count(),1);
  await m.p.getByRole('button',{name:'Discard',exact:true}).click();
+ await (await import('./comparisonScale.mjs')).comparisonScale(m.p, comparisonEditor);
  await m.p.getByRole('button',{name:'Edit',exact:true}).click();
  await m.p.getByLabel('Line 1 lot heading').fill('Lot 1 - Equipment');
  await m.p.getByLabel('Line 2 lot heading').fill('Lot 2 - Accessories');
@@ -501,7 +528,39 @@ try{
  assert.equal((await finalCatDb.collection('items').findOne({_id:lotItem1})).catalogueNo,'000125-A/7');
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'000007/B'}),1);
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'WRONG-CODE'}),0);
+ // Exit review must find the active login only within the HR manager's assigned plant.
+ const hrSession=await signIn('hr-fixture');
+ await finalCatDb.collection('hr_employees').insertMany([
+   {_id:id(),code:'CI-EXIT-1',plant:national,status:'EXITED',user:viewerUser,exitDate:new Date()},
+   {_id:id(),code:'CI-EXIT-2',plant:first,status:'EXITED',user:firstUser,exitDate:new Date()}
+ ]);
+ const reviewUrl=api+'/api/hr/access/users?status=EXIT_REVIEW';
+ const exits=await hrSession.c.request.get(reviewUrl,{headers:hrSession.h});
+ assert.equal(exits.status(),200,await exits.text());
+ assert.deepEqual((await exits.json()).data.map(x=>[x.employee.code,x.employee.status,x.active]),[['CI-EXIT-1','EXITED',true]]);
+ assert.equal((await viewer.c.request.get(reviewUrl,{headers:viewer.h})).status(),403);
+ assert.equal((await finalCatDb.collection('users').findOne({_id:viewerUser})).isActive,true);
+ const employeeId=(await finalCatDb.collection('hr_employees').findOne({user:viewerUser}))._id;
+ await finalCatDb.collection('hr_leave_requests').insertOne({number:'CI-LEAVE-AGE',plant:national,employee:employeeId,
+   typeCode:'CI',from:'2026-01-01',to:'2026-01-01',days:0.5,status:'PENDING',reason:'private leave details',
+   createdAt:new Date(Date.now()-51*3600000)});
+ const dashboard=await hrSession.c.request.get(api+'/api/hr/dashboard',{headers:hrSession.h});
+ assert.equal(dashboard.status(),200,await dashboard.text());
+ const pendingLeave=(await dashboard.json()).data.pendingLeave.items.find(l=>l.typeCode==='CI');
+ assert.equal(pendingLeave.waitingDays,2);
+ assert.equal('reason' in pendingLeave,false);
+ await hrSession.c.close();
+ console.log('HR exit review is permission gated, plant scoped and does not change access.');
+ const {materialControls}=await import('./materialControls.mjs');
+ const both={db:finalCatDb, api, web, approver, id, unit};
+ await materialControls({...both, owner:m, other:f, manager, plant:national, code:'NILS', warehouse});
+ await materialControls({...both, owner:f, other:m, manager:firstUser, plant:first, code:'NEMR', warehouse:otherWarehouse});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
+ const {verifyPoRelease}=await import('./poRelease.mjs');
+ await verifyPoRelease({db:finalCatDb,api,id,unit,plants:[
+   {code:'NILS',name:'National CI Company',user:m,actor:manager,other:f,plant:national,item:existing},
+   {code:'NEMR',name:'Manufacturing CI Company',user:f,actor:firstUser,other:m,plant:first,item:firstItem},
+ ]});
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
 

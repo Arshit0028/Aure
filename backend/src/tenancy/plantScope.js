@@ -1,3 +1,4 @@
+import { shopfloorPlantIds } from '../services/shopfloorPlants.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as ownerScope from './ownerScope.js';
 import * as divisionScope from './divisionScope.js';
@@ -5,7 +6,7 @@ import * as shopfloorScope from './shopfloorScope.js';
 import mongoose from 'mongoose';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
 import { resolveWritePlant, plantUpdateFields } from './plantWritePolicy.js';
-import { catalogueIsolationEnabled, catalogueFilter, ownsCatalogue, LEGACY_CODE, NATIONAL_CODE, nationalStockPairAllowed } from './cataloguePolicy.js';
+import { catalogueIsolationEnabled, catalogueFilter, ownsCatalogue, nationalStockPairAllowed } from './cataloguePolicy.js';
 import { preserveInsertManySession, insertManySession } from './insertManyContext.js';
 
 /**
@@ -514,17 +515,15 @@ async function catalogueContext() {
   const store = als.getStore();
   if (!store?.req?.user || store.bypass) return null;
   const s = await currentPlantScope();
-  if (!store.catalogueLegacy) store.catalogueLegacy = mongoose.models.Plant.collection.findOne({code: LEGACY_CODE, isActive: {$ne:false}}, {projection:{_id:1}});
-  const legacy = (await store.catalogueLegacy)?._id;
-  if (!legacy) throw forbidden('Legacy plant NEMR001 was not verified. Catalogue isolation is blocked.');
+  const { nemr: legacy, national } = await shopfloorPlantIds(store);
+  if (!legacy) throw forbidden('The NEMR plant could not be verified. Catalogue isolation is blocked.');
   const working = s ? (s.ids.length === 1 ? s.ids[0] : null) : legacy;
-  return { working, legacy, cond: catalogueFilter(working, legacy), isLegacy: String(working) === String(legacy) };
+  return { working, legacy, national, cond: catalogueFilter(working, legacy), isLegacy: String(working) === String(legacy) };
 }
 export async function nationalCatalogueSelected() {
   if (!catalogueIsolationEnabled()) return false;
   const c = await catalogueContext(); if (!c?.working) return false;
-  const p = await mongoose.models.Plant.collection.findOne({_id:c.working, code:NATIONAL_CODE, isActive:{$ne:false}}, {projection:{_id:1}});
-  return Boolean(p);
+  return String(c.working) === String(c.national);
 }
 /** Final stock mutation guard, including callers using raw item ids rather than a picker. */
 export async function assertCatalogueStockPair(item, warehouse, session) {
@@ -533,12 +532,12 @@ export async function assertCatalogueStockPair(item, warehouse, session) {
   if (store?.bypass) throw forbidden('Stock posting cannot bypass catalogue ownership.');
   const options = {projection:{plant:1}, ...(session ? {session} : {})};
   // MongoDB transactions do not support parallel commands on the same session.
-  const n = await mongoose.models.Plant.collection.findOne({code:NATIONAL_CODE, isActive:{$ne:false}}, {projection:{_id:1}});
+  const { national } = await shopfloorPlantIds(store);
   const c = await catalogueContext();
   const i = await mongoose.models.Item.collection.findOne({_id:oid(item)}, options);
   const w = await mongoose.models.Warehouse.collection.findOne({_id:oid(warehouse)}, options);
-  if (!n || !i || !w) throw forbidden('Item, warehouse or National plant ownership could not be verified.');
-  if (!nationalStockPairAllowed(i.plant, w.plant, n._id, c?.working)) throw forbidden('National stock requires National-owned item and warehouse in the selected National plant.');
+  if (!national || !i || !w) throw forbidden('Item, warehouse or National plant ownership could not be verified.');
+  if (!nationalStockPairAllowed(i.plant, w.plant, national, c?.working)) throw forbidden('National stock requires National-owned item and warehouse in the selected National plant.');
 }
 
 function installCatalogue(name, schema) {

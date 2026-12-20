@@ -1,5 +1,7 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
 import { unit,extendedPaise,matchesPrintedRate,identity } from './policy.js';
+import { inferLayout } from './layoutModel.js';
+import { combineCells,reconcileScans,checkReferences } from './cellEvidence.js';
 const aliases={
  point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
  description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
@@ -208,6 +210,7 @@ export function prepareTender(sheets){
  }
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
  for(const [sheetIndex,sheet] of sheets.entries()){
+  const learned=[];let reread=0;
   const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0;const sectionEvidence=[];
   const next=sheets[sheetIndex+1];const nextHeader=next?.grid&&next?.page?next.rows.slice(0,8).map((_,i)=>headerAt(next.rows,i)).find(Boolean):null;
   const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
@@ -218,17 +221,36 @@ export function prepareTender(sheets){
   for(const [key,v] of Object.entries(sheetMetadata))if(v&&!metadata[key])metadata[key]=v;
   const schedule=sheetMetadata.schedule||metadata.schedule||'';
   for(let i=0;i<a.length;i++){
-   const cells=a[i];if(blankRow(cells))continue;
+   let cells=a[i];if(blankRow(cells))continue;
    let h=headerAt(a,i);if(pdf&&sheet.grid){const numbered=numberedHeader(a,i);if(numbered&&(!h||h.map.point===undefined))h=numbered;}
+   if(pdf && (!h || h.map.amount===undefined || h.map.rate===undefined || h.map.point===undefined) &&
+      (i<10 || !m || Object.keys(mapping(cells)).length>=2)){
+     const inferred=inferLayout(cells,mapping(cells),sheet.cellReads?.map(pass=>pass[i]));
+     if(inferred){
+       h={map:inferred.map,skip:1};
+       learned.push({row:i+1,columns:inferred.added});
+       warnings.push(source(i)+' · Local layout model identified '+inferred.added.join(', ')+'. Verify column mapping.');
+     }
+   }
    if(pdf&&i<8){
      const prior=templates.get(cells.length)||(cells.length===lastPdfWidth?lastPdfMap:null);
      const repaired=prior&&repairHeader(cells,prior);
      if(repaired&&(!h||Object.keys(repaired).length>Object.keys(h.map).length))h={map:repaired,skip:1};
    }
    if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   if(h&&learned.at(-1)?.row===i+1){
+     // The same signed coverage check as a damaged section applies.
+     uncertainSections++;
+     sectionEvidence.push({source:source(i),point:'Header',description:cells.map(value).join(' | ')});
+   }
    if(h){m=h.map;headerFound=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
    if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
-   if(indexRow(cells,m))continue;
+   if(ocr&&i<9&&a[i-1]&&Object.keys(mapping(a[i-1])).length>=2&&
+      norm(get(cells,m.description))==='2'&&norm(get(cells,m.uom))==='3'&&
+      norm(get(cells,m.quantity))==='4'&&/^6 .+/.test(norm(get(cells,m.amount))))continue;
+   if(indexRow(cells,m)||sheet.cellReads?.some(pass=>pass[i]&&indexRow(pass[i],m)))continue;
+   const evidenceRead=ocr&&sheet.cellReads?.length?combineCells(sheet,i,m):null;
+   if(evidenceRead?.notes.length){cells=evidenceRead.cells;reread++;}
    if(inherited&&i<5&&Object.entries(mapping(cells)).filter(([k,j])=>m[k]===j).length>=2)continue;
    // Damaged GST captions may look like work. Require an immediately preceding
    // subtotal and a tax amount that agrees with the printed percentage.
@@ -245,7 +267,8 @@ export function prepareTender(sheets){
      }
    }
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
-   const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
+   let p=cleanPoint(get(cells,m.point)||get(cells,m.sku));
+   const d=get(cells,m.description),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
    // Do not turn wide merged title blocks into line items when a continuation
    // layout was recovered from another page. Numeric prose is not a price.
@@ -268,6 +291,28 @@ export function prepareTender(sheets){
    // its exact cells and require an explicit coverage explanation; never discard
    // a nonzero readable amount or assume a child reference.
    const possibleSection=ocr&&!namedChild&&number(numeric(r0,ocr).v)===0&&/(?:^|[^0-9])0[.,]00(?:[^0-9]|$)/.test(a0)&&following.some(r=>number(numeric(get(r,m.quantity),ocr).v)>0);
+   if(evidenceRead&&m.point!==undefined&&sections.length){
+     const last=sections.at(-1);
+     const actual=get(cells,m.point).replace(/\s/g,'').replace('{','(').replace('}',')');
+     const sibling=sheet.cellReads.map(pass=>get(pass[i+1]||[],m.point)).some(v=>childOf(cleanPoint(v),last.point));
+     if(sibling&&/^\d+\([a-z]\)?$/i.test(actual)&&!childOf(actual,last.point)){
+       const alternatives=sheet.cellReads.map(pass=>get(pass[i],m.point).replace(/\s/g,'').replace('{','(').replace('}',')'));
+       const corroborated=alternatives.find(v=>childOf(v,last.point)&&v.split('(')[1]?.replace(')','')===actual.split('(')[1]?.replace(')',''));
+       if(corroborated){
+         evidenceRead.notes.push('Check the alternate printed point against the preceding heading. First scan '+p+'.');
+         p=corroborated.endsWith(')')?corroborated:corroborated+')';
+         evidenceRead.pointChanged=true;
+       }
+     }
+   }
+   const uncertainHeading=evidenceRead?.section && !evidenceRead.matched && !parent && d && p &&
+     !measuredUnit(u) && !isNumber(q0) && !(number(a0)>0) &&
+     (namedChild || possibleSection || following.some(r=>measuredUnit(get(r,m.uom))) || next?.grid&&i===a.length-1);
+   if(uncertainHeading && (!(number(r0)>0)||number(a0)===0)){
+     sections.push({point:p,description:d});recognized++;unpriced++;uncertainSections++;
+     sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});
+     continue;
+   }
    if(d&&p&&punctuationBlank(q0)&&punctuationBlank(u)&&!parent&&(namedChild&&noNonzero(r0)&&noNonzero(a0)||possibleSection)){
      sections.push({point:p,description:d});recognized++;unpriced++;
      if(possibleSection||!zeroOrBlank(r0)||!zeroOrBlank(a0)){uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});}
@@ -275,7 +320,7 @@ export function prepareTender(sheets){
    }
    // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
    if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
-   const issues=[];if(inherited)issues.push('Continuation layout recovered from a verified adjacent table; check source alignment.');const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
+   const issues=evidenceRead?.notes||[];if(inherited)issues.push('Continuation layout recovered from a verified adjacent table; check source alignment.');const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
    // A digit run split by OCR can only be suggested if the printed amount
    // independently reconciles to the displayed rate and measured quantity.
    if(ocr&&!isNumber(vals.amount.v)&&isNumber(vals.quantity.v)&&isNumber(vals.rate.v)){
@@ -301,7 +346,7 @@ export function prepareTender(sheets){
    }
    const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent cell OCR differs; compare the source cells.');
    for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');
-   if(ocr&&alt){
+   if(ocr&&alt&&!evidenceRead?.matched){
     const options=['quantity','rate','amount'].map(k=>[...new Set([vals[k].v,numeric(alt[m[k]],true).v].filter(v=>Number.isFinite(number(v))))]);
     const matches=[];for(const q of options[0])for(const r of options[1])for(const a of options[2]){try{if(number(q)>0&&(extendedPaise(number(q),number(r))===Math.round(number(a)*100)||roundedRateCandidate(q,r,a)!==null))matches.push([q,r,a]);}catch{}}
     if(matches.length===1){for(const [j,k] of ['quantity','rate','amount'].entries())vals[k].v=matches[0][j];issues.push('One independently read numeric combination reconciles; verify it against the source.');}
@@ -310,6 +355,10 @@ export function prepareTender(sheets){
    let desc=d;const section=[...sections].reverse().find(s=>childOf(p,s.point));if(section&&d&&!d.startsWith(section.description))desc=section.description+' — '+d;
    const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)||!rawKind&&/^supply(?: of|$)/i.test(schedule)&&!/erection|install|commission|service|work|construction/i.test(schedule)?'PRODUCT':'WORK';
    const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
+   if(evidenceRead?.pointChanged)row.referenceCheck=true;
+   if(evidenceRead?.conflict){
+     row.scanConflict=true;row.scanChoices=evidenceRead.choicesByField;
+   }
    if(!p||ocr&&!/^[A-Za-z]*\d[\w./()-]*$/.test(p))issues.push('Printed point reference incomplete or unusual; verify original.');
    if(!row.description||!row.uom||!Number.isFinite(number(row.quantity))||number(row.quantity)<=0)issues.push('Missing or unreadable description, unit or quantity.');
    if(!parent){if(!Number.isFinite(number(row.rate))||!Number.isFinite(number(row.amount)))issues.push('Missing or unreadable printed rate/amount.');
@@ -323,7 +372,7 @@ export function prepareTender(sheets){
    }
    rows.push(row);added++;recognized++;
   }
-  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,uncertainSections,sectionEvidence,ocr});
+  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,uncertainSections,sectionEvidence,ocr,learned,reread});
  }
  if(rows.length>500)throw Object.assign(Error('More than 500 possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
  const summaries=totals.filter(t=>t.value&&isNumber(t.value));
@@ -335,6 +384,8 @@ export function prepareTender(sheets){
   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
  }
+ reconcileScans(rows,declaredTotal,roundedRateCandidate);
+ checkReferences(rows);
  const grouped=new Map();
  for(const row of rows){
    if(!row.point)continue;
@@ -347,7 +398,7 @@ export function prepareTender(sheets){
  }
  if(!rows.length)warnings.push('No unambiguous priced table header was recognized. Open source mapping or add reviewed rows; no partial project was created.');
  if(coverage.some(c=>!c.tableDetected))warnings.push('Some source pages or worksheets have no recognized table. Review the coverage list and source preview before creating the project.');
- if(coverage.some(c=>c.uncertainSections))warnings.push('An unpriced section heading has an unclear OCR zero/blank amount. Confirm it is not a priced work item in source coverage.');
+ if(coverage.some(c=>c.uncertainSections))warnings.push('Check uncertain headings and suggested column mappings in source coverage before confirming the BOQ.');
  if(rows.some(r=>r.issues.length))warnings.push('Review highlighted rows, formula caches, OCR alternatives and rounded rates. No values are silently repaired.');
  if(!declaredTotal)warnings.push('No single independent printed subtotal was recognized. Enter the verified contract subtotal.');
  if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');

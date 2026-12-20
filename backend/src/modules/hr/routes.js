@@ -60,7 +60,7 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.post('/leave/:id/cancel', json, run(async (req, res) => send(res, await service.cancelLeave({ id: req.params.id, reason: req.body?.reason }, req.user, { approveAll: has(req, 'hr.approve') }))));
 
   /* Users & access: the ERP logins and their roles / plants — managed from HR, audited. */
-  r.get('/access/users', can('hr.read', 'admin.read'), run(async (req, res) => send(res, await access.listUsers(req.query))));
+  r.get('/access/users', can('hr.read', 'admin.read'), run(async (req, res) => send(res, await access.listUsers(req.query, { lifecycle: has(req, 'hr.read') }))));
   r.get('/access/roles', can('hr.read', 'admin.read'), run(async (req, res) => send(res, await access.roles(req.user))));
   r.patch('/access/users/:id', can('hr.approve', 'admin.update'), json, run(async (req, res) => send(res, await access.updateAccess({ userId: req.params.id, body: req.body || {}, actor: req.user }))));
 

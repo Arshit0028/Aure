@@ -1,3 +1,4 @@
+import { isNationalCode } from "../../lib/plantCodes.js";
 import { useEffect,useMemo,useRef,useState } from 'react';
 import { Link,useNavigate,useParams } from 'react-router-dom';
 import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays } from 'lucide-react';
@@ -24,6 +25,8 @@ function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ')
    counts.get(k).push(i+1);
  }
  const numeric=v=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(String(v??'').trim())&&Number.isFinite(Number(String(v).replace(/,/g,'')));return rows.map((r,index)=>{const errors=[];if(!key(r.point))errors.push('Enter printed point');if(!String(r.description||'').trim())errors.push('Enter description');if(!String(r.uom||'').trim())errors.push('Enter unit');if(!numeric(r.quantity)||Number(String(r.quantity).replace(/,/g,''))<=0)errors.push('Verify positive quantity');const matches=counts.get(ref(r));
+ if(r.scanConflict&&!r.scanVerified)errors.push('Verify OCR readings');
+ if(r.referenceCheck&&!r.pointVerified)errors.push('Check sub-item reference');
  if(matches?.length>1){
    const examples=matches.slice(0,4).filter(n=>n!==index+1).slice(0,3);
    errors.push('Duplicate point · also on row '+examples.join(', ')+(matches.length>4?' and others':''));
@@ -31,7 +34,8 @@ function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ')
  if(r.parent&&(!points.has(key(r.parent))||r.kind!=='MATERIAL'))errors.push('Verify material parent and kind');if(!r.parent){if(!numeric(r.rate)||Number(String(r.rate).replace(/,/g,''))<0)errors.push('Verify printed rate');if(r.amount&&!numeric(r.amount))errors.push('Verify printed amount');if(r.amount&&numeric(r.quantity)&&numeric(r.rate)&&numeric(r.amount)){const n=v=>Number(String(v).replace(/,/g,'')),diff=Math.abs(linePaise(n(r.quantity),n(r.rate))-Math.round(n(r.amount)*100));if(diff>0&&!r.roundedRate)errors.push('Reconcile quantity, rate and amount');}}return errors;});}
 function editDraft(r,key,value){const next={...r,[key]:value};
  if(['quantity','rate','amount'].includes(key))delete next.scanSuggestion;
- if(key==='point')delete next.otherPoint;
+ if(key==='point'){delete next.otherPoint;next.pointVerified=false;}
+ if(['quantity','rate','amount'].includes(key))next.scanVerified=false;
  if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
 const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
 const aliases={point:['point','point no','sr no','s no','sl no','item no','boq no','line no','serial no','serial','ref','reference','ss no'],description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','activity supply'],sku:['product code','material code','item code','sku'],uom:['unit','uom','unit of measure'],quantity:['qty','quantity','boq quantity','estimated quantity','count','aty'],rate:['rate','rate each','unit rate','rate rs','rate inr','price','unit rates rs','unit rate rs','unit rates'],amount:['amount','total amount','total value','value','extended amount','total amount rs','total'],gst:['gst','gst percentage','gst rate','tax rate','tax percentage'],parent:['parent point','work point','parent'],kind:['kind','type','line type']};
@@ -62,7 +66,20 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  const pendingRounding=rows.filter(r=>r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT').length;
  const headerReady=!!(header.name.trim()&&header.clientName.trim()&&[header.tenderNo,header.awardNo,header.poNo].some(v=>v.trim()));
  const essentialColumns=columns.filter(([k])=>['point','description','uom','quantity','rate','amount'].includes(k));
- const coverageReview=(inspection?.coverage||[]).map(c=>({...c,count:rows.filter(r=>String(r.source||'').startsWith(c.name+' / ')).length,reason:sourceReasons[c.name]||''}));
+ const sourceCounts=useMemo(()=>{
+   const counts=new Map();
+   // A multi-document page is named "S1 / PDF page 2 (OCR)". Preserve
+   // every exact prefix recognized by the source coverage contract.
+   for(const row of rows){
+     const value=String(row.source||'');
+     for(let i=value.indexOf(' / ');i!==-1;i=value.indexOf(' / ',i+3)){
+       const key=value.slice(0,i);
+       counts.set(key,(counts.get(key)||0)+1);
+     }
+   }
+   return counts;
+ },[rows]);
+ const coverageReview=(inspection?.coverage||[]).map(c=>({...c,count:sourceCounts.get(c.name)||0,reason:sourceReasons[c.name]||''}));
  const coverageReady=coverageReview.length>0&&coverageReview.every(c=>(c.tableDetected&&c.count===c.extracted&&!c.uncertainSections)||c.reason.trim().length>=5)&&coverageReview.reduce((s,c)=>s+c.count,0)===rows.length;
  const n=v=>Number(String(v??'').replace(/,/g,''));
  const draftAmount=rows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
@@ -97,6 +114,17 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    inspect(next);
  }
 
+ const [sidePage,setSidePage]=useState(null);
+ useEffect(()=>()=>{
+   if(sidePage)URL.revokeObjectURL(sidePage.url);
+ },[sidePage]);
+ function compare(row){
+   const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
+   const pdf=file?.[index];
+   if(!pdf?.name.toLowerCase().endsWith('.pdf'))return;
+   const page=row.source?.match(/page\s+(\d+)/i)?.[1]||1;
+   setSidePage({url:URL.createObjectURL(pdf),page,name:pdf.name,point:row.point});
+ }
  const [filterSource,setFilterSource]=useState('');
  function viewSource(row){
    const page=row.source?.match(/(?:PDF )?page\s+(\d+)/i)?.[1];
@@ -129,7 +157,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      const previous=previousMetadata.current;
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
-     setReplace(false);setSourceReasons({});setTotalsNote('');setFile(input);setInspection(data);setR(draft);setFilterSource('');
+     setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
      setTaxMethod(input.length>1?'SCHEDULE':'GROUP');
      setOnlyBlocked(draftChecks(draft).some(x=>x.length));setAllowCached(false);
      setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
@@ -173,7 +201,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  <p>Files are read locally on the ERP server.</p>
  <Button disabled={!file||busy} onClick={()=>inspect(file)}>{busy?'Reading complete tender…':inspection?'Re-read complete tender':'Read complete tender'}</Button>
  {inspection?.warnings?.map((w,i)=><Notice key={i}>{w}</Notice>)}
- {inspection?.coverage?.length>0&&<details className="np-map" open={coverageReview.some(c=>!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0)}><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary>{coverageReview.some(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.reason)&&<div className="tp-rounding"><div><strong>Unclear unpriced headings</strong><p>Review the printed headings below. If none is measured work, record that confirmation together.</p></div><Button secondary onClick={()=>{setSourceReasons(old=>({...old,...Object.fromEntries(coverageReview.filter(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.reason).map(c=>[c.name,'Reviewed original page: all flagged fragments are non-priced headings or non-BOQ text.']))}));setConfirmed(false);}}>Confirm checked non-priced headings</Button></div>}<div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Reviewed count / explanation</th></tr></thead><tbody>{coverageReview.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.count} · {c.uncertainSections>0?'Review uncertain unpriced sections · ':''}{c.inherited?'Recovered continuation':c.tableDetected?'Detected':'Review needed'}{(!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0)&&<Input label={'Explain '+c.name} value={c.reason} onChange={v=>{setSourceReasons(x=>({...x,[c.name]:v}));setConfirmed(false)}}/>}{c.sectionEvidence?.length>0&&<details><summary>Uncertain printed headings</summary>{c.sectionEvidence.map(e=><p key={e.source}>{e.source} · {e.point} · {e.description} · rate {e.rate||'blank'} · amount {e.amount||'blank'}</p>)}</details>}</td></tr>)}</tbody></table></div></details>}{inspection?.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Draft printed amounts differ from the detected subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Review all pages, including missing lines and unreadable amounts.</Notice>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>setAllowCached(e.target.checked)}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
+ {inspection?.coverage?.length>0&&<details className="np-map" open={coverageReview.some(c=>!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0)}><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary>{coverageReview.some(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.learned?.length&&!c.reason)&&<div className="tp-rounding"><div><strong>Unclear unpriced headings</strong><p>Review the printed headings below. If none is measured work, record that confirmation together.</p></div><Button secondary onClick={()=>{setSourceReasons(old=>({...old,...Object.fromEntries(coverageReview.filter(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.learned?.length&&!c.reason).map(c=>[c.name,'Reviewed original page: all flagged fragments are non-priced headings or non-BOQ text.']))}));setConfirmed(false);}}>Confirm checked non-priced headings</Button></div>}<div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Reviewed count / explanation</th></tr></thead><tbody>{coverageReview.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.count} · {c.learned?.length?'Verify suggested columns · ':c.uncertainSections>0?'Review uncertain unpriced sections · ':''}{c.inherited?'Recovered continuation':c.tableDetected?'Detected':'Review needed'}{(!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0)&&<Input label={'Explain '+c.name} value={c.reason} onChange={v=>{setSourceReasons(x=>({...x,[c.name]:v}));setConfirmed(false)}}/>}{c.sectionEvidence?.length>0&&<details><summary>Check printed headings and columns</summary>{c.sectionEvidence.map(e=><p key={e.source}>{e.source} · {e.point} · {e.description} · rate {e.rate||'blank'} · amount {e.amount||'blank'}</p>)}</details>}</td></tr>)}</tbody></table></div></details>}{inspection?.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Draft printed amounts differ from the detected subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Review all pages, including missing lines and unreadable amounts.</Notice>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>setAllowCached(e.target.checked)}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
  </details>}
  <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
  <div className="np-panel" tabIndex={-1} ref={detailsRef}>
@@ -205,6 +233,12 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
   <label className="np-check"><input type="checkbox" checked={onlyBlocked} onChange={e=>setOnlyBlocked(e.target.checked)}/> Show only lines needing correction</label>
   {onlyBlocked&&!blocked&&<p role="status">No corrections outstanding. <Button secondary onClick={()=>setOnlyBlocked(false)}>Show all rows</Button></p>}
   {!rows.length?<Notice>For an award letter, add the priced BOQ to the same draft. For an unreadable table, check column mapping. <Button secondary onClick={()=>reveal(sourcesRef)}>Manage files</Button></Notice>:
+  <div className={sidePage?"tp-compare":undefined}>
+  {sidePage&&<aside aria-label="Source comparison">
+    <header><strong>{sidePage.name} · Page {sidePage.page} · Point {sidePage.point || "?"}</strong>
+      <Button secondary onClick={()=>setSidePage(null)}>Close PDF</Button></header>
+    <iframe key={sidePage.url} title="Original tender page" src={sidePage.url+'#page='+sidePage.page+'&view=FitH'}/>
+  </aside>}
   <div className="np-table-scroll"><table className="tp-essential-table"><thead><tr>{essentialColumns.map(([k,l])=><th key={k}>{l}</th>)}<th>Review</th></tr></thead><tbody>{rows.map((r,i)=>{
    const errors=[...checks[i],...(review?.rows[i]?.errors||[])];
    if(onlyBlocked&&!errors.length||filterSource&&!r.source?.startsWith(filterSource))return null;
@@ -215,6 +249,15 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      <small className="tp-row-no">{r.source}</small>
      {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span>New {review.rows[i].create?.type}</span>:<span className="np-good">Check source</span>}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>viewSource(r)}>Open source page</button>}
+     {r.scanConflict&&<div className="tp-evidence">
+       {Object.entries(r.scanChoices||{}).map(([field,values])=><div key={field}>
+         <small>Scanned {field}</small>
+         {values.map(v=><button type="button" key={v} aria-pressed={r[field]===v} onClick={()=>update(field,v)}>{v}</button>)}
+       </div>)}
+       <label><input type="checkbox" checked={!!r.scanVerified} onChange={e=>update('scanVerified',e.target.checked)}/> Values checked against PDF</label>
+     </div>}
+     {r.referenceCheck&&<label className="tp-evidence"><input type="checkbox" checked={!!r.pointVerified} onChange={e=>update('pointVerified',e.target.checked)}/> Sub-item checked against PDF</label>}
+     {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>compare(r)}>Compare here</button>}
      {r.otherPoint&&checks[i].some(x=>x.startsWith('Duplicate point'))&&<small className="tp-row-no">Other scan reading · {r.otherPoint}</small>}
      {r.scanSuggestion&&<button type="button" className="tp-source-link" onClick={()=>update(r.scanSuggestion.field,r.scanSuggestion.value)}>Use {r.scanSuggestion.field} {r.scanSuggestion.value} after checking PDF</button>}
      <details className="tp-row-details"><summary>Line details</summary>
@@ -226,7 +269,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
      </details>
     </td></tr>;
-  })}</tbody></table></div>}
+  })}</tbody></table></div></div>}
   <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>
   <Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>
  {review&&<><div className="np-metrics"><Metric label="Verified BOQ subtotal" value={money(review.total)}/>{review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}<Metric label="New distinct masters" value={review.newCount}/><Metric label="Blocked rows" value={review.rows.filter(r=>r.errors.length).length}/></div><Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>{review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}{totalsChanged&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}{!verifiedTotalsMatch&&<Notice error>Verified BOQ and independently entered contract totals must match exactly before creating the project.</Notice>}{!coverageReady&&<div className="tp-rounding"><div><strong>Source coverage requires review</strong><p>Confirm any unclear headings or unmatched page counts. Every retained work/material line needs its original source.</p></div><Button secondary onClick={()=>reveal(sourcesRef)}>Review source coverage</Button></div>}<label className="np-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified the project details, line classifications, original source pages, contract totals, work quantities, units, rates, explicit material takeoffs and proposed master records.</label>{!headerReady&&<Notice error>Enter the project name, client and at least one tender, award or PO reference.</Notice>}<Button disabled={!headerReady||busy||!review.ready||!confirmed||!verifiedTotalsMatch||!coverageReady||(totalsChanged&&totalsNote.trim().length<5)||(inspection?.declaredTax&&n(inspection.declaredTax)>0&&!review.taxComplete&&!totalsNote)||!total||(review.taxComplete&&!tax)} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button></>}</div>}
@@ -310,6 +353,6 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  {tab==='money'&&<div className="np-panel"><h2><Wallet size={20}/> Cost and cash flow</h2><div className="np-metrics"><Metric label="Materials issued at actual ledger value" value={money(p.totalMaterial)}/><Metric label="Approved / booked expenses" value={money(p.totalExpense)}/><Metric label="Vendor payments linked from Accounts" value={money(data.vendorCash)}/><Metric label="Other direct tracked cash out" value={money(p.cashOut)}/></div><p>Vendor stock procurement is cash flow only; issued stock is charged once at its actual ledger value. RA bills and direct cash entries are project tracking records, not GST invoices or accounting journals.</p><h3>Posted supplier allocations</h3><div className="np-table-scroll"><table><thead><tr><th>Payment</th><th>Date</th><th>Reference</th><th>Amount</th></tr></thead><tbody>{data.moneyFlow.map((m,i)=><tr key={i}><td>{m.payment}</td><td>{date(m.date)}</td><td>{m.reference}</td><td>{money(m.amount)}</td></tr>)}</tbody></table></div>{!data.moneyFlow.length&&<p>No posted supplier payment allocations linked.</p>}</div>}
  </>;
 }
-export default function ProjectWorkspace({mode='list'}){const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(current?.code!=='NILS002')return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
+export default function ProjectWorkspace({mode='list'}){const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(!isNationalCode(current?.code))return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
 
 

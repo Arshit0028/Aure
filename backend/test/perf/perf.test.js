@@ -56,3 +56,27 @@ test('a request over PERF_SLOW_MS is listed as slow; an unmatched path has its i
     assert.ok(snap.slow[0].ms >= 20);
   } finally { delete process.env.PERF_SLOW_MS; }
 });
+
+test('slow samples keep templates and correlation IDs without emails, query strings or media paths', async () => {
+  perf.reset();
+  process.env.PERF_SLOW_MS = '0';
+  try {
+    const app = express();
+    const media = express.Router();
+    const id = 'b57d861f-b1c1-48f7-85ad-d4e70145425f';
+    app.use(perf.perfTiming);
+    media.get('/:image', (req, res) => {
+      req.id = id;
+      req.user = { email: 'private@example.test' };
+      res.send('ok');
+    });
+    app.use('/api/masters/products/:id/media', media);
+    await serve(app, async base => {
+      await (await fetch(base + '/api/masters/products/privatepart/media/privatefile?token=secret')).text();
+    });
+    const snap = perf.snapshot();
+    assert.equal(snap.slow[0].requestId, id);
+    assert.equal(snap.routes[0].route, 'GET /api/masters/products/:id/media/:image');
+    assert.doesNotMatch(JSON.stringify(snap), /private|secret/);
+  } finally { delete process.env.PERF_SLOW_MS; }
+});

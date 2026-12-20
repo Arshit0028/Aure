@@ -1,6 +1,6 @@
 import { loadLetterhead } from '../companySettings.js';
 import { pickPlant } from '../plantDocuments.js';
-import { renderCommercialDocument } from './commercialDocument.js';
+import { renderPoLayout } from './poLayout.js';
 import { narrativeFor } from './quotationContent.js';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
 import {unitCode,recordedTaxRows} from '../purchaseUnitPolicy.js';
@@ -78,7 +78,7 @@ function termsOf(po) {
   return clauses.length ? { title: 'Terms and Conditions', clauses } : null;
 }
 
-export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
+async function prepareOrder(po, draft) {
   if (!po) throw new Error('renderPurchaseOrderPdf needs a purchase order.');
   /* The buying plant heads the PO and is where goods are delivered. */
   const lh = await loadLetterhead({
@@ -86,7 +86,21 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     documentLabel: po.number,
   });
 
-  return renderCommercialDocument(lh, purchaseOrderSpec(po, lh, { draft }));
+  const bytes = await renderPoLayout(lh, purchaseOrderSpec(po, lh, { draft }), po._id);
+  return { bytes, issuerName: lh.company.legalName };
+}
+
+export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
+  return (await prepareOrder(po, draft)).bytes;
+}
+
+export async function issuePurchaseOrderPdf(po, { draft, actor, channel = 'DOWNLOAD' }) {
+  const { protectPdf } = await import('./protect.js');
+  const { bytes, issuerName } = await prepareOrder(po, draft);
+  return protectPdf(bytes, {
+    kind: po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER',
+    number: po.number, plant: po.plant?._id || po.plant, issuerName, actor, channel,
+  });
 }
 
 export function purchaseOrderSpec(po, lh, { draft = false } = {}) {

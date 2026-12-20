@@ -365,11 +365,8 @@ export async function sendPurchaseOrder({ id, to, cc, bcc, subject, body, actor 
   const po = await loadPo(id);
   if (!(PO_SENDABLE.includes(po.status) || po.approvedAt)) throw E(409, `${po.number} is ${String(po.status).toLowerCase()} — only an approved order is sent to the supplier.`, 'NOT_APPROVED');
   const env = await envelope({ actor, to, cc, bcc, plant:po.plant });
-  const { renderPurchaseOrderPdf } = await import('../pdf/purchaseOrderPdf.js');
-  const { protectPdf } = await import('../pdf/protect.js');
-  const pdf = await protectPdf(await renderPurchaseOrderPdf(po, { draft: false }), {
-    kind: po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', number: po.number, plant: po.plant?._id || po.plant, actor, channel: 'EMAIL',
-  });
+  const { issuePurchaseOrderPdf } = await import('../pdf/purchaseOrderPdf.js');
+  const pdf = await issuePurchaseOrderPdf(po, { draft: false, actor, channel: 'EMAIL' });
   const subj = String(subject || `Purchase order ${po.number}`).slice(0, 200);
   const html = `<div style="font-family:Inter,Arial,sans-serif;font-size:14px;color:#0f172a;white-space:pre-wrap">${esc(body || '')}</div>`;
   const log = await sendAndLog({

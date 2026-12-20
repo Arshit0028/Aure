@@ -68,10 +68,10 @@ export async function rotateSession(refreshToken, req, { issuedBeforePasswordCha
   try { payload = jwt.verify(refreshToken, env.jwt.refreshSecret); } catch { throw unauthorized('Refresh token is invalid or expired'); }
   if (payload.typ !== 'refresh') throw unauthorized('Wrong token type');
   const User = mongoose.model('User');
-  const user = await User.findById(payload.sub).select('+refreshTokenHash isActive passwordChangedAt').lean();
+  const user = await User.findById(payload.sub).select('+refreshTokenHash isActive passwordChangedAt sessionsRevokedAt').lean();
   if (!user) throw unauthorized('Session no longer valid');
   if (!user.isActive) throw unauthorized('This account is no longer active');
-  if (issuedBeforePasswordChange?.(payload, user)) throw unauthorized('Your password was changed — sign in again');
+  if (issuedBeforePasswordChange?.(payload, user)) throw unauthorized('Your session ended. Sign in again.');
 
   /* A token from before sessions existed: honoured once through the old hash, then moved into a session. */
   if (!payload.sid) {

@@ -1,3 +1,4 @@
+import { isNationalCode } from '../../tenancy/plantCodes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -445,7 +446,7 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   registerFonts(doc);
 
   /* Each page opens with the logo watermark behind its content, then the header. */
-  const markLogo=view.plantCode==='NILS002'?brandAsset('logo','NILS002'):(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
+  const markLogo=isNationalCode(view.plantCode)?brandAsset('logo',view.plantCode):(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   let footerReserve;
   const furnish=()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);};
   doc.on('pageAdded', furnish);

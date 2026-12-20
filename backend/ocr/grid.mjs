@@ -71,7 +71,7 @@ export function tableMontage(canvas,createCanvas){
  const out=createCanvas(offset.at(-1),y+10),o=out.getContext('2d');o.fillStyle='white';o.fillRect(0,0,out.width,out.height);
  if(ys[0]>50)o.drawImage(clean,0,0,w,ys[0],0,0,out.width,ys[0]);
  cells.forEach((row,i)=>row.forEach((c,j)=>{if(c)o.drawImage(c,offset[j]+10,rects[i][j][1]+5);}));
- return {canvas:out,rects,cells};
+ return {canvas:out,rects,cells,grid,clean};
 }
 export function tsvCells(tsv,rects){
  const result=rects.map(r=>r.map(()=>[]));

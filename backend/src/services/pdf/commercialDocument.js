@@ -143,6 +143,17 @@ export async function renderCommercialDocument(lh, spec) {
   y=tableHead(doc,lh,cols,x,y);
   let previousLot = '';
   const hasLots = compactPurchase && (spec.lines || []).some(l => l.lotHeading);
+  // These columns have a fixed font, width and line gap for this document.
+  // Repeated quantities, tax cells and rates need measuring only once.
+  const columns = cols.filter(c => c.key !== 'description');
+  const heights = new Map(columns.map(c => [c.key, new Map()]));
+  function cellHeight(column, value) {
+    const known = heights.get(column.key);
+    if (known.has(value)) return known.get(value);
+    const height = doc.font(FONT.REG).fontSize(7.6).heightOfString(value, { width: column.w - 6, lineGap: 1 });
+    if (compactPurchase && known.size < 256) known.set(value, height);
+    return height;
+  }
   (spec.lines || []).forEach((l, idx) => {
     const descW=cols[1].w-6;
     const extra=compactPurchase ? [l.detail,l.sku].filter(Boolean).join('   ·   ') : [l.sku,l.detail].filter(Boolean).join(' · ');
@@ -158,7 +169,7 @@ export async function renderCommercialDocument(lh, spec) {
     }
     const descH=doc.font(FONT.BOLD).fontSize(8).heightOfString(l.description||'—',{width:descW,lineGap:1});
     const extraH=extra?doc.font(FONT.REG).fontSize(6.9).heightOfString(extra,{width:descW,lineGap:1}):0;
-    const otherH=Math.max(...cols.filter(c=>c.key!=='description').map(c=>doc.font(FONT.REG).fontSize(7.6).heightOfString(cells[c.key]||'—',{width:c.w-6,lineGap:1})));
+    const otherH = Math.max(...columns.map(c => cellHeight(c, cells[c.key] || '—')));
     const rowH=Math.max(23,descH+extraH+10,otherH+10);
     // A section is a full-width printed heading, not an order line. Keep it
     // with the next item and repeat it when a lot continues onto a new page.

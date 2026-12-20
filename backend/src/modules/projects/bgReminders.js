@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
-import { catalogueIsolationEnabled, NATIONAL_CODE } from '../../tenancy/cataloguePolicy.js';
+import { shopfloorPlantIds } from '../../services/shopfloorPlants.js';
+import { catalogueIsolationEnabled } from '../../tenancy/cataloguePolicy.js';
 import { usersWithPermission } from '../../services/notifications/recipients.js';
 import { NationalProject, NationalProjectDocument } from '../../models/nationalProject.js';
 
@@ -15,12 +16,12 @@ export function expiryBand(expiry,now=new Date()){
 }
 export async function scanProjectBgReminders({now=new Date()}={}){
  if(!catalogueIsolationEnabled())return 0;
- const plant=await mongoose.model('Plant').findOne({code:NATIONAL_CODE,isActive:{$ne:false}}).select('_id').lean();
+ const { national: plantId } = await shopfloorPlantIds();
  const Notification=mongoose.models.SalesNotification;
- if(!plant||!Notification)return 0;
+ if(!plantId||!Notification)return 0;
  // Select latest approved revision per BG identity before evaluating expiry.
  const cursor=NationalProjectDocument.aggregate([
-  {$match:{plant:plant._id,kind:'BG',status:'APPROVED'}},
+  {$match:{plant:plantId,kind:'BG',status:'APPROVED'}},
   {$sort:{revision:-1}},
   {$group:{_id:{project:'$project',key:'$documentKey'},doc:{$first:{_id:'$_id',project:'$project',validityDate:'$validityDate',bgNumber:'$bgNumber'}}}},
   {$match:{'doc.validityDate':{$lte:new Date(+now+31*day)}}}
@@ -29,11 +30,11 @@ export async function scanProjectBgReminders({now=new Date()}={}){
  let count=0;
  for await(const {doc} of cursor){
   const expiry=expiryBand(doc.validityDate,now);if(!expiry)continue;
-  const project=await NationalProject.findOne({_id:doc.project,plant:plant._id,status:{$ne:'CLOSED'}}).select('number manager approvalMatrix.approvers').lean();
+  const project=await NationalProject.findOne({_id:doc.project,plant:plantId,status:{$ne:'CLOSED'}}).select('number manager approvalMatrix.approvers').lean();
   if(!project)continue;
   const ids=[...new Set([project.manager,...(project.approvalMatrix?.approvers||[])].filter(Boolean).map(String))].filter(x=>permitted.has(x));
   if(!ids.length)continue;
-  const assigned=await mongoose.model('UserPlantAccess').find({user:{$in:ids},$or:[{plants:plant._id},{allPlants:true}]}).select('user').lean();
+  const assigned=await mongoose.model('UserPlantAccess').find({user:{$in:ids},$or:[{plants:plantId},{allPlants:true}]}).select('user').lean();
   for(const {user} of assigned){
    const key='project-bg:'+doc._id+':'+expiry.band;
    const _id=new mongoose.Types.ObjectId(createHash('sha256').update(String(user)+'|'+key).digest('hex').slice(0,24));
@@ -41,7 +42,7 @@ export async function scanProjectBgReminders({now=new Date()}={}){
    // No user-global websocket/mobile push: a multi-plant user's other
    // workspace must not receive National data. The scoped bell polls this.
    try{
-    const result=await Notification.collection.updateOne({_id},{$setOnInsert:{recipient:user,plant:plant._id,module:'projects',type:'PROJECT_BG_EXPIRY',title:'Bank guarantee '+(expiry.days<0?'expired':expiry.days===0?'due today':'expires soon'),body:doc.bgNumber+' · '+project.number+' · expiry '+new Date(doc.validityDate).toISOString().slice(0,10),severity:urgent?'CRITICAL':'WARNING',priority:urgent?'URGENT':'HIGH',entityType:'NationalProject',entityId:project._id,entityNumber:project.number,link:'/projects/'+project._id,dedupeKey:key,isRead:false,repeatCount:1,createdAt:now,updatedAt:now,lastOccurredAt:now}},{upsert:true});
+    const result=await Notification.collection.updateOne({_id},{$setOnInsert:{recipient:user,plant:plantId,module:'projects',type:'PROJECT_BG_EXPIRY',title:'Bank guarantee '+(expiry.days<0?'expired':expiry.days===0?'due today':'expires soon'),body:doc.bgNumber+' · '+project.number+' · expiry '+new Date(doc.validityDate).toISOString().slice(0,10),severity:urgent?'CRITICAL':'WARNING',priority:urgent?'URGENT':'HIGH',entityType:'NationalProject',entityId:project._id,entityNumber:project.number,link:'/projects/'+project._id,dedupeKey:key,isRead:false,repeatCount:1,createdAt:now,updatedAt:now,lastOccurredAt:now}},{upsert:true});
     count+=result.upsertedCount;
    }catch(e){if(e?.code!==11000)throw e;}
   }

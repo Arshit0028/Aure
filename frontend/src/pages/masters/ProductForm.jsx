@@ -1,3 +1,4 @@
+import { isWorkspaceCode } from "../../lib/plantCodes.js";
 import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { get, post, patch, getWorkingPlant } from "../../api/client.js";
@@ -59,7 +60,7 @@ const EMPTY = {
 
 export default function ProductForm({ product, onClose, onSaved }) {
   const {user} = useAuth();
-  const national = user?.plants?.some(p=>["NILS002","NEMR001"].includes(p.code) && String(p._id)===getWorkingPlant());
+  const national = user?.plants?.some(p=>isWorkspaceCode(p.code) && String(p._id)===getWorkingPlant());
   const productGroups = national ? [...NEMR_GROUPS,"SS","Clean Room"] : NEMR_GROUPS;
   const toast = useToast();
   const isEdit = Boolean(product?._id);

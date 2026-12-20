@@ -1,3 +1,4 @@
+import { lineHandoff } from "./lineHandoff.js";
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Layers, PencilRuler, Factory, Search, AlertTriangle, Info, Star, Plus, GitBranch } from "lucide-react";
@@ -24,6 +25,26 @@ import { OrderFolderList } from "./OrderFolder.jsx";
 
 const stage = (s) => String(s || "").toLowerCase().replace(/_/g, " ");
 const SOURCE = { LIBRARY: "from library", ORDER: "made for this order", REVISION: "revision for this order", INQUIRY: "settled on the inquiry", INHERITED: "from the line's first WO", BACKFILL: "recorded from the WO", WORK_ORDER: "on a work order" };
+
+function Handoff({ pkg }) {
+  const h = lineHandoff(pkg);
+  const { can } = useAuth();
+  return <section className="opk-overview" aria-label="Order line handoff">
+    <div className="opk-next">
+      <div><strong>{h.team}</strong><h2>{h.action}</h2>
+        <span>{h.open} open jobs {h.due && " · Next due " + fmtDate(h.due)}</span>
+      </div>
+      {h.job && can("production.read") && <Link className="btn btn--primary" to={"/production/work-orders/" + h.job._id}>Open {h.job.number}</Link>}
+    </div>
+    <dl>
+      <div><dt>Primary BOM</dt><dd>{h.primary?.label || "Not selected"}</dd></div>
+      <div><dt>Made</dt><dd>{fmtNum(h.made, 3)}</dd></div>
+      <div><dt>Dispatched</dt><dd>{fmtNum(h.dispatched, 3)}</dd></div>
+      <div><dt>Order less job dispatches</dt><dd>{fmtNum(h.remaining, 3)}</dd></div>
+    </dl>
+    <p>Job figures exclude cancelled work and deliveries directly from stock. Check the sales order for final delivery balances.</p>
+  </section>;
+}
 
 export function OrderPackageList() {
   const [q, setQ] = useState("");
@@ -172,6 +193,7 @@ export function OrderPackageDetail() {
         actions={<Link className="btn btn--ghost" to="/engineering/packages">All packages</Link>}
       />
 
+      <Handoff pkg={p} />
       <Panel title="Checks">
         <Checks checks={p.checks} />
       </Panel>
@@ -205,6 +227,7 @@ export function OrderPackageDetail() {
             : <button type="button" className="btn btn--sm" onClick={() => setAdding("bom")}><Plus size={13} /> Add a BOM from the library</button>)}
 
           <h4 className="opk-h"><PencilRuler size={14} aria-hidden="true" /> Drawings</h4>
+          <p className="muted small">Open the drawing revision to attach specifications and supporting files. Compare it with the revision used by each job before adopting a change.</p>
           {!p.designs.length ? <p className="muted">No drawing yet. A drawing uploaded on a work order of this line becomes this order's own design ({p.ref.replace(/^PKG\//, "DSG/")}).</p> : (
             <div className="table-wrap">
               <table className="grid-table grid-table--stack">
@@ -242,8 +265,8 @@ export function OrderPackageDetail() {
                       <td data-label="Work order"><Link to={`/production/work-orders/${w._id}`} className="mono">{w.number}</Link>{w.frozen && <span className="opk-tag opk-tag--muted">frozen</span>}</td>
                       <td data-label="Qty" className="cell-num">{fmtNum(w.quantity, 0)}</td>
                       <td data-label="Stage">{stage(w.productionStage)}</td>
-                      <td data-label="BOM">{w.bom ? <>{w.bom.label}{w.bomCustomised && <span className="opk-tag opk-tag--muted">changed for this WO</span>}</> : w.pendingBom ? <span className="muted">{w.pendingBom.label} awaiting approval</span> : <span className="muted">none</span>}</td>
-                      <td data-label="Drawing">{w.design ? `${w.design.number}${w.design.revisionNo ? ` ${w.design.revisionNo}` : ""}` : <span className="muted">none</span>}{w.designUpdateAvailable && <div className="small">{w.designUpdateAvailable} waiting</div>}</td>
+                      <td data-label="BOM">{w.bom ? <><Link to={"/production/boms/" + w.bom._id}>{w.bom.label}</Link>{p.boms.some(b => b.role === "PRIMARY" && String(b._id) !== String(w.bom._id)) && <div className="small">Different from primary</div>}{w.bomCustomised && <span className="opk-tag opk-tag--muted">changed for this WO</span>}</> : w.pendingBom ? <span className="muted">{w.pendingBom.label} awaiting approval</span> : <span className="muted">none</span>}</td>
+                      <td data-label="Drawing">{w.design ? <Link to={"/design/packages/" + w.design._id}>{w.design.number} {w.design.revisionNo}</Link> : <span className="muted">none</span>}{w.designUpdateAvailable && <div className="small">{w.designUpdateAvailable} waiting</div>}</td>
                       <td data-label="Material">{stage(w.materialStatus)}</td>
                       <td data-label="Made" className="cell-num">{fmtNum(w.producedQty, 0)}</td>
                       <td data-label="Required by">{fmtDate(w.requiredBy)}</td>
