@@ -70,6 +70,37 @@ export async function materialControls({ db, api, web, owner, other, manager, ap
   page.off('request',count);
   console.log('Portal navigation', JSON.stringify({code,plannerMs,coverageMs}));
 
+  // Simulate the missing legacy owner on the disposable database. A failed
+  // refresh must not leave prior rows, or present an empty plan as success.
+  const plants = db.collection('plants');
+  const nemr = await plants.findOne({code:'NEMR'});
+  const retry = () => page.getByRole('button',{name:'Recalculate',exact:true}).click();
+  const error = page.getByRole('alert').filter({hasText:'Unable to verify current shortages'});
+  const noShortages = page.getByRole('heading',{name:'Nothing is short'});
+  try {
+    await plants.updateOne({_id:nemr._id},{$set:{code:'CI-UNRESOLVED'}});
+    const denied = page.waitForResponse(r => new URL(r.url()).pathname === '/api/production/mrp/suggestions');
+    await retry();
+    assert.equal((await denied).status(),403);
+    await error.waitFor();
+    assert.equal(await noShortages.count(),0);
+    assert.equal(await visible(B.sku).count(),0);
+    await page.goto(web+'/production/mrp');
+    await error.waitFor();
+    assert.equal(await noShortages.count(),0);
+  } finally {
+    await plants.updateOne({_id:nemr._id},{$set:{code:'NEMR'}});
+  }
+  await retry();
+  await visible(B.sku).waitFor();
+  assert.equal(await error.count(),0);
+  const queue = page.waitForResponse(r => new URL(r.url()).pathname === '/api/production/floor/work-orders');
+  await page.goto(web+'/production/work-orders');
+  const response = await queue;
+  assert.equal(response.status(),200,(await response.text()).slice(0,250));
+  await page.getByRole('heading',{name:'Production work desk'}).waitFor();
+  console.log(code, 'Production work desk, failed planner load, stale row suppression and retry passed.');
+
   // Same session and data for both endpoints. These are authenticated reads,
   // not distinct users or a production capacity estimate.
   for (const [screen, fetchRows, expected] of [['planner', suggestions, original], ['coverage', plan, rows]]) {
@@ -91,6 +122,13 @@ export async function materialControls({ db, api, web, owner, other, manager, ap
   }
 
   const purchaseOrderLine = po.lines[0]._id;
+  const stock = { _id:id(), item:B._id, warehouse, quantity:2, reserved:2, batchNo:'CI-DEFAULT' };
+  await db.collection('stockbalances').insertOne(stock);
+  const held = (await suggestions(owner)).find(r=>r.item.sku===B.sku);
+  assert.deepEqual([held.onHand,held.free,held.shortage],[2,0,1]);
+  await db.collection('stockbalances').updateOne({_id:stock._id},{$set:{reserved:1}});
+  assert.equal((await suggestions(owner)).length,0);
+  await db.collection('stockbalances').deleteOne({_id:stock._id});
   const receipt = { _id: id(), number: prefix + 'GRN', plant, purchaseOrder: po._id,
     status: 'DRAFT', qcStatus: 'PENDING', lines: [{ item: C._id, purchaseOrderLine, receivedQty: 2 }] };
   const balance = { _id: id(), item: C._id, warehouse, quantity: 4, reserved: 1, batchNo: 'CI-MRP' };

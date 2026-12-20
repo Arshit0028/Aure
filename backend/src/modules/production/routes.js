@@ -955,7 +955,14 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
     demand.set(key, row);
   };
 
-  const orders = await SalesOrder.find({ status: { $in: ['APPROVED', 'PARTIAL'] } }).lean();
+  // Do not hydrate full order packages or aggregate unrelated warehouse stock
+  // on the default planner. Retain the existing demand rules and source order.
+  const [orders, wos] = await Promise.all([
+    SalesOrder.find({ status: { $in: ['APPROVED', 'PARTIAL'] } })
+      .select('number lines.item lines.quantity lines.deliveredQty').lean(),
+    WorkOrder.find({ status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL', 'IN_PROGRESS'] } })
+      .select('number components.item components.requiredQty components.issuedQty').lean(),
+  ]);
   for (const so of orders) {
     for (const line of so.lines) {
       const pending = round2(line.quantity - (line.deliveredQty || 0));
@@ -963,7 +970,6 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
     }
   }
 
-  const wos = await WorkOrder.find({ status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL', 'IN_PROGRESS'] } }).lean();
   for (const wo of wos) {
     for (const c of wo.components) {
       const pending = round2(c.requiredQty - (c.issuedQty || 0));
@@ -972,9 +978,12 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
   }
 
   const itemIds = Array.from(demand.keys());
+  // Unlike find(), the aggregation pipeline does not cast strings to ObjectIds.
+  const stockIds = itemIds.flatMap(id => mongoose.isObjectIdOrHexString(id)
+    ? [new mongoose.Types.ObjectId(id), id] : [id]);
   const [items, balances] = await Promise.all([
     Item.find({ _id: { $in: itemIds } }).select('sku name type leadTimeDays reorderQty preferredSupplier').populate('preferredSupplier', 'code name').lean(),
-    StockBalance.aggregate([{ $match: {} }, { $group: { _id: '$item', qty: { $sum: '$quantity' }, reserved: { $sum: '$reserved' } } }])
+    StockBalance.aggregate([{ $match: { item: { $in: stockIds } } }, { $group: { _id: '$item', qty: { $sum: '$quantity' }, reserved: { $sum: '$reserved' } } }])
   ]);
   const balMap = new Map(balances.map((b) => [String(b._id), b]));
 

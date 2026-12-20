@@ -196,12 +196,16 @@ export function ReorderSuggestions() {
 
 /** MRP netting: demand from sales and released work orders against free stock. */
 export function MrpPlanner() {
-  const { data, loading, refreshing, error, reload } = useResource('/production/mrp/suggestions');
-  const [selected, setSelected] = useState({});
+  const { data, loading, refreshing, error, reload } = useResource(
+    '/production/mrp/suggestions', undefined, { reportLiveError: true },
+  );
 
   if (loading) return <><PageHeader eyebrow="Production" title="MRP planner" /><Panel padded={false}><TableSkeleton /></Panel></>;
 
-  const rows = data || [];
+  // The shared hook keeps its last result on a failed refresh. Stale rows
+  // and an unverified empty plan must never be presented as current demand.
+  const verified = !error && Array.isArray(data);
+  const rows = verified ? data : [];
   const buy = rows.filter((r) => r.action === 'BUY');
   const make = rows.filter((r) => r.action === 'MAKE');
 
@@ -217,18 +221,18 @@ export function MrpPlanner() {
         </>}
       />
 
-      {error && <p role="alert">Unable to verify current shortages. Recalculate before using these suggestions.</p>}
-      {!error && rows.length === 0 && (
+      {!verified && <p role="alert">Unable to verify current shortages. Recalculate before using these suggestions.</p>}
+      {verified && !refreshing && rows.length === 0 && (
         <Panel><EmptyState title="Nothing is short" body="Free stock covers every open demand right now." /></Panel>
       )}
 
       {rows.length > 0 && (
         <div className="grid grid-2">
           <Panel title={`Buy — ${buy.length} item${buy.length === 1 ? '' : 's'}`} padded={false}>
-            <SuggestionTable rows={buy} selected={selected} setSelected={setSelected} />
+            <SuggestionTable rows={buy} />
           </Panel>
           <Panel title={`Make — ${make.length} item${make.length === 1 ? '' : 's'}`} padded={false}>
-            <SuggestionTable rows={make} selected={selected} setSelected={setSelected} />
+            <SuggestionTable rows={make} />
           </Panel>
         </div>
       )}
