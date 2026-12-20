@@ -101,7 +101,7 @@ export function HrDashboard() {
   return (
     <div className="hr-page">
       <header className="hr-head"><div><h1>HR dashboard{plantAccess ? ` · ${plantLabel(plantAccess)}` : ""}</h1><p className="hr-muted">{new Date(`${d.today}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></div>
-        <div className="hr-actions">{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
+        <div className="hr-actions"><Link className="btn" to="/hr/access?exits">Review exit access</Link>{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
       <div className="ms-split">
       <div className="ms-main ms-main--grid">
       <section className="hr-grid hr-grid--stats">

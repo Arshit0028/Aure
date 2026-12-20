@@ -71,6 +71,7 @@ export async function loadUserWithPermissions(userId) {
 
 /** True when the token predates the user's last password change or reset. */
 export function issuedBeforePasswordChange(payload, user) {
+  if (user?.sessionsRevokedAt && (!payload?.iat || payload.iat <= Math.floor(new Date(user.sessionsRevokedAt).getTime() / 1000))) return true;
   if (!user?.passwordChangedAt || !payload?.iat) return false;
   return payload.iat < Math.floor(new Date(user.passwordChangedAt).getTime() / 1000);
 }
@@ -86,7 +87,7 @@ export async function authenticate(req, res, next) {
     if (!shared) throw unauthorized('This account is no longer active');
     /* Each request gets its own copy: a handler that changes req.user never touches the cache. */
     const user = { ...shared, permissionSet: new Set(shared.permissionSet), permissions: [...shared.permissions] };
-    if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
+    if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your session ended. Sign in again.');
     req.user = user;
     /* This device's sign-in session (services/authSessions.js) — signing out ends only this one. */
     req.sessionId = payload.sid || null;

@@ -71,6 +71,7 @@ const userSchema = makeSchema({
   },
   mustChangePassword: { type: Boolean, default: false },
   /* Tokens issued before this instant are refused (password change / reset revokes sessions). */
+  sessionsRevokedAt: Date,
   passwordChangedAt: Date
 });
 userSchema.index({ name: 'text', email: 'text' });

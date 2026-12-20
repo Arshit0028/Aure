@@ -8,8 +8,8 @@ export async function materialControls({ db, api, m, f, manager, approver, natio
   const product = sku('PRODUCT', { type: 'FINISHED' });
   const A = sku('A'), B = sku('B'), C = sku('C', { reorderLevel: 10 });
   await db.collection('items').insertMany([product, A, B, C]);
-  const parts = [A, B].map(item => ({ _id: id(), plant: national, number: item.sku,
-    code: item.sku, version: 1, item: product._id, status: 'APPROVED', quantity: 1,
+  const parts = [A, B].map((item, index) => ({ _id: id(), plant: national, number: item.sku,
+    code: item.sku, version: index + 1, item: product._id, status: 'APPROVED', quantity: 1,
     components: [{ item: item._id, quantity: 1 }] }));
   await db.collection('boms').insertMany(parts);
   const lines = parts.map(p => ({ _id: id(), item: product._id, quantity: 1, bom: p._id }));

@@ -28,7 +28,10 @@ export function HrAttendance() {
   const [edits, setEdits] = useState({});
   const [busy, setBusy] = useState(false);
   useEffect(() => setEdits({}), [day, plant]);
-  const rows = reg?.rows || [];
+  const [exceptions, setExceptions] = useState(false);
+  const rows = reg?.day === day && (reg.plant || "") === plant ? reg.rows : [];
+  const visible = exceptions ? rows.filter(r => !r.expected && (!r.record || r.record.status === "ABSENT" || Boolean(r.record.inTime) !== Boolean(r.record.outTime))) : rows;
+  const maySwitch = () => !busy && (!Object.keys(edits).length || window.confirm("Discard unsaved attendance edits?"));
   const valueOf = (r) => edits[r.employee._id]?.status ?? r.record?.status ?? r.expected ?? "";
   const setRow = (id, patch) => setEdits((x) => ({ ...x, [id]: { ...(x[id] || {}), ...patch } }));
   const save = async () => {
@@ -38,7 +41,7 @@ export function HrAttendance() {
     try { const r = unwrap(await api.put("/hr/attendance/day", { day, entries })); toast.success(`${r.saved} saved${r.skipped ? ` · ${r.skipped} on approved leave unchanged` : ""}`); setEdits({}); reload(); }
     catch (x) { toast.error(err(x)); } finally { setBusy(false); }
   };
-  const markAllPresent = () => { const x = {}; rows.forEach((r) => { if (!r.record && !r.expected) x[r.employee._id] = { status: "PRESENT" }; }); setEdits((e) => ({ ...e, ...x })); };
+  const markAllPresent = () => { const x = {}; visible.forEach((r) => { if (!r.record && !r.expected && !edits[r.employee._id]) x[r.employee._id] = { status: "PRESENT" }; }); setEdits((e) => ({ ...e, ...x })); };
   const fromProduction = async () => {
     setBusy(true);
     try { const r = unwrap(await api.post("/hr/attendance/from-production", { day, plant: plant || undefined })); toast.success(`${r.marked} marked present from production bookings${r.unlinked ? ` · ${r.unlinked} operator login(s) not linked to an employee` : ""}`); reload(); }
@@ -50,10 +53,11 @@ export function HrAttendance() {
       <div className="hr-tabs"><button className={`hr-tab${view === "day" ? " is-on" : ""}`} onClick={() => setView("day")}>Daily register</button><button className={`hr-tab${view === "month" ? " is-on" : ""}`} onClick={() => setView("month")}>Month summary</button></div>
       <div className="hr-card">
         <div className="hr-toolbar">
-          {view === "day" ? <input className="input" type="date" value={day} max={today()} onChange={(e) => setDay(e.target.value)} /> : <input className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}
-          <select className="input" value={plant} onChange={(e) => setPlant(e.target.value)}><option value="">All plants</option>{ref?.plants?.map((p) => <option key={p._id} value={p._id}>{p.code}</option>)}</select>
+          {view === "day" ? <input className="input" type="date" value={day} max={today()} onChange={(e) => maySwitch() && setDay(e.target.value)} /> : <input className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}
+          <select className="input" value={plant} onChange={(e) => maySwitch() && setPlant(e.target.value)}><option value="">All plants</option>{ref?.plants?.map((p) => <option key={p._id} value={p._id}>{p.code}</option>)}</select>
+          {view === "day" && <label><input type="checkbox" checked={exceptions} onChange={e => setExceptions(e.target.checked)} /> Unmarked, absent or incomplete times</label>}
           {view === "day" && can("hr.update") && <>
-            <button className="btn" onClick={markAllPresent}>Mark unmarked as present</button>
+            <button className="btn" disabled={busy} onClick={markAllPresent}>Mark visible unmarked as present</button>
             <button className="btn" disabled={busy} onClick={fromProduction}><Factory size={14} /> From production bookings</button>
             <button className="btn btn--primary" disabled={busy || !Object.keys(edits).length} onClick={save}><Save size={14} /> Save {Object.keys(edits).length || ""}</button>
           </>}
@@ -61,19 +65,19 @@ export function HrAttendance() {
         {view === "day" && (
           <div className="hr-table-wrap"><table className="hr-table">
             <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Shift</th><th>Status</th><th>In</th><th>Out</th><th>Remarks</th><th>Source</th></tr></thead>
-            <tbody>{rows.map((r) => {
+            <tbody>{visible.map((r) => {
               const lockedLeave = r.record?.source === "LEAVE";
               const e = edits[r.employee._id] || {};
               return (
                 <tr key={r.employee._id} className={e.status ? "hr-edited" : ""}>
                   <td className="hr-mono">{r.employee.code}</td><td>{r.employee.name}</td><td className="hr-small">{r.employee.department || "—"}</td><td className="hr-small">{r.employee.shift || "—"}</td>
                   <td>{lockedLeave ? <Pill s="LEAVE" /> : (
-                    <select className="input" disabled={!can("hr.update")} value={valueOf(r)} onChange={(x) => setRow(r.employee._id, { status: x.target.value })}>
+                    <select className="input" disabled={busy || !can("hr.update")} value={valueOf(r)} onChange={(x) => setRow(r.employee._id, { status: x.target.value })}>
                       <option value="">— not marked —</option>{STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                     </select>)}{r.holiday && <div className="hr-small hr-muted">{r.holiday}</div>}</td>
-                  <td><input className="input hr-time" type="time" disabled={lockedLeave || !can("hr.update")} value={e.inTime ?? r.record?.inTime ?? ""} onChange={(x) => setRow(r.employee._id, { inTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
-                  <td><input className="input hr-time" type="time" disabled={lockedLeave || !can("hr.update")} value={e.outTime ?? r.record?.outTime ?? ""} onChange={(x) => setRow(r.employee._id, { outTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
-                  <td><input className="input" disabled={lockedLeave || !can("hr.update")} value={e.remarks ?? r.record?.remarks ?? ""} onChange={(x) => setRow(r.employee._id, { remarks: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
+                  <td><input className="input hr-time" type="time" disabled={busy || lockedLeave || !can("hr.update")} value={e.inTime ?? r.record?.inTime ?? ""} onChange={(x) => setRow(r.employee._id, { inTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
+                  <td><input className="input hr-time" type="time" disabled={busy || lockedLeave || !can("hr.update")} value={e.outTime ?? r.record?.outTime ?? ""} onChange={(x) => setRow(r.employee._id, { outTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
+                  <td><input className="input" disabled={busy || lockedLeave || !can("hr.update")} value={e.remarks ?? r.record?.remarks ?? ""} onChange={(x) => setRow(r.employee._id, { remarks: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
                   <td className="hr-small hr-muted">{r.record?.source?.toLowerCase() || (r.expected ? "calendar" : "")}</td>
                 </tr>);
             })}</tbody>
@@ -141,7 +145,7 @@ export function HrLeave() {
             <tbody>{data.map((l) => (
               <tr key={l._id}>
                 <td className="hr-mono">{l.number}</td><td>{l.employee?.name} <span className="hr-muted hr-small">{l.employee?.code}</span></td><td>{l.typeCode}</td>
-                <td>{l.from}{l.to !== l.from ? ` → ${l.to}` : ""}{l.halfDay ? " (½)" : ""}</td><td className="r">{l.days}</td><td className="hr-small">{l.reason}</td>
+                <td>{l.status === "PENDING" && l.createdAt && <div className="hr-muted hr-small">Waiting {Math.max(0, Math.floor((Date.now() - Date.parse(l.createdAt)) / 86400000))} days</div>}{l.from}{l.to !== l.from ? ` → ${l.to}` : ""}{l.halfDay ? " (½)" : ""}</td><td className="r">{l.days}</td><td className="hr-small">{l.reason}</td>
                 <td><Pill s={l.status} />{l.decidedByName && <div className="hr-small hr-muted">{l.decidedByName}{l.decisionNote ? `: ${l.decisionNote}` : ""}</div>}</td>
                 <td className="hr-row-actions">
                   {l.status === "PENDING" && <>

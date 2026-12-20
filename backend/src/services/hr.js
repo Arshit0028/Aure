@@ -418,7 +418,7 @@ export async function dayRegister({ day, plant, department } = {}) {
   const marks = new Map((await AttendanceDay.find({ day: d, employee: { $in: emps.map((e) => e._id) } }).lean()).map((a) => [S(a.employee), a]));
   const hols = new Map((await Holiday.find({ day: d }).select('plant name').lean()).map((h) => [S(h.plant), h.name]));
   return {
-    day: d,
+    day: d, plant: plant || '',
     rows: emps.map((e) => {
       const a = marks.get(S(e._id));
       const expected = hols.has(S(e.plant)) ? 'HOLIDAY' : (e.weeklyOffs || [0]).includes(weekday(d)) ? 'WEEKLY_OFF' : null;
@@ -639,12 +639,15 @@ export async function dashboard({ plant } = {}) {
   const current = await Employee.find({ ...pf, status: { $in: ['ACTIVE', 'ON_NOTICE'] } }).select('code name plant department employmentType dateOfBirth dateOfJoining probationEndDate weeklyOffs status').populate('department', 'name').populate('plant', 'code').lean();
   const monthStart = `${today.slice(0, 7)}-01`;
   const yearAgo = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 864e5);
-  const [marks, pendingLeave, exitsMonth, exits12, docsExpiring] = await Promise.all([
+  const [marks, pendingLeave, exitsMonth, exits12, docsExpiring, pendingCount, joinVerify, joinWaiting] = await Promise.all([
     AttendanceDay.find({ ...pf, day: today }).select('employee status').lean(),
     LeaveRequest.find({ ...pf, status: 'PENDING' }).sort({ from: 1 }).limit(8).populate('employee', 'code name').lean(),
     Employee.countDocuments({ ...pf, status: 'EXITED', exitDate: { $gte: new Date(`${monthStart}T00:00:00Z`) } }),
     Employee.countDocuments({ ...pf, status: 'EXITED', exitDate: { $gte: yearAgo } }),
     M('BusinessDocument') ? M('BusinessDocument').countDocuments({ entityType: 'Employee', status: 'ACTIVE', validUntil: { $lte: new Date(Date.now() + 30 * 864e5) } }).catch(() => 0) : 0,
+    LeaveRequest.countDocuments({ ...pf, status: 'PENDING' }),
+    Employee.countDocuments({ ...pf, 'onboarding.status': 'SUBMITTED' }),
+    Employee.countDocuments({ ...pf, 'onboarding.status': { $in: ['DETAILS_PENDING', 'RETURNED'] } }),
   ]);
   const count = (key) => current.reduce((m, e) => { const k = key(e) || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
   const marked = new Map(marks.map((a) => [S(a.employee), a.status]));
@@ -655,11 +658,6 @@ export async function dashboard({ plant } = {}) {
     else if (s === 'ON_DUTY') att.PRESENT += 1;
     else if (s) att[s] = (att[s] || 0) + 1; else att.UNMARKED += 1;
   }
-  const pendingCount = await LeaveRequest.countDocuments({ ...pf, status: 'PENDING' });
-  const [joinVerify, joinWaiting] = await Promise.all([
-    Employee.countDocuments({ ...pf, 'onboarding.status': 'SUBMITTED' }),
-    Employee.countDocuments({ ...pf, 'onboarding.status': { $in: ['DETAILS_PENDING', 'RETURNED'] } }),
-  ]);
   const in30 = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * 864e5);
   return {
     today,

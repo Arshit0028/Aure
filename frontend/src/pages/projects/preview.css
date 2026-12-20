@@ -62,3 +62,17 @@
 .tp-evidence button {margin:2px 4px 3px 0; font-variant-numeric:tabular-nums;}
 .tp-evidence button[aria-pressed=true] {background:#1464c9;color:white;}
 .tp-evidence input[type=checkbox] {width:14px; height:14px; vertical-align:middle;}
+
+.tp-compare { display: grid; grid-template-columns: minmax(300px, 40%) minmax(0,1fr); gap: 12px; align-items: start; }
+.tp-compare aside { position: sticky; top: 70px; background: var(--surface, var(--card)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.tp-compare header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: 13px; overflow-wrap: anywhere; }
+.tp-compare iframe { border: none; width: 100%; display: block; height: 62vh; }
+.tp-compare .np-table-scroll { max-height: 72vh; overflow: auto; }
+.tp-compare .tp-essential-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface, #f2f5fa); }
+.tp-compare .tp-essential-table :focus-visible,.opk-overview :focus-visible { outline: 2px solid var(--accent, #0569c7); outline-offset: 2px; }
+@media (max-width: 1100px) {
+  .tp-compare { grid-template-columns: minmax(0,1fr); }
+  .tp-compare aside { position: static; }
+  .tp-compare iframe { height: 36vh; }
+  .tp-compare .np-table-scroll { max-height: 44vh; }
+}
