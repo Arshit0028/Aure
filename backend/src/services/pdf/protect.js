@@ -81,7 +81,7 @@ export async function markReformattedCopy(input){
  }
  return Buffer.from(await pdf.save({useObjectStreams:false}));
 }
-export async function protectPdf(input, { kind, number, plant, actor, channel = 'DOWNLOAD', reformatted=false } = {}) {
+export async function protectPdf(input, { kind, number, plant, actor, channel = 'DOWNLOAD', reformatted=false, issuerName } = {}) {
   if (!protectionOn() || !input) return input;
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
   if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return input;
@@ -90,7 +90,7 @@ export async function protectPdf(input, { kind, number, plant, actor, channel = 
   if (pdf.isEncrypted) return input;
 
   const issueId = newIssueId();
-  const company = ascii(await companyName()) || 'the company';
+  const company = ascii(issuerName || await companyName()) || 'the company';
   const line=ascii(`${reformatted?"Reformatted copy":"Original issued"} by ${company} through Aure ERP - Verify ID ${issueId} at ${verifyUrl()}`);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const page of pdf.getPages()) {

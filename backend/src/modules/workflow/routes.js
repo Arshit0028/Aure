@@ -16,7 +16,7 @@ import {
 import ow from "../../services/orderWorkflow.js";
 import bi from "../../services/bomIngest.js";
 import pw from "../../services/procurementWorkflow.js";
-import { renderPurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
+import { issuePurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
 import { recordAudit } from "../../services/audit.js";
 import ea from "../../services/engineeringApproval.js";
 import { store as storeFile } from "../../services/salesFiles.js";
@@ -1075,10 +1075,7 @@ router.get(
       po.status === "COMPLETED" ||
       Boolean(po.approvedAt);
 
-    const { protectPdf } = await import("../../services/pdf/protect.js");
-    const buffer = await protectPdf(await renderPurchaseOrderPdf(po, { draft: !isApproved }), {
-      kind: po.poType === "SERVICE" ? "SERVICE_PURCHASE_ORDER" : "PURCHASE_ORDER", number: po.number, plant: po.plant, actor: req.user,
-    });
+    const buffer = await issuePurchaseOrderPdf(po, { draft: !isApproved, actor: req.user });
 
     if (isApproved) {
       await PurchaseOrder.updateOne(

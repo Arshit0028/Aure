@@ -9,7 +9,7 @@ const mongoose=requireBackend('mongoose'),argon2=requireBackend('argon2'),XLSX=r
 const uri='mongodb://127.0.0.1:27017/aure_ci_projects?replicaSet=rs0&directConnection=true';
 const web='http://localhost:5174',api='http://localhost:4001',password='SyntheticProjectOnly42!';
 const root=new URL('../../',import.meta.url),children=[];
-const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
+const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',PLANT_SCOPE_STRICT:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
 function start(cmd,args,cwd){const p=spawn(cmd,args,{cwd:new URL(cwd,root),env,stdio:'inherit'});children.push(p);}
 async function ready(url){for(let i=0;i<120;i++){try{if((await fetch(url)).ok)return;}catch{}await new Promise(r=>setTimeout(r,1000));}throw Error('Service not ready '+url);}
 const id=()=>new mongoose.Types.ObjectId();
@@ -59,7 +59,15 @@ try{
  assert.deepEqual(preflight(),priorCatalogue);
  console.log('Read-only catalogue audit matched before and after renaming both plant codes.');
  await mongoose.disconnect();
- start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
+ // Exercise the release bundle in CI. Both UI and API use loopback only.
+ const release = process.env.GITHUB_ACTIONS === 'true';
+ if (release) {
+   const build=spawnSync('npm',['run','build'],{cwd:new URL('frontend/',root),env:{...env,NODE_ENV:'production'},stdio:'inherit'});
+   assert.equal(build.status,0,'Release frontend build failed');
+ }
+ start(process.execPath,['src/index.js'],'backend/');
+ start('npm',['run',release?'preview':'dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');
+ await ready(api+'/health');await ready(web);
  browser=await chromium.launch({headless:true});
  async function signIn(n){const c=await browser.newContext(),p=await c.newPage();await p.goto(web+'/login');await p.locator('input[autocomplete="username"]').fill(n+'@example.test');await p.locator('input[autocomplete="current-password"]').fill(password);await p.getByRole('button',{name:'Sign in to workspace'}).click();await p.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});return {c,p,h:{Authorization:'Bearer '+await p.evaluate(()=>localStorage.getItem('ferp.access')),'X-Plant':String(n==='first'?first:national)}};}
  const m=await signIn('manager'),a=await signIn('approver'),f=await signIn('first'),viewer=await signIn('viewer');
@@ -548,6 +556,11 @@ try{
  await materialControls({...both, owner:m, other:f, manager, plant:national, code:'NILS', warehouse});
  await materialControls({...both, owner:f, other:m, manager:firstUser, plant:first, code:'NEMR', warehouse:otherWarehouse});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
+ const {verifyPoRelease}=await import('./poRelease.mjs');
+ await verifyPoRelease({db:finalCatDb,api,id,unit,plants:[
+   {code:'NILS',name:'National CI Company',user:m,actor:manager,other:f,plant:national,item:existing},
+   {code:'NEMR',name:'Manufacturing CI Company',user:f,actor:firstUser,other:m,plant:first,item:firstItem},
+ ]});
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
 

@@ -322,11 +322,12 @@ export async function loadPlantLetterhead(opts = {}) {
 }
 
 async function resolveLetterhead({ plant, legacy, documentLabel } = {}) {
-  const active = await PlantDocumentProfile.find({ isActive: true }).select('plant').lean();
   const what = documentLabel ? `${documentLabel}: ` : '';
 
-  let plantId = oid(plant);
+  const linkedPlant = oid(plant);
+  let plantId = linkedPlant;
   if (!plantId) {
+    const active = await PlantDocumentProfile.find({ isActive: true }).select('plant').lean();
     if (active.length === 0) {
       if (legacy) return legacy();
       throw conflict(`${what}no plant document profile exists. Set one up under Setup › Plant documents.`);
@@ -340,15 +341,17 @@ async function resolveLetterhead({ plant, legacy, documentLabel } = {}) {
     plantId = active[0].plant;
   }
 
-  const [profile, assets] = await Promise.all([
+  // Most documents already identify the plant. Fetch its inputs together
+  // and only look for other active profiles when legacy fallback is possible.
+  const [profile, assets, record] = await Promise.all([
     PlantDocumentProfile.findOne({ plant: plantId }).lean(),
     PlantBrandAsset.find({ plant: plantId }).lean(),
+    PlantModel()?.findById(plantId).select('code name').lean(),
   ]);
-  const record = await PlantModel()?.findById(plantId).select('code name').lean();
   const code=record?.code;
   const label=record?[record.code,record.name].filter(Boolean).join(' — '):String(plantId);
   if (!profile) {
-    if (active.length === 0 && legacy && !isNationalCode(code)) return legacy();
+    if (linkedPlant && legacy && !isNationalCode(code) && !(await PlantDocumentProfile.exists({ isActive: true }))) return legacy();
     throw conflict(`${what}plant ${label} has no document profile. Set it up under Setup › Plant documents.`);
   }
   if (profile.isActive === false) throw conflict(`${what}plant ${label}'s document profile is inactive.`);
