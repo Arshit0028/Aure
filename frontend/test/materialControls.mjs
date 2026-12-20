@@ -63,6 +63,8 @@ export async function materialControls({ db, api, web, owner, other, manager, ap
   await page.getByRole('button',{name:'Show sources for ' + A.sku}).click();
   await page.getByText(/Sales \(no WO\)/).first().waitFor();
   await page.getByRole('link',{name:'Back to MRP planner'}).click();
+  // B appears in both screens, so wait for the planner itself to return.
+  await page.getByRole('link',{name:'Review supply coverage'}).waitFor();
   await visible(B.sku).waitFor();
   assert.equal(await visible(A.sku).count(), 0);
   page.off('request',count);
@@ -111,12 +113,20 @@ export async function materialControls({ db, api, web, owner, other, manager, ap
   await db.collection('purchaseorders').updateOne({ _id: po._id }, { $set: { 'lines.0.quantity': 7, 'lines.0.receivedQty': 0 } });
   assert.equal((await plan(owner)).find(r => r.item.sku === C.sku).suggested, 3);
 
+  const foreign = await other.c.request.post(api + '/api/production/mrp/create-material-request', {
+    headers: { ...other.h, 'Idempotency-Key': String(id()) }, data: { lines: [{ item: C._id, quantity: 3 }] },
+  });
+  assert.equal(foreign.status(), 403, await foreign.text());
+  assert.equal(await db.collection('materialrequests').countDocuments({'lines.item':C._id}),0);
   const headers = { ...owner.h, 'Idempotency-Key': String(id()) };
   const submit = quantity => owner.c.request.post(api + '/api/production/mrp/create-material-request',
     { headers, data: { lines: [{ item: C._id, quantity, free: 0, shortage: 3 }] } });
   const attempts = await Promise.all([submit(3), submit(3)]);
   for (const res of attempts) assert.equal(res.status(), 201, await res.text());
-  assert.equal((await attempts[0].json()).data.number, (await attempts[1].json()).data.number);
+  const mr = (await attempts[0].json()).data;
+  assert.equal(mr.number, (await attempts[1].json()).data.number);
+  assert.ok(mr.number.includes('/' + code + '/'), mr.number);
+  assert.equal(await db.collection('materialrequests').countDocuments({'lines.item':C._id}),1);
   assert.equal((await submit(4)).status(), 409);
   assert.equal(await reorder(), undefined, 'the existing open request covers the residual gap');
 

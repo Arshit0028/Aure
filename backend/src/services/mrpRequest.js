@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
-import { MaterialRequest } from '../models/index.js';
-import { badRequest, conflict } from '../utils/errors.js';
+import { catalogueIsolationEnabled } from '../tenancy/cataloguePolicy.js';
+import { Item, MaterialRequest } from '../models/index.js';
+import { badRequest, conflict, forbidden } from '../utils/errors.js';
 import { withTransaction } from '../config/db.js';
 import { homePlant } from '../tenancy/plantScope.js';
 import { nextNumber } from './numberSeries.js';
@@ -24,6 +25,14 @@ export async function raiseRequisition({ lines, requiredBy }, actor, key) {
     lines: lines.map(l => ({ item: l.item, quantity: l.quantity, availableQty: l.free, shortageQty: l.shortage, requiredBy })),
   };
   const save = async (request, session) => {
+    // A selection can outlive its workspace. Check catalogue ownership in
+    // the active request and transaction before allocating a document number.
+    if (catalogueIsolationEnabled()) {
+      const ids = [...new Set(doc.lines.map(line => String(line.item)))];
+      if (!ids.every(id => mongoose.isObjectIdOrHexString(id))) throw badRequest('Invalid material reference.');
+      const visible = await Item.find({ _id: { $in: ids } }).select('_id').session(session).lean();
+      if (visible.length !== ids.length) throw forbidden('Recalculate in the working plant before raising this request.');
+    }
     const [mr] = await MaterialRequest.create([{ ...doc, _id: request, number: await nextNumber('MaterialRequest') }], { session });
     await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'MaterialRequest', entityId: mr._id,
       entityNumber: mr.number, actor, message: 'Raised from MRP suggestions' }, session);

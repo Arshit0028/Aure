@@ -12,5 +12,6 @@ export function nationalStockPairAllowed(itemPlant, warehousePlant, national, wo
   if (!national) return true;
   const itemNational = sid(itemPlant) === sid(national);
   const warehouseNational = sid(warehousePlant) === sid(national);
-  return (!itemNational && !warehouseNational) || (itemNational && warehouseNational && sid(working) === sid(national));
+  if (sid(working) === sid(national)) return itemNational && warehouseNational;
+  return !itemNational && !warehouseNational;
 }

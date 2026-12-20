@@ -40,12 +40,24 @@ try{
  await db.collection('salesorders').insertOne({_id:order,plant:national,number:'CI-RA-SO',customer,status:'CONFIRMED',lines:[]});
  await db.collection('accounts').insertMany([{_id:cashAccount,code:'CI-NIL-CASH',name:'Cash CI',type:'ASSET',isBank:true,isActive:true},{_id:counterAccount,code:'CI-NIL-COST',name:'Site cost CI',type:'EXPENSE',isActive:true}]);
  await db.collection('items').createIndex({sku:1},{unique:true});
+ const preflight=()=>{
+   const report=spawnSync(process.execPath,['scripts/check-national-catalogue.mjs'],{
+     cwd:new URL('backend/',root),env:{...env,DB_NAME:db.databaseName},encoding:'utf8',timeout:20000
+   });
+   assert.equal(report.status,0,report.stderr);
+   return JSON.parse(report.stdout);
+ };
+ const priorCatalogue=preflight();
+ assert.deepEqual(priorCatalogue.nationalWarehouses,['CI-NIL-STORE']);
+ assert.equal(priorCatalogue.nationalProducts,1);
  // Rename the existing plants only. All linked records, permissions and
  // legacy catalogue entries were created before the switch.
  for (const [_id, previous, code] of [[national,'NILS002','NILS'],[first,'NEMR001','NEMR']]) {
    const result=await db.collection('plants').updateOne({_id,code:previous},{$set:{code}});
    assert.equal(result.modifiedCount,1);
  }
+ assert.deepEqual(preflight(),priorCatalogue);
+ console.log('Read-only catalogue audit matched before and after renaming both plant codes.');
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
  browser=await chromium.launch({headless:true});

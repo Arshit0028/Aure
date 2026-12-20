@@ -11,6 +11,8 @@ test('an in-place rename preserves catalogue owners, warehouse pairing and offic
     assert.equal(ownsCatalogue(null, owner.nemr, owner.nemr), true);
     assert.equal(ownsCatalogue(null, owner.national, owner.nemr), false);
     assert.deepEqual(catalogueFilter(owner.national, owner.nemr), { plant:'2' });
+    assert.equal(nationalStockPairAllowed('1','1',owner.national,'2'), false);
+    assert.equal(nationalStockPairAllowed(null,'1',owner.national,'2'), false);
     assert.equal(nationalStockPairAllowed('2','1',owner.national,'2'), false);
     assert.equal(nationalStockPairAllowed('1','2',owner.national,'1'), false);
     assert.equal(nationalStockPairAllowed('2','2',owner.national,'2'), true);
