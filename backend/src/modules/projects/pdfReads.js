@@ -4,7 +4,10 @@ import { cacheHit, sharedRead, measureRead } from '../../services/pdfActivity.js
 // complete extractions so rereading A + B does not evict B as soon as A loads.
 // Only extracted text and cells are reusable. Every draft and inspection
 // receipt is built again after permission, plant and source validation.
-export function pdfReader(extract, ttl = 180000, { maxEntries = 8, maxBytes = 4 * 1024 * 1024 } = {}) {
+// A multi-file inspection can itself take more than three minutes. Give a reviewer
+// time to check the original and retry without paying for OCR on the first file again.
+// Keep the existing hard memory limit and fixed expiry, even on repeated hits.
+export function pdfReader(extract, ttl = 15 * 60_000, { maxEntries = 8, maxBytes = 4 * 1024 * 1024 } = {}) {
   const pending = new Map();
   const cache = new Map();
   let bytes = 0;

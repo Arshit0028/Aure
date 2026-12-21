@@ -413,6 +413,7 @@ export async function request(method, url, body, config = {}) {
 export const get = (url, params, config = {}) =>
   request("get", url, undefined, {
     params,
+    ...(config.signal ? { signal: config.signal } : {}),
     ...(config.silent ? { silent: true } : {}),
   });
 export const post = (url, body, config) => request("post", url, body, config);

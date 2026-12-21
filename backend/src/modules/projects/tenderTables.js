@@ -318,12 +318,12 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      !measuredUnit(u) && !isNumber(q0) && !(number(a0)>0) &&
      (namedChild || possibleSection || following.some(r=>measuredUnit(get(r,m.uom))) || next?.grid&&i===a.length-1);
    if(uncertainHeading && (!(number(r0)>0)||number(a0)===0)){
-     sections.push({point:p,description:d});recognized++;unpriced++;uncertainSections++;
+     sections.push({point:p,description:d,sheet:sheet.name,index:i});recognized++;unpriced++;uncertainSections++;
      sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});
      continue;
    }
    if(d&&p&&punctuationBlank(q0)&&punctuationBlank(u)&&!parent&&(namedChild&&noNonzero(r0)&&noNonzero(a0)||possibleSection)){
-     sections.push({point:p,description:d});recognized++;unpriced++;
+     sections.push({point:p,description:d,sheet:sheet.name,index:i});recognized++;unpriced++;
      if(possibleSection||!zeroOrBlank(r0)||!zeroOrBlank(a0)){uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});}
      continue;
    }
@@ -365,6 +365,15 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)||!rawKind&&/^supply(?: of|$)/i.test(schedule)&&!/erection|install|commission|service|work|construction/i.test(schedule)?'PRODUCT':'WORK';
    const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
    if(evidenceRead?.pointChanged)row.referenceCheck=true;
+   // OCR can lose the leftmost digit on multiple successive children. A matching
+   // amount does not confirm a reference. Show the actual heading, never renumber.
+   const preceding=sections.at(-1);
+   if(ocr && !parent && /^\d+\([a-z]\)$/i.test(p) && preceding?.sheet===sheet.name &&
+      /^\d+$/.test(preceding.point) && i-preceding.index<=3 && !childOf(p,preceding.point)){
+     row.referenceCheck=true;
+     row.referenceHint='Scan read '+p+' under heading '+preceding.point+'. Compare the printed prefix before confirming.';
+     row.issues.push(row.referenceHint);
+   }
    if(evidenceRead?.conflict){
      row.scanConflict=true;row.scanChoices=evidenceRead.choicesByField;
    }

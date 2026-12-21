@@ -11,7 +11,8 @@ import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
 
-const money=v=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number(v||0)/100);
+const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
+const money=v=>inr.format(Number(v||0)/100);
 const qty=v=>Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:6});
 const err=e=>e?.response?.data?.error?.message||e?.message||'Request failed. Refresh and retry.';
 const date=v=>v?String(v).slice(0,10):'—';
@@ -50,13 +51,44 @@ function Notice({children,error=false}){return <div role={error?'alert':'status'
 function Status({status}){return <span className={'np-status np-'+String(status).toLowerCase()}>{display(status)}</span>;}
 function Metric({label,value,detail}){return <div className="np-metric"><span>{label}</span><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>;}
 async function download(url,name){const response=await api.get(url,{responseType:'blob'});const href=URL.createObjectURL(response.data);const link=document.createElement('a');link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}
-function useList(path,params){const [data,setData]=useState(null),[error,setError]=useState(''),[tick,setTick]=useState(0);const key=JSON.stringify(params||{});useEffect(()=>{let alive=true;setError('');get(path,JSON.parse(key),{silent:true}).then(r=>alive&&setData(r.data)).catch(e=>alive&&setError(err(e)));return()=>{alive=false;};},[path,key,tick]);return {data,error,refresh:()=>setTick(t=>t+1)};}
+function useList(path,params){
+  const key=JSON.stringify(params||{});
+  const [answer,setAnswer]=useState(null);
+  const [tick,setTick]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const query=JSON.parse(key);
+    const load=async()=>{
+      try {
+        const result=await get(path,query,{silent:true,signal:controller.signal});
+        if(!controller.signal.aborted)setAnswer({path,key,data:result.data});
+      } catch(e) {
+        if(!controller.signal.aborted)setAnswer({path,key,error:err(e)});
+      }
+    };
+    // Only delay typed queries. A page open, cleared search or post-save refresh is immediate.
+    const timer=query.q ? setTimeout(load,250) : undefined;
+    if(!query.q)void load();
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[path,key,tick]);
+  const current=answer?.path===path&&answer.key===key?answer:null;
+  return {data:current?.data,error:current?.error,loading:!current,refresh:()=>setTick(t=>t+1)};
+}
+
+function LineDetails({children}){
+  const [open,setOpen]=useState(false);
+  return <details className="tp-row-details" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Line details</summary>
+    {open&&children()}
+  </details>;
+}
 function Lookup({kind,label,value,onChange}){const [q,setQ]=useState(''),{data,error}=useList('/projects/lookup/'+kind,{q});return <Field label={label}><input value={q} onChange={e=>setQ(e.target.value)} placeholder={'Search '+label.toLowerCase()}/><select value={value||''} onChange={e=>onChange(e.target.value)}><option value="">Select…</option>{(data||[]).map(x=><option key={x._id} value={x._id}>{x.sku||x.number||x.code||''} {x.name||x.supplierBillNo||''} {x.uom?.code||''}</option>)}</select>{error&&<small>{error}</small>}</Field>;}
-function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{data,error}=useList('/projects',{q,page});const {can}=useAuth();const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
+function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{data,error,loading}=useList('/projects',{q,page});const {can}=useAuth();const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
   <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Contracts, execution, materials and money flow.</p></div>{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={18}/> New project</Link>}</div>
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="BOQ on this page" value={money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Expenses + material on this page" value={money(rows.reduce((s,p)=>s+p.totalExpense+p.totalMaterial,0))}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
   {error&&<Notice error>{error}</Notice>}
+  {loading&&<p role="status">{q?'Searching projects…':'Loading projects…'}</p>}
   <div className="np-project-grid">{rows.map(p=><Link className="np-project-card" key={p._id} to={'/projects/'+p._id}><div className="np-card-top"><span className="np-icon"><FolderKanban size={22}/></span><Status status={p.status}/></div><h2>{p.name}</h2><p>{p.clientName} · {p.awardNo||p.poNo||p.tenderNo}</p><div className="np-card-money">{money(p.contractValue)}<span>Contract value</span></div><div className="np-progress"><span style={{width:Math.min(100,p.contractValue?100*p.totalBilled/p.contractValue:0)+'%'}}/></div><div className="np-card-bottom"><span>Billed {money(p.totalBilled)}</span><ArrowUpRight size={18}/></div><p><CalendarDays size={13}/> Completion {date(p.completionDate)}</p>{p.bgAlerts?.length>0&&<span className="np-warning">BG expiry: review contract</span>}</Link>)}</div>
   {data&&!rows.length&&<div className="np-empty"><FolderKanban size={34}/><h2>No projects found</h2><p>Import a tender annexure to create your first project.</p></div>}
   <div className="np-pager"><Button secondary disabled={page===1} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={16}/> Previous</Button><span>Page {page}</span><Button secondary disabled={!data||page*data.limit>=data.count} onClick={()=>setPage(p=>p+1)}>Next <ChevronRight size={16}/></Button></div>
@@ -233,6 +265,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
    {inspection.vision&&<section className="np-panel" role="status">
      <strong>Groq checked {inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
+     {inspection.vision.checkedPages?.length>0&&<p>Checked pages · {inspection.vision.checkedPages.join(', ')}</p>}
      <p>Check flagged readings against the original. All draft values were retained.</p>
      {inspection.vision.notes.length>0&&<details open><summary>Page checks</summary>
        {inspection.vision.notes.map((note,i)=><p key={i}>{note}</p>)}
@@ -366,18 +399,19 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        </div>)}
        <label><input type="checkbox" checked={!!r.scanVerified} onChange={e=>update('scanVerified',e.target.checked)}/> Values checked against PDF</label>
      </div>}
+     {r.referenceCheck&&r.referenceHint&&<p className="np-warning">{r.referenceHint}</p>}
      {r.referenceCheck&&<label className="tp-evidence"><input type="checkbox" checked={!!r.pointVerified} onChange={e=>update('pointVerified',e.target.checked)}/> Sub-item checked against PDF</label>}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>compare(r)}>Compare here</button>}
      {r.otherPoint&&checks[i].some(x=>x.startsWith('Duplicate point'))&&<small className="tp-row-no">Other scan reading · {r.otherPoint}</small>}
      {r.scanSuggestion&&<button type="button" className="tp-source-link" onClick={()=>update(r.scanSuggestion.field,r.scanSuggestion.value)}>Use {r.scanSuggestion.field} {r.scanSuggestion.value} after checking PDF</button>}
-     <details className="tp-row-details"><summary>Line details</summary>
+     <LineDetails>{()=><>
       {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
       <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
       {columns.filter(([k])=>['sku','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
       {r.issues?.length>0&&<details><summary>Source checks</summary><p>{r.issues.join(' ')}</p>{r.ocrAlternatives&&<p>Other OCR reading: {r.ocrAlternatives.filter(Boolean).join(' | ')}</p>}</details>}
       {r.roundedRate&&<p>Effective rate from printed amount · {r.roundedRate}</p>}
       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
-     </details>
+     </>}</LineDetails>
     </td></tr>;
   })}</tbody></table></div></div>}
   <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>

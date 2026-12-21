@@ -72,3 +72,32 @@ test('the signed source review keeps vision flags even when all row counts match
   body.coverageReview[0].reason='Confirmed original printed amount';
   assert.equal(verifySourceReview({body,plant,sourceHash}).coverage[0].visionReview,true);
 });
+
+test('check disputed BOQ pages before references, stop on quota, never expose provider text', async()=>{
+  const d=draft();
+  d.sheets=Array.from({length:8},(_,i)=>({name:'Page '+(i+1),page:i+1,ocr:true}));
+  d.coverage=d.sheets.map(({name})=>({name}));
+  d.rows=[{...row,source:'Page 2 / row 1'}, {...row,source:'Page 8 / row 1',referenceCheck:true}];
+  const order=[];
+  await reviewScans(d,[{}],{key:'fake',render:async(_,n)=>{order.push(n);return Buffer.from('image');},
+    read:async(...args)=>order.length===1?[row]:readImage(...args,async()=>({ok:false,status:429,statusText:'PRIVATE'}))});
+  assert.deepEqual(order,[8,2]);
+  assert.deepEqual(d.vision.checkedPages,['Page 8']);
+  assert.match(d.vision.notes[0],/rate or usage limit/);
+  assert.doesNotMatch(JSON.stringify(d.vision),/PRIVATE/);
+  assert.equal(d.rows[1].referenceCheck,true);
+});
+
+test('truncated page keeps local readings and allows the next page inside the same budget',async()=>{
+  const d=draft();
+  d.sheets.push({name:'next',ocr:true,page:2});
+  d.coverage.push({name:'next'});
+  d.rows.push({...row,source:'next / row 1'});
+  await reviewScans(d,[{}],{key:'fake',render:async(_,p)=>Buffer.from(String(p)),
+    read:(bytes,key,signal)=>bytes.toString()==='2'?[row]:readImage(bytes,key,signal,async()=>({
+      ok:true,json:async()=>({choices:[{finish_reason:'length'}]})
+    }))});
+  assert.deepEqual(d.vision.checkedPages,['next']);
+  assert.match(d.vision.notes[0],/incomplete page/);
+  assert.equal(d.rows[0].amount,row.amount);
+});

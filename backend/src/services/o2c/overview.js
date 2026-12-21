@@ -198,7 +198,7 @@ async function computePortfolio({ see, include, limit }) {
 
 /** The portfolio, cached per person, plant scope and switches. */
 export async function portfolio({ user, see = {}, include = 'open', limit = 200, fresh = false } = {}) {
-  const scope = await currentPlantScope().catch(() => null);
+  const scope = await currentPlantScope();
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 300);
   const key = `o2c:portfolio:${S(user?._id)}:${scope ? scope.ids.map(String).sort().join(',') : 'all'}:${include}:${lim}:${see.designCost ? 1 : 0}${see.profit ? 1 : 0}`;
   if (fresh) forget(key);

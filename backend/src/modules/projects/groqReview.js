@@ -10,6 +10,23 @@ function comparable(field,value){
   return s.includes('.')?s.replace(/0+$/,'').replace(/\.$/,''):s;
 }
 
+// Only fixed diagnostics may reach the client. Provider messages can contain
+// document fragments, request details or credentials.
+class VisionError extends Error {
+  constructor(reason) { super(reason); this.reason=reason; }
+}
+const reviewMessages={
+  credentials:'Groq rejected the server credentials or model access.',
+  limit:'Groq reached a rate or usage limit.',
+  model:'Groq rejected the image request. Check model availability and image limits.',
+  provider:'Groq is temporarily unavailable.',
+  incomplete:'Groq returned an incomplete page.',
+  invalid:'Groq returned an unreadable table.',
+  timeout:'The page review timed out.',
+  render:'The PDF page could not be rendered for review.',
+  unavailable:'Groq review was unavailable.'
+};
+
 export async function readImage(image,key,signal,request=fetch){
   const res=await request('https://api.groq.com/openai/v1/chat/completions',{
     method:'POST',redirect:'error',signal,
@@ -19,12 +36,17 @@ export async function readImage(image,key,signal,request=fetch){
         {type:'text',text:prompt},{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.toString('base64')}}
       ]}]})
   });
-  if(!res.ok){await res.body?.cancel();throw Error('Provider unavailable');}
+  if(!res.ok){
+    await res.body?.cancel();
+    throw new VisionError(({401:'credentials',403:'credentials',429:'limit',400:'model',404:'model',413:'model'})[res.status]||'provider');
+  }
   const choice=(await res.json()).choices?.[0];
-  if(choice?.finish_reason!=='stop')throw Error('Incomplete review');
-  const {rows}=JSON.parse(choice.message.content);
+  if(choice?.finish_reason!=='stop')throw new VisionError('incomplete');
+  let rows;
+  try { rows=JSON.parse(choice.message.content)?.rows; }
+  catch { throw new VisionError('invalid'); }
   if(!Array.isArray(rows)||rows.length>100||rows.some(row=>fields.some(k=>
-    typeof row?.[k]!=='string'||row[k].length>(k==='description'?3000:80))))throw Error('Invalid review');
+    typeof row?.[k]!=='string'||row[k].length>(k==='description'?3000:80))))throw new VisionError('invalid');
   return rows;
 }
 
@@ -59,7 +81,7 @@ export function comparePage(local,remote){
 let busy=false;
 export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,render=reviewImage,read=readImage}={}){
   const pages=draft.sheets.filter(s=>s.ocr&&Number.isInteger(s.page));
-  const report=draft.vision={eligible:pages.length,checked:0,flagged:0,notes:[]};
+  const report=draft.vision={eligible:pages.length,checked:0,flagged:0,notes:[],checkedPages:[]};
   if(!pages.length)return;
   if(!key?.trim()||busy){
     report.notes.push(busy?'Groq review busy. Only local OCR ran.':'Groq key missing on the server. Only local OCR ran.');
@@ -68,6 +90,14 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
   busy=true;
   const deadline=AbortSignal.timeout(60000);
   try {
+    // Review likely OCR discrepancies first. A reference-only letter at the
+    // front of a package must not consume all six slots ahead of the BOQ.
+    const priority=new Map();
+    for(const row of draft.rows){
+      const name=pages.find(p=>row.source.startsWith(p.name+' / '))?.name;
+      if(name)priority.set(name,Math.max(priority.get(name)||0,row.referenceCheck||row.scanConflict?2:1));
+    }
+    pages.sort((a,b)=>(priority.get(b.name)||0)-(priority.get(a.name)||0));
     for(const sheet of pages.slice(0,6)){
       if(deadline.aborted)break;
       const coverage=draft.coverage.find(c=>c.name===sheet.name);
@@ -75,12 +105,15 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
       const index=Number(sheet.name.match(/^S(\d+) \/ /)?.[1]||1)-1;
       const local=draft.rows.filter(r=>r.source.startsWith(sheet.name+' / '));
       const signal=AbortSignal.any([deadline,AbortSignal.timeout(25000)]);
+      let rendering=true;
       try {
         const bytes=await render(files[index].buffer,sheet.page,signal);
+        rendering=false;
         const remote=await read(bytes,key.trim(),signal);
         if(files.length>1)for(const r of remote)if(r.point)r.point='S'+(index+1)+'-'+r.point;
         const {flagged,extras}=comparePage(local,remote);
         report.checked++;
+        report.checkedPages.push(sheet.name);
         report.flagged+=flagged;
         if(flagged||extras.length||!remote.length){
           coverage.visionReview=true;
@@ -88,9 +121,12 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
             (!remote.length?' No detail rows returned.':'')+' Check the PDF and explain under Source coverage.');
           for(const text of extras)report.notes.push(sheet.name+' • Unmatched reading • '+text);
         }
-      } catch {
-        report.notes.push(sheet.name+' • Groq review unavailable or incomplete. Local readings retained.');
-        break;
+      } catch (error) {
+        const reason=signal.aborted?'timeout':rendering?'render':error instanceof VisionError?error.reason:'unavailable';
+        report.notes.push(sheet.name+' • '+reviewMessages[reason]+' Local readings retained.');
+        // One unreadable page need not end the review. Never retry a rejected
+        // request or continue submitting files on a quota or provider failure.
+        if(!['render','invalid','incomplete'].includes(reason))break;
       }
     }
     if(report.checked<pages.length)report.notes.push('Review all remaining pages manually. Maximum six scanned pages and 60 seconds per upload.');

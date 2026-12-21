@@ -139,3 +139,18 @@ test('only independently reconciling OCR fragments yield suggestions',()=>{
  assert.equal(d.rows[1].scanSuggestion,undefined);
  assert.equal(prepareTender([{name:'Sheet',rows}]).rows[0].scanSuggestion,undefined);
 });
+
+test('consecutive OCR children with a lost leading digit require review under the printed heading',()=>{
+  const hdr=['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'];
+  const d=prepareTender([{name:'PDF page 6 (OCR)',ocr:true,rows:[
+    hdr,['47','Pipe work','','','0.00','0.00'],['7(a)','Large pipe','m','2','40','80'],['7(b)','Small pipe','m','1','20','20'],
+    ['48','Concrete','cum','2','50','100'],['','','Sub Total','','','200']
+  ]}]);
+  assert.deepEqual(d.rows.map(r=>r.point),['7(a)','7(b)','48']);
+  for(const r of d.rows.slice(0,2)){
+    assert.equal(r.referenceCheck,true);
+    assert.match(r.referenceHint,/heading 47/);
+  }
+  assert.equal(d.rows[2].referenceCheck,undefined);
+  assert.equal(d.declaredTotal,'200');
+});

@@ -65,3 +65,17 @@ test('OCR cache respects total bytes and recency and bypasses oversized results'
   await read('a','plant','a');
   assert.equal(calls, 6);
 });
+
+test('a long package can be reviewed again without redoing OCR, with fixed expiry',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1});
+  let calls=0;
+  const read=pdfReader(async()=>({sheets:[++calls]}));
+  const load=()=>read(Buffer.alloc(0),'plant','hash');
+  await load();
+  t.mock.timers.tick(5*60_000);
+  await load();
+  assert.equal(calls,1);
+  t.mock.timers.tick(10*60_000);
+  await load();
+  assert.equal(calls,2);
+});

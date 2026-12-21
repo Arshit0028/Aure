@@ -136,7 +136,9 @@ export function checkReferences(rows){
     if((before&&match[2].toLowerCase()!=='a'&&before[1]!==match[1])||
         (after&&match[2].toLowerCase()==='a'&&after[1]!==match[1])){
       row.referenceCheck=true;
-      row.issues.push('Check sub-item numbering against the section. Adjacent points are '+prev+' and '+next+'.');
+      const warning='Check the sub-item prefix. Adjacent points are '+(prev||'start')+' and '+(next||'end')+'.';
+      row.referenceHint ||= warning;
+      row.issues.push(warning);
     }
   }
 }
