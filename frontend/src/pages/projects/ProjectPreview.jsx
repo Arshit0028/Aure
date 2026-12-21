@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUpFromLine, ChevronRight, FileText, FolderOpen, Info, ListChecks, Pencil, UploadCloud } from 'lucide-react';
+import { AssistantResult } from './TenderChecks.jsx';
 import './preview.css';
 
 const format = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -7,17 +8,22 @@ const roleNames = {SCHEDULE:'Priced schedule',AWARD:'Award letter',FREE_SUPPLY:'
 
 export function TenderUpload({onSelect,busy,progress,compact=false,replace=false}) {
   const input=useRef(null);
+  const useGroq=useRef(false);
+  function choose(assisted) {
+    useGroq.current=assisted;
+    input.current.click();
+  }
   const [over,setOver]=useState(false);
-  const select=files=>{
+  const select=(files,assisted=false)=>{
     setOver(false);
-    if(!busy&&files.length)onSelect(Array.from(files));
+    if(!busy&&files.length)onSelect(Array.from(files),assisted);
   };
   return <div className={'tp-upload'+(compact?' compact':'')+(over?' over':'')}
     onDragOver={e=>{e.preventDefault();if(!busy)setOver(true);}}
     onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOver(false);}}
     onDrop={e=>{e.preventDefault();select(e.dataTransfer.files);}}>
     <input hidden ref={input} type="file" aria-label="Tender documents" multiple accept=".pdf,.xlsx,.xls,.csv" disabled={busy}
-      onChange={e=>{select(e.target.files);e.target.value='';}}/>
+      onChange={e=>{select(e.target.files,useGroq.current);useGroq.current=false;e.target.value='';}}/>
     {busy&&progress!==null?<div role="status" className="tp-progress">
       <progress aria-label="Preparing preview" max="100" value={progress<100?progress:undefined}/>
       <strong>{progress<100?'Uploading files · '+progress+'%':'Preparing your project preview'}</strong>
@@ -25,9 +31,14 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
     </div>:<>
       {!compact&&<><span className="tp-icon"><UploadCloud size={34}/></span>
         <h2>Drop your tender files here</h2>
-        <p>Start with the documents you have. You can preview an incomplete tender.</p></>}
-      <button type="button" className="np-btn np-btn-primary" disabled={busy} onClick={()=>input.current.click()}>
-        <ArrowUpFromLine size={16}/>{compact?(replace?'Replace files':'Add files'):'Choose files'}</button>
+        <p>Upload the priced schedule and any award letters for one tender.</p></>}
+      <div className="tp-read-options">
+      <button type="button" className="np-btn np-btn-primary" disabled={busy} onClick={()=>choose(true)}>
+        <ArrowUpFromLine size={16}/>{compact?'Choose package with Groq':'Read with Groq'}</button>
+      <button type="button" className="np-btn np-btn-secondary" disabled={busy} onClick={()=>choose(false)}>
+        <ArrowUpFromLine size={16}/>{compact?(replace?'Replace files':'Add files'):'Choose local files'}</button>
+      </div>
+      <small>Groq receives selected PDF text and table headings from the {compact?'whole draft, including retained files':'chosen files'} for project and BOQ suggestions. Drag and drop uses local OCR only.</small>
       <small>PDF, Excel or CSV · Up to 8 files · 5 MB each · 16 MB total</small>
     </>}
   </div>;
@@ -54,9 +65,10 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
       <div><span>Printed BOQ subtotal</span><strong>{printed?format.format(String(printed).replace(/,/g,'')):'Check source'}</strong><small>Excluding GST</small></div>
       <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
+    <AssistantResult assistant={inspection.assistant}/>
     {(scanned>0||inferred>0)&&<div className="tp-scan-summary">
       <ListChecks size={18} aria-hidden="true"/>
-      <div><strong>Local document review</strong>
+      <div><strong>PDF and table checks</strong>
         <p>{[scanned>0&&scanned+' scanned page'+(scanned===1?'':'s'),inferred>0&&inferred+' suggested table layout'+(inferred===1?'':'s'),pending>0&&pending+' lines with conflicting readings'].filter(Boolean).join(' · ')}</p>
         <small>Compare the draft with each original. OCR can misread item numbers, descriptions and amounts.</small>
       </div>
