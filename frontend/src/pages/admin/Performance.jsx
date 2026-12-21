@@ -108,7 +108,7 @@ export default function Performance() {
             <p className="pf-muted">{data.capacity.enabled
               ? "Screen reads, reports and documents have separate capacity. Waiting requests take turns by account. Saves go straight through."
               : "Read balancing is disabled on this instance."}</p>
-            {data.capacity.enabled && <div style={{ overflowX: "auto" }}>
+            {data.capacity.enabled && <div className="pf-scroll">
               <table className="pf-table" aria-label="Read capacity on this instance">
                 <thead><tr>{["Work", "Active / limit", "Peak", "In queue", "Admitted", "Waited", "Longest wait", "Queue full", "Expired", "Cancelled"].map(label =>
                   <th key={label} scope="col">{label}</th>)}</tr></thead>

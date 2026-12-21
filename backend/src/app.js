@@ -204,12 +204,14 @@ export function createApp() {
    */
   installProbes(app);
   app.get("/health", async (req, res) => {
+    res.set("Cache-Control", "no-store");
     const db = await health.database();
+    const { configured, verdict } = cloudinaryStatus();
     const {brandAsset}=await import("./services/pdf/officialBrand.js");
     const ms = Number(db?.pingMs ?? db?.roundTripMs ?? NaN);
     res.json({
       data: {
-        status: "ok",
+        status: db.state === "connected" ? "ok" : "degraded",
         uptime: Math.round(process.uptime()),
         release: { commit: process.env.RENDER_GIT_COMMIT || null, pdfLayout: "nemr-classic-20", officialHeader: Boolean(brandAsset("header")), watermarkLogo: Boolean(brandAsset("logo")) },
         database: db,
@@ -236,7 +238,7 @@ export function createApp() {
          * attaching a report and be told the signature was invalid, with dispatch blocked behind
          * it. This says so outright, before anyone needs it.
          */
-        fileStorage: cloudinaryStatus(),
+        fileStorage: { configured, verdict },
         integrations: {
           cloudinary: isCloudinaryConfigured()
             ? "configured"

@@ -39,3 +39,29 @@ test('PDF counters distinguish contention, errors, shared work and cached result
   assert.ok(totalMs >= 0);
   assert.deepEqual(counts, { reads: 3, cacheHits: 1, shared: 1, busy: 1, incomplete: 1, running: 0 });
 });
+
+test('multi-document rechecks reuse all eight files and isolate another plant', async () => {
+  let calls = 0;
+  const read = pdfReader(async () => ({ sheets: [{ page: ++calls }] }));
+  const review = plant => Promise.all(Array.from({length:8}, (_, i) => read(i, plant, 'file' + i)));
+  const first = await review('NILS');
+  assert.deepEqual(await review('NILS'), first);
+  assert.equal(calls, 8);
+  const other = await review('NEMR');
+  assert.notDeepEqual(first, other);
+  assert.equal(calls, 16);
+  await review('NILS');
+  assert.equal(calls, 24);
+});
+
+test('OCR cache respects total bytes and recency and bypasses oversized results', async () => {
+  let calls = 0;
+  const size = Buffer.byteLength(JSON.stringify({sheets:['x']}));
+  const read = pdfReader(async x => { calls++; return { sheets: [x] }; }, 60000, { maxBytes: 2 * size });
+  for (const hash of ['a','b','a','c','a','b']) await read(hash,'plant',hash);
+  assert.equal(calls, 4);
+  for (let i = 0; i < 2; i++) await read('x'.repeat(128), 'plant', 'large');
+  assert.equal(calls, 6);
+  await read('a','plant','a');
+  assert.equal(calls, 6);
+});

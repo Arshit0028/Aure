@@ -154,7 +154,14 @@ export async function renderCommercialDocument(lh, spec) {
     if (compactPurchase && known.size < 256) known.set(value, height);
     return height;
   }
-  (spec.lines || []).forEach((l, idx) => {
+  // Drawing many rows is synchronous. Give ready sockets and timers a turn
+  // between short slices without changing pagination or sharing a PDFKit doc.
+  let resumeAt = performance.now() + 12;
+  for (const [idx, l] of (spec.lines || []).entries()) {
+    if (idx && performance.now() >= resumeAt) {
+      await new Promise(resolve => setImmediate(resolve));
+      resumeAt = performance.now() + 12;
+    }
     const descW=cols[1].w-6;
     const extra=compactPurchase ? [l.detail,l.sku].filter(Boolean).join('   ·   ') : [l.sku,l.detail].filter(Boolean).join(' · ');
     const cells={
@@ -200,7 +207,7 @@ export async function renderCommercialDocument(lh, spec) {
       } else doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(cells[c.key],x+c.x+3,y+5,{width:c.w-6,align:c.align,lineGap:1});
     }
     y += rowH;
-  });
+  }
 
   if(spec.unitNote){const h=doc.font(FONT.REG).fontSize(7.5).heightOfString(spec.unitNote,{width:w});if(y+h+10>bottomLimit(doc)){doc.addPage();y=header();}doc.fillColor(PALETTE.text).text(spec.unitNote,x,y+5,{width:w});y=doc.y+5;}
   /* Totals + words */

@@ -9,6 +9,9 @@ export async function verifyApiCapacity({ db, api, plants, id }) {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { status: probe === 'live' ? 'alive' : 'ready' });
   }
+  const health = await (await fetch(api + '/health')).json();
+  assert.equal(health.data.status, 'ok');
+  assert.deepEqual(Object.keys(health.data.fileStorage).sort(), ['configured', 'verdict']);
   const get = async (user, path) => {
     const response = await user.c.request.get(api + path, { headers: user.h });
     assert.equal(response.status(), 200, (await response.text()).slice(0, 350));
@@ -33,7 +36,7 @@ export async function verifyApiCapacity({ db, api, plants, id }) {
       _id: id(), plant, warehouse, item, referenceType: 'MaterialIssue', referenceId: issue._id,
       direction, quantity: direction === 'OUT' ? 3 : 1, unitCost: 10, postedAt: new Date(),
     }))));
-    await db.collection('productionentries').insertMany(jobs.map(w => ({ _id: id(), plant,
+    await db.collection('productionentries').insertMany(jobs.map(w => ({ _id: id(), plant, number: w.number + '-POST',
       workOrder: w._id, status: 'POSTED', runRate: 20, runMinutes: 30, runCost: 10 })));
     await db.collection('wo_cost_sheets').insertMany(jobs.map(w => ({ _id: id(), plant, workOrder: w._id,
       status: 'OPEN', heads: [{key: 'packing', basis: 'AMOUNT', value: 2}, {key: 'transport', basis: 'AMOUNT', value: 7}] })));
@@ -66,6 +69,12 @@ export async function verifyApiCapacity({ db, api, plants, id }) {
   const perf = await get(plants[0].user, '/api/admin/performance');
   const lane = perf.data.capacity.lanes.find(l => l.name === 'reports');
   assert.ok(lane.waited > 0 && lane.peak <= lane.limit && lane.queued === 0);
+  for (const {user} of plants) {
+    await user.p.goto('http://localhost:5174/admin/performance');
+    const table = user.p.getByRole('table', {name: 'Read capacity on this instance'});
+    await table.getByText('Reports', {exact:true}).waitFor();
+    assert.equal(await table.getByRole('row').count(), 4);
+  }
   console.log('Two-plant burst', JSON.stringify({ completed: responses.length, peakReports: lane.peak,
     limit: lane.limit, maxResponseMs: Math.max(...responses) }));
 }
