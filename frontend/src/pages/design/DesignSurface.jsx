@@ -4,10 +4,9 @@ import { ArrowLeft } from "lucide-react";
 import RequirePermission from "../../auth/RequirePermission.jsx";
 import "./designSurface.css";
 
-// Keep the originating list and each parent record mounted. Only existing
-// detail routes are eligible. Editors, exports and external links keep their URLs.
-const record = /^\/(design\/(?:orders|inquiries|library|packages)|engineering\/packages(?:\/order)?|costing\/(?:requests|work-orders|inquiries)|production\/(?:boms|work-orders)|o2c\/orders)\/[a-f\d]{24}(?:\/revisions)?$/i;
+import { isDesignRecord } from "../../lib/designTasks.js";
 
+// Keep the list and its filters mounted while the user drills into related work.
 export default function DesignSurface({ screens }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -16,6 +15,7 @@ export default function DesignSurface({ screens }) {
   const backLinks = {
     "/design/inquiries": "/design/workspace",
     "/design/library": "/design/library",
+    "/engineering/packages/order": "/engineering/packages",
     "/engineering/packages": "/engineering/packages",
     "/costing/inquiries": "/costing/inquiries",
     "/costing/requests": "/costing/requests",
@@ -54,8 +54,7 @@ export default function DesignSurface({ screens }) {
       navigate(-1);
       return;
     }
-    if (!record.test(path)) return;
-    if (path.endsWith("/revisions") && !path.startsWith("/production/boms/")) return;
+    if (!isDesignRecord(path, screens)) return;
     const existing = [location.pathname, ...trail.map(t => t.path)].indexOf(path);
     event.preventDefault();
     event.stopPropagation();

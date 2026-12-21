@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams, useLocation } from "react-router-dom";
 import { CircleAlert, Factory, FileSpreadsheet, Folder, FolderOpen, Layers, PencilRuler, Plus, Search, Upload } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api, upload as uploadFiles } from "../../api/client.js";
@@ -72,7 +72,9 @@ export function OrderFolder() {
   const [openKeys, setOpenKeys] = useState(() => new Set());
   const may = meta?.may || {};
   const products = data?.products || [];
-  const pickedLine = sp.get("line") || "";
+  const embedded = useLocation().state?.inDesk;
+  const [localLine, setLocalLine] = useState("");
+  const pickedLine = embedded ? localLine : sp.get("line") || "";
   const wantPkg = sp.get("pkg") || "";
   const refs = useRef({});
 
@@ -90,7 +92,13 @@ export function OrderFolder() {
   if (error && !data) return <EmptyState title="Order folder not available" body={error.message} />;
   if (!data) return null;
   const { salesOrder, summary } = data;
-  const pick = (lineId) => { const n = new URLSearchParams(sp); if (lineId) n.set("line", lineId); else n.delete("line"); setSp(n, { replace: true }); };
+  const pick = (lineId) => {
+    if (embedded) return setLocalLine(String(lineId || ""));
+    const n = new URLSearchParams(sp);
+    if (lineId) n.set("line", lineId);
+    else n.delete("line");
+    setSp(n, { replace: true });
+  };
   const toggle = (k, open) => setOpenKeys((s) => { const n = new Set(s); if (open) n.add(k); else n.delete(k); return n; });
   const f = filter.trim().toLowerCase();
   const shown = products.filter((p) => !f || `${p.lineNo} ${p.item.sku} ${p.item.name} ${p.description || ""} ${p.package?.ref || ""}`.toLowerCase().includes(f));

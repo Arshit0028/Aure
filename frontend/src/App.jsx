@@ -781,6 +781,7 @@ function routeTree() {
           "/engineering/packages/:id": <OrderPackageDetail />,
           "/engineering/packages/order/:soId": <OrderFolder />,
           "/production/work-orders/:id": <WorkOrderDetail />,
+          "/production/boms/:id/cost": <CostSheet />,
           "/production/boms/:id/revisions": <BomRevisions />,
           "/production/boms/:id": <BomDetail />,
           "/costing/work-orders/:id": <WoCostingDetail />,
