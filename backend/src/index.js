@@ -1,3 +1,4 @@
+import { health } from "./services/apiHealth.js";
 import mongoose from "mongoose";
 import { createApp } from "./app.js";
 import { connectDb, supportsTransactions } from "./config/db.js";
@@ -144,6 +145,7 @@ async function start() {
 
   const shutdown = (signal) => {
     logger.info({ signal }, "shutting down");
+    health.drain();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10_000).unref();
   };

@@ -241,20 +241,38 @@ async function loadWo(woId) {
   return wo;
 }
 
-/** The sheet as a screen shows it. Read-only. */
-export async function view(woId) {
-  const wo = await loadWo(woId);
-  const sheet = await WoCostSheet.findOne({ workOrder: wo._id }).lean();
-  const rows = liveMaterial(wo);
-  const issued=await issuedTo([wo._id]);
-  const ctx=await pricingContext([...rows.map(r=>r.item),...issued.get(S(wo._id)).keys()],wo.plant);
-  const boms = await lockedBoms([wo]);
-  const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
+function sheetHeads(sheet) {
   const headOf = new Map((sheet?.heads || []).map((h) => [h.key, h]));
-  const heads = WO_HEADS.map((h) => {
+  return WO_HEADS.map((h) => {
     const set = headOf.get(h.key);
     return { key: h.key, label: h.label, basis: set?.basis || 'AMOUNT', value: Number(set?.value || 0), note: set?.note || '', by: set?.byName || null, at: set?.at || null };
   });
+}
+
+// Actual profit needs posted issues and overhead rules only. Skip pricing,
+// receipt history and snapshots. Retain the normal scoped model queries.
+export async function postedCostInputs(ids) {
+  const [issued, sheets] = await Promise.all([
+    issuedTo(ids, { trace: false }),
+    WoCostSheet.find({ workOrder: { $in: ids } }).select('workOrder heads').lean(),
+  ]);
+  const byOrder = new Map(sheets.map(sheet => [S(sheet.workOrder), sheet]));
+  return ids.map(id => ({
+    material: r2([...issued.get(S(id)).values()].reduce((sum, item) => sum + r2(item.value), 0)),
+    heads: sheetHeads(byOrder.get(S(id))),
+  }));
+}
+
+/** The sheet as a screen shows it. Read-only. */
+export async function view(woId, { trace = true } = {}) {
+  const wo = await loadWo(woId);
+  const sheet = await WoCostSheet.findOne({ workOrder: wo._id }).lean();
+  const rows = liveMaterial(wo);
+  const issued=await issuedTo([wo._id], { trace });
+  const ctx=await pricingContext([...rows.map(r=>r.item),...issued.get(S(wo._id)).keys()],wo.plant);
+  const boms = await lockedBoms([wo]);
+  const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
+  const heads = sheetHeads(sheet);
   const live = computeTotals({ lines, heads, quantity: wo.quantity });
 
   const actual=r2([...issued.get(S(wo._id)).values()].reduce((s,r)=>s+r.value,0));

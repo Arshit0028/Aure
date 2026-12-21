@@ -1,3 +1,4 @@
+import { admitRead } from '../services/readCapacity.js';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
@@ -83,6 +84,9 @@ export async function authenticate(req, res, next) {
     if (!token) throw unauthorized();
     const payload = req.verifiedToken?.token === token ? req.verifiedToken.payload : jwt.verify(token, env.jwt.accessSecret);
     if (payload.typ !== 'access') throw unauthorized('Wrong token type');
+    // Use only the verified identity for scheduling. Acquire once even on
+    // nested routers and check account access after the wait.
+    if (req.method === 'GET' && !await admitRead(req, res, payload.sub)) return;
     const shared = await cachedUser(payload.sub, loadUserWithPermissions);
     if (!shared) throw unauthorized('This account is no longer active');
     /* Each request gets its own copy: a handler that changes req.user never touches the cache. */

@@ -561,6 +561,11 @@ try{
    {code:'NILS',name:'National CI Company',user:m,actor:manager,other:f,plant:national,item:existing},
    {code:'NEMR',name:'Manufacturing CI Company',user:f,actor:firstUser,other:m,plant:first,item:firstItem},
  ]});
+ const {verifyApiCapacity}=await import('./apiCapacity.mjs');
+ await verifyApiCapacity({db:finalCatDb,api,id,plants:[
+   {code:'NILS',user:m,other:f,plant:national,item:existing,warehouse},
+   {code:'NEMR',user:f,other:m,plant:first,item:firstItem,warehouse:otherWarehouse},
+ ]});
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
 

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { applyBasis } from './costing.js';
-import woCosting from './woCosting.js';
+import woCosting, { postedCostInputs } from './woCosting.js';
 import { componentFigures } from './woMaterialCost.js';
 import { absorbedSoFar } from './woOutputCost.js';
 
@@ -34,15 +34,21 @@ const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
 const LABOUR_HEADS = new Set(['labour', 'manufacturing']);
 
 
-async function actualLabour(wo) {
-  const entries = await M('ProductionEntry').find({ workOrder: wo._id, status: 'POSTED' })
-    .select('number date operationSeq machine operator runMinutes downtimeMinutes okQty scrapQty runRate runRateSource runCost outputValue')
+async function labourByOrder(orders) {
+  const entries = await M('ProductionEntry').find({ workOrder: { $in: orders.map(w => w._id) }, status: 'POSTED' })
+    .select('workOrder number date operationSeq machine operator runMinutes downtimeMinutes okQty scrapQty runRate runRateSource runCost outputValue')
     .populate('machine', 'code name hourlyRate workCenter').populate('operator', 'name').sort({ date: 1 }).lean();
   const wcIds = new Set();
   for (const e of entries) if (e.machine?.workCenter) wcIds.add(S(e.machine.workCenter));
-  for (const op of wo.operations || []) if (op.workCenter) wcIds.add(S(op.workCenter));
+  for (const wo of orders) for (const op of wo.operations || []) if (op.workCenter) wcIds.add(S(op.workCenter));
   const wcs = wcIds.size ? await M('WorkCenter').find({ _id: { $in: [...wcIds] } }).select('code costPerHour').lean() : [];
   const wcRate = new Map(wcs.map((w) => [S(w._id), Number(w.costPerHour || 0)]));
+  const byOrder = new Map(orders.map(wo => [S(wo._id), []]));
+  for (const entry of entries) byOrder.get(S(entry.workOrder)).push(entry);
+  return orders.map(wo => priceLabour(wo, byOrder.get(S(wo._id)), wcRate));
+}
+
+function priceLabour(wo, entries, wcRate) {
   const opWc = new Map((wo.operations || []).map((op) => [Number(op.seq), S(op.workCenter)]));
   return entries.map((e) => {
     const hours = r4(Number(e.runMinutes || 0) / 60);
@@ -59,12 +65,39 @@ async function actualLabour(wo) {
   });
 }
 
+function postedCharges(material, labourLines, heads) {
+  const labour = r2(labourLines.reduce((a, l) => a + l.amount, 0));
+  const otherHeads = (heads || []).filter((h) => !LABOUR_HEADS.has(h.key));
+  const primary = otherHeads.filter((h) => h.basis !== 'PCT_OF_WORKS_COST').map((h) => ({ ...h, amount: applyBasis(h, { material, worksCost: 0 }) }));
+  const works = r2(material + labour + primary.reduce((a, h) => a + h.amount, 0));
+  const secondary = otherHeads.filter((h) => h.basis === 'PCT_OF_WORKS_COST').map((h) => ({ ...h, amount: applyBasis(h, { material, worksCost: works }) }));
+  const overheadLines = [...primary, ...secondary].map((h) => ({ key: h.key, label: h.label, basis: h.basis, value: h.value, amount: r2(h.amount) }));
+  return { labour, overheadLines };
+}
+
+// Keep the batches small even on a large contract. The summary and drill-down
+// use identical labour rates, posted material valuation and overhead bases.
+export async function postedActuals(orders) {
+  const out = [];
+  for (let i = 0; i < orders.length; i += 40) {
+    const batch = orders.slice(i, i + 40);
+    const [inputs, lines] = await Promise.all([
+      postedCostInputs(batch.map(wo => wo._id)),
+      labourByOrder(batch),
+    ]);
+    inputs.forEach(({ material, heads }, index) => {
+      out.push({ material, ...postedCharges(material, lines[index], heads) });
+    });
+  }
+  return out;
+}
+
 /* `brief`: the figures only (no attachments or history) — for order costing over many work orders. */
 export async function actuals(woId, { brief = false } = {}) {
-  const est = await woCosting.view(woId);
+  const est = await woCosting.view(woId, { trace: !brief });
   const wo = await M('WorkOrder').findById(est.workOrder._id).select('number quantity producedQty scrapQty operations attachments productionStage status components wastage materialCost operationCost fgValueAbsorbed shortClosedAt').lean();
   const issued=new Map(est.lines.map(l=>[S(l.item),{qty:l.actualIssuedQty,value:l.actualIssuedValue,movements:l.issuedMovements||[]} ]));
-  const labourLines=await actualLabour(wo);
+  const [labourLines] = await labourByOrder([wo]);
 
   /* Estimated buckets from the sheet. */
   const s = est.summary || {};
@@ -102,12 +135,7 @@ export async function actuals(woId, { brief = false } = {}) {
     };
   }).sort((x, y) => Math.abs(y.valueVariance ?? y.actualValue) - Math.abs(x.valueVariance ?? x.actualValue));
   const material = r2(materialLines.reduce((a, l) => a + l.actualValue, 0));
-  const labour = r2(labourLines.reduce((a, l) => a + l.amount, 0));
-  const otherHeads = (est.heads || []).filter((h) => !LABOUR_HEADS.has(h.key));
-  const primary = otherHeads.filter((h) => h.basis !== 'PCT_OF_WORKS_COST').map((h) => ({ ...h, amount: applyBasis(h, { material, worksCost: 0 }) }));
-  const works = r2(material + labour + primary.reduce((a, h) => a + h.amount, 0));
-  const secondary = otherHeads.filter((h) => h.basis === 'PCT_OF_WORKS_COST').map((h) => ({ ...h, amount: applyBasis(h, { material, worksCost: works }) }));
-  const overheadLines = [...primary, ...secondary].map((h) => ({ key: h.key, label: h.label, basis: h.basis, value: h.value, amount: r2(h.amount) }));
+  const { labour, overheadLines } = postedCharges(material, labourLines, est.heads);
   const overhead = r2(overheadLines.reduce((a, h) => a + h.amount, 0));
   const actual = { material, labour, overhead, total: r2(material + labour + overhead) };
 

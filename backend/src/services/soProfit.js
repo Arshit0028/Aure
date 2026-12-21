@@ -4,7 +4,7 @@ import { invoicedBySoLine } from './workOrderBilling.js';
 import { orderPayments } from './customerReceipts.js';
 import { lineValueOf } from './salesTotals.js';
 import { OrderLifecycle } from '../models/orderLifecycle.js';
-import { orderCostParts, missingData } from './orderCosting.js';
+import { orderCostParts, missingData, portfolioCosts } from './orderCosting.js';
 
 export { lineValueOf };
 
@@ -96,8 +96,9 @@ export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = []
 const LIVE_SO = { $nin: ['DRAFT', 'CANCELLED', 'REJECTED'] };
 
 /* `withParts`: also return the documents behind the cost (services/orderCosting.js drill-down). */
-export async function soProfit(soId, { withParts = false } = {}) {
-  const so = await M('SalesOrder').findById(soId).populate('customer', 'name code').lean();
+export async function soProfit(soId, { withParts = false, overview = false } = {}) {
+  const query = M('SalesOrder').findById(soId);
+  const so = await (overview ? query.select('lines') : query.populate('customer', 'name code')).lean();
   if (!so) throw Object.assign(new Error('Sales order not found.'), { status: 404, statusCode: 404, expose: true, code: 'NOT_FOUND' });
   /* Through the collection: soBilling / woBilling live there, outside the schema. */
   const invoices = await M('SalesInvoice').collection.find({ salesOrder: so._id, status: { $nin: ['CANCELLED', 'VOID'] } })
@@ -105,13 +106,20 @@ export async function soProfit(soId, { withParts = false } = {}) {
     .sort({ date: 1 }).toArray();
   const billed = await invoicedBySoLine(so);
   const fullyInvoiced = (so.lines || []).length > 0 && (so.lines || []).every((l) => (billed.get(S(l._id)) || 0) >= Number(l.quantity || 0) - 0.0005);
-  const wos = await M('WorkOrder').find({ salesOrder: so._id, status: { $ne: 'CANCELLED' } }).select('_id').sort({ createdAt: 1 }).lean();
+  const lc = await OrderLifecycle.findOne({ salesOrder: so._id }).select('costing.rounds').lean();
+  const design = designBaselineOf(lc);
+  const invoicedTaxable = invoices.reduce((t, i) => t + taxableOf(i), 0);
+  if (overview) {
+    const { workOrders, direct } = await portfolioCosts(so._id);
+    const figures = soFigures({ orderValue: orderValueOf(so), invoiced: invoicedTaxable, fullyInvoiced, workOrders, design, direct });
+    const { revenue, actualCost, costStarted, costComplete, profit, marginPct, expectedMarginPct, costVariancePct } = figures;
+    return { revenue, actualCost, costStarted, costComplete, actualProfit: profit, marginPct, expectedMarginPct, costVariancePct };
+  }
   /* Every work order's actual buckets and the order's direct costs, read once. */
   const parts = await orderCostParts(so._id);
-  const actualOf = new Map(parts.workOrders.map((w) => [S(w._id), w.actual]));
   const workOrders = [];
-  for (const w of wos) {
-    const p = await woProfit(w._id, { actual: actualOf.get(S(w._id)) || null });
+  for (const w of parts.workOrders) {
+    const p = await woProfit(w._id, { actual: w.actual, salesOrder: so });
     workOrders.push({
       _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, producedQty: p.workOrder.producedQty,
       item: p.workOrder.item, lineValue: r2(p.revenue), plannedSource: p.plannedSource,
@@ -124,9 +132,6 @@ export async function soProfit(soId, { withParts = false } = {}) {
     const m = await orderPayments(so._id);
     money = { received: m.received, invoiceBalance: m.invoiceBalance, toCollect: m.toCollectOnOrder, advanceUnapplied: m.advanceUnapplied, awaitingFinance: m.awaitingFinance, ...(withParts ? { receipts: m.receipts } : {}) };
   } catch { money = null; }
-  const lc = await OrderLifecycle.findOne({ salesOrder: so._id }).select('costing.rounds').lean();
-  const design = designBaselineOf(lc);
-  const invoicedTaxable = invoices.reduce((t, i) => t + taxableOf(i), 0);
   const direct = { services: parts.services.actual, freight: parts.freight.total, expenses: parts.expenses.total };
   const costing = {
     buckets: parts.buckets,
