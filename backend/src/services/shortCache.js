@@ -19,7 +19,7 @@ const pending = new Map(); // key → Promise
  * Past the stale window the value is too old to stand for "now", and the caller waits for a fresh
  * one. Without `staleMs` this behaves exactly as before: stale means recompute and wait.
  */
-export async function remember(key, ttlMs, compute, { staleMs = 0 } = {}) {
+export async function remember(key, ttlMs, compute, { staleMs = 0, cacheable = () => true } = {}) {
   const hit = store.get(key);
   const age = hit ? Date.now() - hit.at : Infinity;
   if (hit && age < ttlMs) return hit.value;
@@ -29,11 +29,13 @@ export async function remember(key, ttlMs, compute, { staleMs = 0 } = {}) {
     const p = Promise.resolve()
       .then(compute)
       .then((value) => {
-        if (store.size > 2000) store.clear();
+        // A refresh may have invalidated this computation while the database was busy.
+        if (pending.get(key) !== p || !cacheable(value)) return value;
+        if (store.size >= 2000 && !store.has(key)) store.delete(store.keys().next().value);
         store.set(key, { at: Date.now(), value });
         return value;
       })
-      .finally(() => pending.delete(key));
+      .finally(() => { if (pending.get(key) === p) pending.delete(key); });
     pending.set(key, p);
     return p;
   };
@@ -48,5 +50,6 @@ export async function remember(key, ttlMs, compute, { staleMs = 0 } = {}) {
 }
 
 export function forget(prefix = '') {
+  for (const k of pending.keys()) if (k.startsWith(prefix)) pending.delete(k);
   for (const k of store.keys()) if (k.startsWith(prefix)) store.delete(k);
 }

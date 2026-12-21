@@ -173,7 +173,19 @@ export async function openOrders({ catOf }) {
     .populate('customer', 'name').sort({ date: -1 }).limit(3000).lean());
   const ids = sos.map((s) => s._id);
   /* Billed quantity per order line — the invoicing service's own rule (workOrderBilling.invoicedBySoLine), batched. */
-  const invoices = ids.length ? await M('SalesInvoice').collection.find({ salesOrder: { $in: ids }, status: { $nin: ['CANCELLED', 'VOID'] } }, { projection: { salesOrder: 1, soBilling: 1, lines: 1 }, maxTimeMS: LIMIT_MS }).toArray() : [];
+  const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];
+  // All three queries use the same already-scoped order set and are independent.
+  const [invoices, itemRows, wos] = await Promise.all([
+    ids.length ? M('SalesInvoice').collection.find(
+      { salesOrder: { $in: ids }, status: { $nin: ['CANCELLED', 'VOID'] } },
+      { projection: { salesOrder: 1, 'soBilling.lines.soLine': 1, 'soBilling.lines.quantity': 1,
+        'lines.item': 1, 'lines.quantity': 1 }, maxTimeMS: LIMIT_MS }
+    ).toArray() : [],
+    itemIds.length ? timed(M('Item').find({ _id: { $in: itemIds } }).select('sku name category subCategory specSheet').lean()) : [],
+    ids.length ? timed(M('WorkOrder').find({ salesOrder: { $in: ids }, status: { $ne: 'CANCELLED' } }).select('salesOrder productionStage quantity producedQty').lean()) : [],
+  ]);
+  const items = new Map(itemRows.map((i) => [S(i._id), i]));
+  const firstLineByOrder = new Map();
   const billed = new Map();
   const soById = new Map(sos.map((s) => [S(s._id), s]));
   for (const inv of invoices) {
@@ -183,14 +195,17 @@ export async function openOrders({ catOf }) {
       for (const l of inv.soBilling.lines) billed.set(S(l.soLine), r2((billed.get(S(l.soLine)) || 0) + Number(l.quantity || 0)));
       continue;
     }
+    // Legacy invoices use the first matching line, including orders with repeated items.
+    if (!firstLineByOrder.has(so)) {
+      const byItem = new Map();
+      for (const line of so.lines || []) if (!byItem.has(S(line.item))) byItem.set(S(line.item), line);
+      firstLineByOrder.set(so, byItem);
+    }
     for (const il of inv.lines || []) {
-      const t = (so.lines || []).find((sl) => S(sl.item) === S(il.item));
+      const t = firstLineByOrder.get(so).get(S(il.item));
       if (t) billed.set(S(t._id), r2((billed.get(S(t._id)) || 0) + Number(il.quantity || 0)));
     }
   }
-  const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];
-  const items = new Map((itemIds.length ? await timed(M('Item').find({ _id: { $in: itemIds } }).select('sku name category subCategory specSheet').lean()) : []).map((i) => [S(i._id), i]));
-  const wos = ids.length ? await timed(M('WorkOrder').find({ salesOrder: { $in: ids }, status: { $ne: 'CANCELLED' } }).select('salesOrder productionStage quantity producedQty').lean()) : [];
   const wosBySo = new Map();
   for (const w of wos) { const k = S(w.salesOrder); if (!wosBySo.has(k)) wosBySo.set(k, []); wosBySo.get(k).push(w); }
   return sos.map((so) => {
@@ -373,11 +388,14 @@ export async function computeOverview({ user, now = new Date() } = {}) {
   });
 
   /* ---------------- Stock, purchase, quality, dispatch, finance, maintenance ---------------- */
-  const scope = await currentPlantScope().catch(() => null);
+  const scope = await currentPlantScope();
   const scopeKey = scope ? scope.ids.map(String).sort().join(',') : 'all';
   const stockTask = section('stock', () => remember(`dash:stock:${scopeKey}`, 60_000, async () => {
-    const items = await timed(M('Item').find({ isActive: { $ne: false }, type: { $in: ['RAW', 'CONSUMABLE', 'SPARE'] } }).select('reorderLevel').lean());
-    const unusable = (await timed(M('Warehouse').find({ type: { $in: ['SCRAP', 'QUARANTINE'] } }).select('_id').lean())).map((w) => w._id);
+    const [items, unavailable] = await Promise.all([
+      timed(M('Item').find({ isActive: { $ne: false }, type: { $in: ['RAW', 'CONSUMABLE', 'SPARE'] } }).select('reorderLevel').lean()),
+      timed(M('Warehouse').find({ type: { $in: ['SCRAP', 'QUARANTINE'] } }).select('_id').lean()),
+    ]);
+    const unusable = unavailable.map((w) => w._id);
     const bal = await agg('StockBalance', [{ $match: { item: { $in: items.map((i) => i._id) }, warehouse: { $nin: unusable } } }, { $group: { _id: '$item', q: { $sum: '$quantity' } } }]);
     const qty = new Map(bal.map((b) => [S(b._id), Number(b.q || 0)]));
     const tracked = items.filter((i) => qty.has(S(i._id)) || Number(i.reorderLevel) > 0);
@@ -511,11 +529,11 @@ export async function computeOverview({ user, now = new Date() } = {}) {
  * figure that already exists. `fresh` — the refresh button — skips the cache and waits.
  */
 export async function overview({ user, fresh = false }) {
-  const scope = await currentPlantScope().catch(() => null);
+  const scope = await currentPlantScope();
   const key = `dash:overview:${S(user?._id)}:${scope ? scope.ids.map(String).sort().join(',') : 'all'}`;
   const staleMs = Math.max(0, Number(process.env.DASHBOARD_STALE_SECONDS ?? 300)) * 1000;
   if (fresh) forget(key);
-  return remember(key, 30_000, () => computeOverview({ user }), { staleMs });
+  return remember(key, 30_000, () => computeOverview({ user }), { staleMs, cacheable: data => !data.sectionErrors.length });
 }
 
 export default { overview, computeOverview, orderBucket, committedDate, deliveryState, categorySorter, SO_BUCKETS };

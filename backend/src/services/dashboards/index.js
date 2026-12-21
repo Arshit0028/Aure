@@ -92,7 +92,7 @@ function context(def, user, query) {
 
 export async function payload(id, { user, query = {} }) {
   const def = definition(id, user);
-  const scope = await currentPlantScope().catch(() => null);
+  const scope = await currentPlantScope();
   const ctx0 = context(def, user, query);
   const key = `dash:${def.id}:${S(user?._id)}:${scope ? scope.ids.map(String).sort().join(',') : 'all'}:${ctx0.period.preset}:${ctx0.period.from.getTime()}:${ctx0.period.to.getTime()}:${JSON.stringify(ctx0.filters)}`;
   /*
