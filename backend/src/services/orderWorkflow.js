@@ -2269,8 +2269,12 @@ export async function listWorkOrders({
   search,
   limit = 50,
 } = {}) {
-  const filter = {};
-  if (stage) filter.productionStage = { $in: String(stage).split(",") };
+  const filter = {
+    isActive: { $ne: false },
+    status: { $ne: "CANCELLED" },
+    productionStage: { $ne: "CANCELLED" },
+  };
+  if (stage) filter.productionStage.$in = String(stage).split(",");
   if (materialStatus)
     filter.materialStatus = { $in: String(materialStatus).split(",") };
   if (engineeringStatus) filter.engineeringStatus = engineeringStatus;

@@ -32,7 +32,7 @@ const BASIS = [
 ];
 const errOf = (e) => e?.response?.data?.error?.message || e?.message || "Something went wrong";
 
-export default function WorkOrderCost({ woId, showHeader = false }) {
+export default function WorkOrderCost({ woId, showHeader = false, onSaved }) {
   const { can } = useAuth();
   const toast = useToast();
   const mayRead = can("costing.read", "purchase.read", "accounts.read", "profit.read");
@@ -41,6 +41,8 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
   const mayReopen = can("costing.approve");
   const { data: v, loading, reload } = useResource(mayRead && woId ? `/wo-costing/work-orders/${woId}` : null);
   const [rates, setRates] = useState({});
+  const [editingHeads, editHeads] = useState(false);
+  const [editingRates, editRates] = useState(false);
   const [heads, setHeads] = useState([]);
   const [busy, setBusy] = useState(false);
   const [openLine, setOpenLine] = useState(null);
@@ -55,27 +57,27 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
   useEffect(() => {
     if (!v) return;
     /* The input holds only a manual override; blank means "priced automatically". */
-    setRates(Object.fromEntries(v.lines.map((l) => [l.item, l.manualRate == null ? "" : String(l.manualRate)])));
-    setHeads(v.heads.map((h) => ({ ...h, value: String(h.value ?? 0) })));
-  }, [v]);
+    if (!editingRates) setRates(Object.fromEntries(v.lines.map((l) => [l.item, l.manualRate == null ? "" : String(l.manualRate)])));
+    if (!editingHeads) setHeads(v.heads.map((h) => ({ ...h, value: String(h.value ?? 0) })));
+  }, [v, editingHeads, editingRates]);
 
   if (!mayRead) return null;
   if (loading && !v) return <Panel title="Work order cost"><Skeleton height={120} /></Panel>;
-  if (!v) return null;
+  if (!v || String(v.workOrder._id) !== String(woId)) return null;
 
   const open = v.status !== "FINAL";
-  const call = async (fn, done) => {
+  const call = async (fn, done, reset) => {
     setBusy(true);
-    try { await fn(); toast.success(done); await reload(); } catch (e) { toast.error(errOf(e)); } finally { setBusy(false); }
+    try { await fn(); toast.success(done); await reload(); reset?.(false); onSaved?.(); } catch (e) { toast.error(errOf(e)); } finally { setBusy(false); }
   };
   const dirtyRates = v.lines.filter((l) => (rates[l.item] ?? "") !== (l.manualRate == null ? "" : String(l.manualRate)));
   const saveRates = () => call(() => api.put(`/wo-costing/work-orders/${woId}/material-rates`, {
     rates: dirtyRates.map((l) => ({ item: l.item, rate: rates[l.item] === "" ? null : Number(rates[l.item]) })),
-  }), "Rates saved");
+  }), "Rates saved", editRates);
   const useAuto = (item) => call(() => api.put(`/wo-costing/work-orders/${woId}/material-rates`, { rates: [{ item, rate: null }] }), "Back to the automatic price");
   const saveHeads = () => call(() => api.put(`/wo-costing/work-orders/${woId}/heads`, {
     heads: heads.map((h) => ({ key: h.key, basis: h.basis, value: Number(h.value || 0), note: h.note })),
-  }), "Costs saved");
+  }), "Costs saved", editHeads);
   const s = v.summary;
 
   return (
@@ -84,7 +86,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
       actions={
         <>
           {open && mayHeads && (
-            <button className="btn btn--primary btn--sm" disabled={busy || !v.canFinalise || dirtyRates.length > 0}
+            <button className="btn btn--primary btn--sm" disabled={busy || editingHeads || !v.canFinalise || dirtyRates.length > 0}
               title={!v.canFinalise ? "Every material needs a rate first" : dirtyRates.length ? "Save the rates first" : ""}
               onClick={() => { const note = window.prompt("Finalise this work order's estimate? Note (optional):", ""); if (note !== null) call(() => api.post(`/wo-costing/work-orders/${woId}/finalise`, { note }), "Cost finalised"); }}>
               <Lock size={13} /> Finalise estimate
@@ -136,15 +138,15 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
                       <td className="right cell-num">{l.amount == null ? "—" : fmtMoney(l.amount)}</td>
                       <td className="cr-small">
                         {l.source === "MANUAL" ? <><span className="cr-pill cr-pill--warn">Manual</span> {l.ratedBy}{l.auto.rate != null ? <span className="muted"> · auto {fmtMoney(l.auto.rate)}</span> : null}</>
-                          : l.source === "AUTO" ? <><span className="cr-pill cr-pill--done">Auto</span> <span className="muted">{[...new Set(l.auto.parts.map((p) => p.part === "IN_STOCK" ? "stock batches" : p.part === "ISSUED" ? "issued batches" : p.source))].join(" + ")}</span></>
-                          : <span className="warn-text">No stock, open PO or purchase history{l.auto.unpricedQty ? ` for ${l.auto.unpricedQty}` : ""}</span>}
+                          : l.source === "AUTO" ? <><span className="cr-pill cr-pill--done">Auto</span> <span className="muted">{[...new Set(l.auto.parts.map((p) => p.part === "IN_STOCK" && !p.source.startsWith("Unvalued") ? "stock batches" : p.part === "ISSUED" ? "issued batches" : p.source))].join(" + ")}</span></>
+                          : <span className="warn-text">No verified rate{l.auto.unpricedQty ? ` for ${l.auto.unpricedQty}` : ""}</span>}
                       </td>
                       {open && mayRate && (
                         <td className="right" onClick={(e) => e.stopPropagation()}>
                           <input className="input num-input" style={{ width: 100 }} inputMode="decimal" aria-label={`Override rate for ${l.sku}`}
                             value={rates[l.item] ?? ""} placeholder={l.auto.rate != null ? String(l.auto.rate) : "rate"}
-                            onChange={(e) => setRates((x) => ({ ...x, [l.item]: e.target.value }))} />
-                          {l.source === "MANUAL" && <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => useAuto(l.item)}>Use auto</button>}
+                            onChange={(e) => { editRates(true); setRates({ ...rates, [l.item]: e.target.value }); }} />
+                          {l.source === "MANUAL" && <button className="btn btn--ghost btn--sm" disabled={busy || dirtyRates.length > 0} onClick={() => useAuto(l.item)}>Use auto</button>}
                         </td>
                       )}
                     </tr>
@@ -172,7 +174,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
         </>
       )}
 
-      <h4 className="cr-small" style={{ margin: "14px 0 6px" }}>Other costs — from costing</h4>
+      <h4 className="cr-small" style={{ margin: "14px 0 6px" }}>Labour, machine and overheads · per work order</h4>
       <div className="table-wrap">
         <table className="grid-table">
           <thead><tr><th>Cost</th><th>Basis</th><th className="right">Value</th><th className="right">Amount</th></tr></thead>
@@ -184,13 +186,13 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
                 <tr key={h.key}>
                   <td>{h.label}</td>
                   <td>{edit ? (
-                    <select className="input" value={h.basis} aria-label={`${h.label} basis`} onChange={(e) => setHeads((x) => x.map((y, j) => (j === i ? { ...y, basis: e.target.value } : y)))}>
+                    <select className="input" value={h.basis} aria-label={`${h.label} basis`} onChange={(e) => { editHeads(true); setHeads(heads.map((y, j) => j === i ? { ...y, basis: e.target.value } : y)); }}>
                       {BASIS.map((b) => <option key={b.value} value={b.value}>{b.label}</option>)}
                     </select>
                   ) : BASIS.find((b) => b.value === h.basis)?.label}</td>
                   <td className="right">{edit ? (
                     <input className="input num-input" style={{ width: 110 }} inputMode="decimal" aria-label={`${h.label} value`} value={h.value}
-                      onChange={(e) => setHeads((x) => x.map((y, j) => (j === i ? { ...y, value: e.target.value } : y)))} />
+                      onChange={(e) => { editHeads(true); setHeads(heads.map((y, j) => j === i ? { ...y, value: e.target.value } : y)); }} />
                   ) : h.value}</td>
                   <td className="right cell-num">{fmtMoney(amount)}</td>
                 </tr>
@@ -202,7 +204,14 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
       {open && mayHeads && (
         <div className="cr-row" style={{ marginTop: 8 }}>
           <button className="btn btn--ghost btn--sm" disabled={busy} onClick={saveHeads}><Save size={13} /> Save costs</button>
-          <span className="muted cr-small">Totals update after saving.</span>
+          {mayReopen && v.hasSavedHeads && <button type="button" className="btn btn--ghost btn--sm"
+            disabled={busy || editingHeads}
+            onClick={() => {
+              if (window.confirm("Use this work order’s saved labour and overhead values for all estimates without saved charges in this plant? Existing saved and final costs stay unchanged.")) {
+                call(() => api.put(`/wo-costing/work-orders/${woId}/plant-defaults`, {}), "Plant defaults saved");
+              }
+            }}>Set as plant defaults</button>}
+          <span className="muted cr-small">{v.usingDefaults ? "Using plant defaults. Save costs to override them for this work order." : "Save costs before finalising."}</span>
         </div>
       )}
 

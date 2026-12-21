@@ -1,7 +1,7 @@
 import express, { Router } from 'express';
 import { authenticate } from '../../middleware/auth.js';
 import { guard } from '../../middleware/authz.js';
-import svc from '../../services/woCosting.js';
+import svc, { saveDefaults } from '../../services/woCosting.js';
 import costActuals from '../../services/woCostActuals.js';
 import costClose from '../../services/woCostClose.js';
 import { recordWastage } from '../../services/woMaterialCost.js';
@@ -39,6 +39,9 @@ const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next
 const send = (res, data) => res.json({ data, meta: null, error: null });
 
 router.use(authenticate);
+
+router.put('/work-orders/:id/plant-defaults', reopen, run(async (req, res) =>
+  send(res, await saveDefaults({ woId: req.params.id, actor: req.user }))));
 
 router.get('/work-orders', read, run(async (req, res) => send(res, await svc.queue({ status: req.query.status, search: req.query.search, limit: req.query.limit }))));
 router.get('/work-orders/:id/actuals', read, run(async (req, res) => send(res, await costActuals.actuals(req.params.id))));

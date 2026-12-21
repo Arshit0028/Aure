@@ -135,7 +135,7 @@ export async function actuals(woId, { brief = false } = {}) {
     };
   }).sort((x, y) => Math.abs(y.valueVariance ?? y.actualValue) - Math.abs(x.valueVariance ?? x.actualValue));
   const material = r2(materialLines.reduce((a, l) => a + l.actualValue, 0));
-  const { labour, overheadLines } = postedCharges(material, labourLines, est.heads);
+  const { labour, overheadLines } = postedCharges(material, labourLines, est.usingDefaults ? [] : est.heads);
   const overhead = r2(overheadLines.reduce((a, h) => a + h.amount, 0));
   const actual = { material, labour, overhead, total: r2(material + labour + overhead) };
 
@@ -201,7 +201,9 @@ export async function actuals(woId, { brief = false } = {}) {
       est.stale && est.staleNote,
       est.ledgerCheck?.ok===false && 'Posted Store ledger value differs from the WO recorded material cost; reconcile before approving costing.',
       !labourLines.length && 'No posted production entries yet — actual labour is zero until the floor books time.',
-      est.status === 'NOT_STARTED' && 'The cost sheet has not been started — the estimate uses automatic material rates and no other heads.',
+      !wo.components?.length && 'No BOM attached. Material estimate is unavailable. You can still set labour and overheads.',
+      est.live.unpricedLines > 0 && !est.final && est.live.unpricedLines + ' material lines need rates. Estimated totals are partial.',
+      est.usingDefaults && 'Plant defaults are included in the estimate only. Save costs to apply them to this work order.',
     ].filter(Boolean),
   };
 }
