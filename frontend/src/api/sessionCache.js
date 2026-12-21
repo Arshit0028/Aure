@@ -4,12 +4,8 @@ import { api, accessToken, get, getWorkingPlant } from "./client.js";
 /**
  * The reads every screen needs and nobody changes while they work.
  *
- * Opening the app fires the same seven requests every time: who am I, what may I see, which
- * plants am I in, am I in sales, have I finished onboarding, my notifications. Several of them
- * twice over, because two components each ask for themselves — the top bar and the profile card
- * both want the plant list, the session and the live channel both want the person. On a server in
- * Singapore and a desk in India that is seven round trips of ~200 ms before the first screen can
- * draw, repeated on every reload.
+ * The operational plant gate always verifies access over the network.
+ * Gate and HR shells outside it use the session cache for their picker.
  *
  * None of it changes between one screen and the next. So:
  *

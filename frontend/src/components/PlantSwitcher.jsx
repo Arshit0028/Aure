@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { VerifiedPlant } from '../context/WorkspaceContext.jsx';
+import { useContext, useEffect, useState } from "react";
 import { Factory, AlertTriangle } from "lucide-react";
 import { getWorkingPlant, setWorkingPlant } from "../api/client.js";
 import { cachedGet } from "../api/sessionCache.js";
@@ -14,12 +15,11 @@ import { cachedGet } from "../api/sessionCache.js";
  * The server enforces it (X-Plant): a plant the person is not assigned is ignored,
  * so this control can never show more than their access allows.
  */
-let cached = null; // one fetch per page load, shared by every switcher on the page
-
 export function usePlantAccess() {
-  const [me, setMe] = useState(cached);
+  const verified = useContext(VerifiedPlant);
+  const [me, setMe] = useState(null);
   useEffect(() => {
-    if (cached) return;
+    if (verified) return;
     let live = true;
     cachedGet("/plant-access/me", undefined, { silent: true })
       .then(({ data: d }) => {
@@ -29,13 +29,12 @@ export function usePlantAccess() {
           window.location.reload();
           return;
         }
-        cached = d;
         if (live) setMe(d);
       })
       .catch(() => {});
     return () => { live = false; };
-  }, []);
-  return me;
+  }, [verified]);
+  return verified || me;
 }
 
 const pick = (id) => {

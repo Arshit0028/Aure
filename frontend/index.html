@@ -25,7 +25,23 @@
     -->
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/inter-latin-wght-v1.woff2" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/manrope-latin-wght-v1.woff2" />
-    <script src="/theme-init.js"></script>
+    <link rel="preconnect" href="https://erp-qhwk.onrender.com" crossorigin />
+    <script defer src="/theme-init.js"></script>
+    <style>
+      body { margin: 0 }
+      .workspace-start { --panel: #fff; --bar: #e7ecf2; display: grid; min-height: 100dvh;
+        grid-template: 60px 1fr / 240px 1fr; background: #f6f8fb; color: #1c3048; font: 600 15px system-ui,sans-serif }
+      .workspace-start header { grid-column: 1 / -1; padding: 20px 24px; background: var(--panel); border-bottom: 1px solid var(--bar) }
+      .workspace-start aside { background: var(--panel); padding: 30px 20px }
+      .workspace-start main { padding: clamp(18px,3vw,44px) }
+      .workspace-start i { display: block; height: 14px; background: var(--bar); border-radius: 8px; margin-bottom: 24px }
+      .workspace-start aside i:nth-child(even) { width: 70% }
+      .workspace-start main i:first-of-type { width: 35%; height: 28px }
+      .workspace-start main i:nth-of-type(2) { height: 114px }
+      .workspace-start main i:last-child { background: var(--panel); height: 36vh }
+      :root[data-theme=dark] .workspace-start { --panel: #192433; --bar: #26364a; background: #101925; color: #eef3fa }
+      @media(max-width:800px) { .workspace-start { grid-template-columns: 1fr } .workspace-start aside { display:none } }
+    </style>
     <!-- The icon was the full 1254x1254 logo: 64 kB fetched on every load to draw a 16-pixel
          square. These are the same mark at the sizes a browser actually asks for. -->
     <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
@@ -33,24 +49,11 @@
   </head>
   <body>
     <div id="root">
-      <!-- The first thing on screen, drawn from the HTML itself before any script runs. React
-           replaces it when it mounts. Styles are inline on purpose: a stylesheet is another
-           round trip, and this has to paint on the first one. -->
-      <div id="boot" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#f6f7fb;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
-        <div style="text-align:center">
-          <div style="width:54px;height:54px;margin:0 auto 18px;border-radius:15px;background:linear-gradient(135deg,#5b4ae0,#8b7cff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:19px;font-weight:700;letter-spacing:.04em">FE</div>
-          <div style="font-size:17px;font-weight:600;color:#1a1b2e">NEMR ERP</div>
-          <div style="margin-top:7px;font-size:13.5px;color:#6b6d85">Loading your workspace…</div>
-          <div style="margin:20px auto 0;width:168px;height:3px;border-radius:3px;background:#e4e5f0;overflow:hidden">
-            <div style="width:40%;height:100%;border-radius:3px;background:linear-gradient(90deg,#5b4ae0,#8b7cff);animation:bootbar 1.1s ease-in-out infinite"></div>
-          </div>
-        </div>
+      <div class="workspace-start" role="status" aria-label="Opening workspace" aria-busy="true">
+        <header>NEMR ERP</header>
+        <aside aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></aside>
+        <main><i></i><i></i><i></i></main>
       </div>
-      <style>
-        @keyframes bootbar{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
-        :root[data-theme="dark"] #boot{background:#0f1021}
-        :root[data-theme="dark"] #boot div[style*="1a1b2e"]{color:#f0f0f7}
-      </style>
     </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

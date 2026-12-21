@@ -18,7 +18,7 @@
     "android:bundle": "npm run android:sync && cd android && ./gradlew bundleRelease",
     "test:workspaces": "node --test test/employeeReport.test.js test/designNextStep.test.js test/navigationPolicy.test.js test/trustedDestinations.test.js test/salesOrderPresentation.test.js test/boqOrderPricing.test.js test/bomImportReview.test.js test/boqPlantMode.test.js test/projectAnnexure.test.js test/termsImport.test.js test/poComposer.test.js",
     "prebuild": "npm run check:bindings && npm run test:workspaces",
-    "postbuild": "node scripts/checkProductionLogin.mjs",
+    "postbuild": "node scripts/checkProductionLogin.mjs && node scripts/checkBundle.mjs",
     "postbuild:sales": "node scripts/checkProductionLogin.mjs",
     "check:bindings": "node scripts/checkFrontendBindings.mjs"
   },

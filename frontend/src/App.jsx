@@ -1,19 +1,12 @@
-import DesignSurface from "./pages/design/DesignSurface.jsx";
+import BootSkeleton from "./components/WorkspaceSkeleton.jsx";
+import { WorkspaceContext } from "./context/WorkspaceContext.jsx";
 import { isNationalCode } from "./lib/plantCodes.js";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
 import RouteBoundary from "./components/RouteBoundary.jsx";
 
-/*
- * Every screen is its own chunk, loaded when first opened. Each lazy screen carries `.preload`, so
- * its code can be fetched ahead of the click — when the pointer reaches a link to it, or a finger
- * touches one (usePrefetchOnIntent), and, once the person starts working, the screens of their
- * own menu. Until round 103 all 143 screens were fetched and run one after another two and a half
- * seconds after sign-in, for every role: on a phone that doubled the main-thread work of the first
- * minute and put several hundred kilobytes of other departments' screens on the line while the
- * dashboard was still loading its figures.
- */
+// Share imports between intent prefetch and navigation. A failed prefetch is retryable.
 const once = (loader) => {
   let p = null;
   return () => {
@@ -50,24 +43,25 @@ import {
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
 import push from "./lib/pushNotifications.js";
-import { ToastProvider, Skeleton } from "./components/ui.jsx";
+import { ToastProvider } from "./components/ui.jsx";
 /* The shell is now two-level: a module rail plus that module's own sidebar.
    AppShell listed all forty-three links in one scrolling column, which worked as
    an index and failed as a workspace. It is left in place unreferenced so a
    revert is one import away. */
-import ModuleShell from "./components/ModuleShell.jsx";
+const ModuleShell = lazyPage(() => import("./components/ModuleShell.jsx"));
 import PlantWorkspaceGate from "./components/PlantWorkspaceGate.jsx";
 import { usePlantAccess } from "./components/PlantSwitcher.jsx";
-import { getWorkingPlant } from "./api/client.js";
+import { getWorkingPlant, hasSession } from "./api/client.js";
 import RequirePermission from "./auth/RequirePermission.jsx";
 import "./styles/sales.css";
 /* Authenticated downloads app-wide: links and window.open to /api/… are fetched
    with the signed-in token instead of navigating (which cannot carry it). */
 import "./lib/secureDownloads.js";
 
-import Login from "./pages/Login.jsx";
+const DesignSurface = lazyPage(() => import("./pages/design/DesignSurface.jsx"));
+const Login = lazyPage(() => import("./pages/Login.jsx"));
 const GoogleDone = lazyPage(() => import("./pages/GoogleDone.jsx"));
-import Dashboard from "./pages/Dashboard.jsx";
+const Dashboard = lazyPage(() => import("./pages/Dashboard.jsx"));
 const Approvals = lazyPage(() => import("./pages/Approvals.jsx"));
 const ResourcePage = lazyPage(() => import("./pages/ResourcePage.jsx"));
 const PurchaseOrderDetail = lazyPage(() => import("./pages/PurchaseOrderDetail.jsx"));
@@ -90,7 +84,7 @@ const StockOnHand = lazyPage(() => import("./pages/store/StockOnHand.jsx"));
 const StockMovementForm = lazyPage(() => import("./pages/store/StockMovementForm.jsx"));
 const AccessControl = lazyPage(() => import("./pages/admin/AccessControl.jsx"));
 const DesignPackages = lazyPage(() => import("./pages/DesignPackages.jsx"));
-import NotFound from "./pages/NotFound.jsx";
+const NotFound = lazyPage(() => import("./pages/NotFound.jsx"));
 const MyDetailsPage = lazyPage(() => import("./pages/MyDetails.jsx"));
 const FirstSignIn = lazyNamed(() => import("./pages/MyDetails.jsx"), "FirstSignIn");
 import { cachedGet } from "./api/sessionCache.js";
@@ -300,32 +294,8 @@ const SupplierImport = lazyPage(() => import("./pages/purchase/SupplierImport.js
 
 
 /* -----------------------------------------------------------------------------
-   Auth gates. The loading state mirrors the real dashboard's shape — header,
-   tile row, table — so the page doesn't jump when data lands.
+   Keep the public layout visible until the authorized route can mount.
    -------------------------------------------------------------------------- */
-function BootSkeleton({ reconnecting = false }) {
-  return (
-    <div className="mx-auto grid w-full max-w-[1460px] gap-4 p-6">
-      {/* Round 102: the session is kept while the server wakes up; say so instead of signing out. */}
-      {reconnecting && (
-        <div role="status" className="rounded-xl border border-line px-4 py-3 text-sm">
-          Connecting to the server — it may be starting up. You are still signed in; this retries by itself.
-        </div>
-      )}
-      <div className="space-y-2.5 border-b border-line pb-4">
-        <Skeleton className="h-2.5 w-24" />
-        <Skeleton className="h-6 w-64" />
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="h-29 rounded-2xl" />
-        ))}
-      </div>
-      <Skeleton className="h-72 rounded-2xl" />
-    </div>
-  );
-}
-
 function Protected({ children }) {
   const { user, loading, reconnecting } = useAuth();
   if (loading) return <BootSkeleton reconnecting={reconnecting} />;
@@ -336,18 +306,16 @@ function Protected({ children }) {
 }
 
 /* …then their own details for HR, until they have sent them. Asked once per page load and person. */
-let joiningSeen = null; // { uid, status }
 function JoiningGate({ userId, children }) {
-  const fresh = joiningSeen?.uid === String(userId) ? joiningSeen : null;
-  const [st, setSt] = useState(fresh);
+  const workspace = useContext(WorkspaceContext);
+  const [st, setSt] = useState(null);
   useEffect(() => {
-    if (fresh) return;
     let live = true;
-    cachedGet("/hr/me/onboarding", undefined, { silent: true })
-      .then(({ data: d }) => { joiningSeen = { uid: String(userId), status: d?.status || null }; if (live) setSt(joiningSeen); })
-      .catch(() => { joiningSeen = { uid: String(userId), status: null }; if (live) setSt(joiningSeen); }); // never lock someone out over this
+    const read = workspace?.joining || cachedGet("/hr/me/onboarding", undefined, { silent: true });
+    read.then(({ data }) => { if (live) setSt({ status: data?.status }); })
+      .catch(() => { if (live) setSt({ status: null }); });
     return () => { live = false; };
-  }, [userId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspace, userId]);
   if (!st) return <BootSkeleton />;
   if (st.status === "DETAILS_PENDING" || st.status === "RETURNED") return <FirstSignIn step="details" />;
   return children;
@@ -373,7 +341,7 @@ function HomeGate() {
 
 function Public({ children }) {
   const { user, loading } = useAuth();
-  if (loading) return null;
+  if (loading) return <BootSkeleton />;
   if (user) return <Navigate to="/" replace />;
   return children;
 }
@@ -940,42 +908,22 @@ function usePrefetchOnIntent() {
     document.addEventListener("touchstart", onIntent, { passive: true });
     document.addEventListener("focusin", onIntent);
 
-    /* 2. The person's own menu, once they start working (or after 20 s): only the screens their
-          navigation offers, one at a time while the browser is idle — not every department's. */
-    let stop = false;
-    let started = false;
-    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 300));
-    const warmMenu = () => {
-      if (started || stop || navigator.connection?.saveData) return;
-      started = true;
-      const paths = [...new Set([...document.querySelectorAll("nav a[href], aside a[href], [data-prefetch]")]
-        .map(targetOf).filter(Boolean))].slice(0, 40);
-      let i = 0;
-      const next = () => {
-        if (stop || i >= paths.length) return;
-        warm(paths[i++]);
-        idle(next, { timeout: 2000 });
-      };
-      idle(next, { timeout: 2000 });
-    };
-    const onFirstUse = () => setTimeout(warmMenu, 1500);
-    window.addEventListener("pointerdown", onFirstUse, { once: true, passive: true });
-    window.addEventListener("keydown", onFirstUse, { once: true });
-    const t = setTimeout(warmMenu, 20000);
-
     return () => {
-      stop = true;
-      clearTimeout(t);
       document.removeEventListener("pointerover", onIntent);
       document.removeEventListener("touchstart", onIntent);
       document.removeEventListener("focusin", onIntent);
-      window.removeEventListener("pointerdown", onFirstUse);
-      window.removeEventListener("keydown", onFirstUse);
     };
   }, [user]);
 }
 
 function PrefetchScreens() {
+  useEffect(() => {
+    if (hasSession()) {
+      // Overlap the requested module's code with verification, never fetch protected records here.
+      preloadPath(window.location.pathname);
+      if (window.location.pathname === "/" && !SCOPE_HOME) Dashboard.preload().catch(() => {});
+    }
+  }, []);
   usePrefetchOnIntent();
   return null;
 }

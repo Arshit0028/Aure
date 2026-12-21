@@ -18,6 +18,7 @@ export const REQUEST_TIMEOUT_MS = 115_000;         /* a read */
 export const WRITE_TIMEOUT_MS = 180_000;          /* a save that does real work behind it */
 export const UPLOAD_TIMEOUT_MS = 900_000;         /* a spreadsheet of a few thousand rows */
 export const DIRECT_TIMEOUT_MS = 30 * 60_000;     /* straight to the server: real work is never cut short */
+const bootReads = new Set(["/auth/me", "/sales/whoami", "/hr/me/onboarding", "/plant-access/me"]);
 export const api = axios.create({ baseURL, timeout: REQUEST_TIMEOUT_MS });
 
 /*
@@ -77,6 +78,7 @@ const isAuthCall = (url) => /^\/?auth\//.test(String(url || ""));
 api.interceptors.request.use(async (config) => {
   const m = String(config.method || "get").toLowerCase();
   const write = !["get", "head"].includes(m);
+  if (!write && bootReads.has(config.url) && config.timeout === REQUEST_TIMEOUT_MS) config.timeout = 15000;
   if (write && (!config.timeout || config.timeout === REQUEST_TIMEOUT_MS)) config.timeout = WRITE_TIMEOUT_MS;
   if ((write || config.direct) && !config.viaProxy && !isAuthCall(config.url)) {
     const base = await discoverDirect();
@@ -275,7 +277,7 @@ api.interceptors.response.use(
     }
     /* A read the forwarding host gave up on — its 120 s limit, or our own wait just under it: asked
        of the server directly, once, with all the time it needs. */
-    if (read && !original._direct && !original.viaProxy && !original._directTried && (timedOut || (hostLevel && (status === 502 || status === 504)))) {
+    if (read && !bootReads.has(original.url) && !original._direct && !original.viaProxy && !original._directTried && (timedOut || (hostLevel && (status === 502 || status === 504)))) {
       const base = await discoverDirect();
       if (base) {
         original._directTried = true;
@@ -285,10 +287,11 @@ api.interceptors.response.use(
     }
 
     if (read && timedOut && (original._attempt || 0) < 1) {
+      await sleep(retryDelay(error, 1));
       original._attempt = (original._attempt || 0) + 1;
       return api(original);
     }
-    const attempts = error.response?.data?.error?.code === "READ_CAPACITY" ? 1 : 2;
+    const attempts = bootReads.has(original.url) || error.response?.data?.error?.code === "READ_CAPACITY" ? 1 : 2;
     if (read && blip && (original._attempt || 0) < attempts) {
       original._attempt = (original._attempt || 0) + 1;
       await sleep(retryDelay(error, original._attempt));
