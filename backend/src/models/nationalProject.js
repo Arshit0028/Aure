@@ -1,3 +1,4 @@
+import { registerWorkspaceIndexes } from './workspaceIndexes.js';
 import mongoose from 'mongoose';
 import { makeSchema, model } from './base.js';
 import { STATUSES, DOCUMENT_TYPES, MAX_POINTS } from '../modules/projects/policy.js';
@@ -26,6 +27,7 @@ projectSchema.index({plant:1,contractKey:1},{unique:true});
 projectSchema.index({plant:1,number:1},{unique:true});
 projectSchema.index({plant:1,sourceSelectionKey:1},{unique:true});
 projectSchema.index({plant:1,status:1,updatedAt:-1});
+registerWorkspaceIndexes(projectSchema, 'nationalprojects');
 export const NationalProject=model('NationalProject',projectSchema);
 
 const eventSchema=makeSchema({

@@ -1,3 +1,4 @@
+import { registerWorkspaceIndexes } from './workspaceIndexes.js';
 import mongoose from 'mongoose';
 import { makeSchema, model, attachmentRef, docStatusField, money } from './base.js';
 
@@ -48,6 +49,7 @@ const balanceSchema = makeSchema({
   lastMovementAt: Date
 });
 balanceSchema.index({ item: 1, warehouse: 1, batchNo: 1 }, { unique: true });
+registerWorkspaceIndexes(balanceSchema, 'stockbalances');
 export const StockBalance = model('StockBalance', balanceSchema);
 
 const lineSchema = new Schema({

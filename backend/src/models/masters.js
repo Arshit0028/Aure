@@ -1,3 +1,4 @@
+import { registerWorkspaceIndexes } from './workspaceIndexes.js';
 import mongoose from 'mongoose';
 import { makeSchema, model, attachmentRef, money } from './base.js';
 
@@ -167,6 +168,7 @@ const itemSchema = makeSchema({
   notes: String
 });
 itemSchema.index({ sku: 'text', name: 'text', category: 'text' });
+registerWorkspaceIndexes(itemSchema, 'items');
 export const Item = model('Item', itemSchema);
 
 const partyBase = {
