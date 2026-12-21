@@ -1,3 +1,4 @@
+import {reviewScans} from './groqReview.js';
 import {signInspection} from './sourceReview.js';
 import {suggestHeader,annexureKey} from './preview.js';
 import {digest,invalid} from './policy.js';
@@ -19,7 +20,7 @@ export function classify(name,result){
   return result.rows.length?'SCHEDULE':'REVIEW';
 }
 
-export async function inspectPackage(files,plant){
+export async function inspectPackage(files,plant,{vision=false}={}){
   const {sourceHash}=sourceManifest(files);
   const parts=[];
   // Run OCR serially so pages do not race the local worker.
@@ -28,6 +29,7 @@ export async function inspectPackage(files,plant){
     parts.push({name:file.originalname,role:classify(file.originalname,result),result});
   }
   const draft=combineTender(parts,sourceHash);
+  if(vision)await reviewScans(draft,files);
   return {...draft,receipt:signInspection(draft,plant)};
 }
 

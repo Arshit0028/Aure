@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { comparePage, readImage, reviewScans } from '../src/modules/projects/groqReview.js';
+
+const row={point:'1',description:'Cable',uom:'M',quantity:'12',rate:'30.00',amount:'360.00'};
+const name='PDF page 1 (OCR)';
+const draft=()=>({sheets:[{name,ocr:true,page:1}],coverage:[{name}],rows:[{...row,source:name+' / table row 3'}]});
+test('no silent price edits or positional matching after missing and duplicate lines',()=>{
+  const local=[{...row},{...row,point:'2'},{...row,point:'3'}];
+  const result=comparePage(local,[{...row,point:'3',rate:'30'},{...row,rate:'300'}, {...row,point:'4'}]);
+  assert.equal(result.flagged,2);
+  assert.equal(result.extras.length,1);
+  assert.equal(local[0].rate,'30.00');
+  assert.equal(local[0].scanVerified,false);
+  assert.match(local[0].visionNote,/300/);
+  assert.equal(local[1].scanConflict,true);
+  assert.equal(local[2].scanConflict,undefined);
+  assert.equal(comparePage([{...row}],[row,row]).flagged,1);
+});
+test('missing key and provider failure keep the local draft and redact errors',async()=>{
+  for(const key of ['', 'fake']){
+    const d=draft();
+    let renders=0;
+    await reviewScans(d,[{}],{key,render:async()=>{renders++;},read:async()=>{throw Error('PRIVATE');}});
+    assert.equal(renders,key?1:0);
+    assert.equal(d.vision.checked,0);
+    assert.deepEqual(d.rows,draft().rows);
+    assert.doesNotMatch(JSON.stringify(d),/PRIVATE/);
+  }
+});
+test('multi-file page uses correct original and marks coverage when amount differs',async()=>{
+  const d=draft();
+  d.sheets[0].name=d.coverage[0].name='S2 / '+name;
+  d.rows[0].point='S2-1';
+  d.rows[0].source='S2 / '+d.rows[0].source;
+  await reviewScans(d,[{buffer:'first'},{buffer:'second'}],{key:'fake',render:async b=>b,read:async b=>{
+    assert.equal(b,'second');return [{...row,amount:'36'}];
+  }});
+  assert.equal(d.vision.checked,1);
+  assert.equal(d.coverage[0].visionReview,true);
+  assert.match(d.rows[0].visionNote,/amount/);
+});
+test('provider receives only the supplied image and rejects truncated or malformed output',async()=>{
+  const send=(finish_reason,rows)=>readImage(Buffer.from('image'),'fake',undefined,async(url,options)=>{
+    assert.equal(new URL(url).hostname,'api.groq.com');
+    assert.equal(options.redirect,'error');
+    assert.match(JSON.parse(options.body).messages[0].content[1].image_url.url,/^data:image\/jpeg;base64,/);
+    return {ok:true,json:async()=>({choices:[{finish_reason,message:{content:JSON.stringify({rows})}}]})};
+  });
+  await assert.rejects(send('length',[row]));
+  await assert.rejects(send('stop',[{...row,rate:0}]));
+  assert.deepEqual(await send('stop',[row]),[row]);
+});
+test('render an actual PDF in the offline subprocess without sending it',async()=>{
+  const {default:PDF}=await import('pdfkit');
+  const {reviewImage}=await import('../src/modules/projects/pdfLocal.js');
+  const doc=new PDF();
+  doc.text('BOQ test').end();
+  const parts=[];
+  for await(const chunk of doc)parts.push(chunk);
+  const jpeg=await reviewImage(Buffer.concat(parts),1,AbortSignal.timeout(15000));
+  assert.deepEqual([...jpeg.subarray(0,2)],[255,216]);
+});

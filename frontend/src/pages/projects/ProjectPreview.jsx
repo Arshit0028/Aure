@@ -56,7 +56,7 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
     </div>
     {(scanned>0||inferred>0)&&<div className="tp-scan-summary">
       <ListChecks size={18} aria-hidden="true"/>
-      <div><strong>Local document review</strong>
+      <div><strong>{inspection.vision?'Document review':'Local document review'}</strong>
         <p>{[scanned>0&&scanned+' scanned page'+(scanned===1?'':'s'),inferred>0&&inferred+' suggested table layout'+(inferred===1?'':'s'),pending>0&&pending+' lines with conflicting readings'].filter(Boolean).join(' · ')}</p>
         <small>Compare the draft with each original. OCR can misread item numbers, descriptions and amounts.</small>
       </div>
