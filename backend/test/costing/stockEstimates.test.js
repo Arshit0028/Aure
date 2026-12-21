@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openPurchaseRates, priceMaterial, computeTotals } from '../../src/services/woCosting.js';
+import { allocateBomEstimates, openPurchaseRates, priceMaterial, computeTotals } from '../../src/services/woCosting.js';
 
 const toBuy = { rate: 1100, source: 'Approved PO' };
 test('unvalued opening stock uses a verified estimate', () => {
@@ -47,4 +47,41 @@ test('unknown units and completed lines cannot supply a purchase rate', () => {
   const line = { item: 'A', quantity: 1, rate: 100 };
   assert.equal(openPurchaseRates([{ lines: [line, { ...line, uom: 'NOS', receivedQty: 1 }] }],
     new Map([['A', { uom: 'NOS' }]])).size, 0);
+});
+
+test('BOM splits share the same FIFO stock and reprice when a PO changes', () => {
+  const ctx = {
+    batches: new Map([['a', [{ qty: 1, cost: 100 }]]]),
+    po: new Map([['a', { rate: 200, number: 'P1' }]]),
+    items: new Map(), grn: new Map(),
+  };
+  const rows = [{ item: 'a', effectiveQty: 1 }, { item: 'a', effectiveQty: 2 }];
+  allocateBomEstimates(rows, ctx);
+  assert.equal(rows[0].amount + rows[1].amount, 500);
+  ctx.po.set('a', { rate: 250, number: 'P2' });
+  allocateBomEstimates(rows, ctx);
+  assert.equal(rows[0].amount + rows[1].amount, 600);
+  assert.match(rows[0].rateDetail, /P2/);
+});
+
+test('BOM excludes conversion errors and prefers a PO to unvalued opening stock', () => {
+  const ctx = {
+    batches: new Map([['a', [{ qty: 100, cost: 0 }]]]),
+    po: new Map([['a', { rate: 123, number: 'P1' }]]),
+    items: new Map(), grn: new Map(),
+  };
+  const rows = [{ item: 'a', effectiveQty: 2, bomRate: 100 }, { item: 'a', problem: 'UNIT' }];
+  allocateBomEstimates(rows, ctx);
+  assert.equal(rows[0].amount, 246);
+  assert.equal(rows[0].rateSource, 'OPEN_PO');
+  assert.equal(rows[1].amount, undefined);
+});
+
+test('BOM uses posted receipt when no PO or valued batch is available', () => {
+  const ctx = { items: new Map(), batches: new Map(), po: new Map(),
+    grn: new Map([['a', { latest: { rate: 32, grn: 'G1' } }]]) };
+  const rows = [{ item: 'a', effectiveQty: 2 }];
+  allocateBomEstimates(rows, ctx);
+  assert.equal(rows[0].amount, 64);
+  assert.equal(rows[0].rateSource, 'GRN');
 });

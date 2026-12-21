@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useLive } from "../../api/hooks.js";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Calculator, ShieldCheck, TriangleAlert, Plus, X } from "lucide-react";
 import { get, post } from "../../api/client.js";
@@ -67,8 +68,10 @@ export default function CostSheet() {
 
   const mayPublish = can("production.approve");
 
+  const generation = useRef(0);
   const compute = useMemo(
     () => async () => {
+      const request = ++generation.current;
       setLoading(true);
       try {
         const { data } = await post(`/production/boms/${bomId}/cost-sheet`, {
@@ -76,12 +79,13 @@ export default function CostSheet() {
           additional: heads.filter((h) => Number(h.value) > 0),
           marginPct: Number(marginPct) || 0,
         });
-        setSheet(data);
+        if (request === generation.current) setSheet(data);
       } catch (err) {
+        if (request !== generation.current) return;
         toast.error(err.message || "Could not build the cost sheet");
         setSheet(null);
       } finally {
-        setLoading(false);
+        if (request === generation.current) setLoading(false);
       }
     },
     [bomId, quantity, heads, marginPct],
@@ -106,6 +110,10 @@ export default function CostSheet() {
     if (seeded) compute();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bomId, seeded]);
+
+  useLive(["PurchaseOrder", "Grn", "StockBalance", "StockLedgerEntry", "Bom", "WorkOrder"], () => {
+    if (seeded && !publishing) compute();
+  });
 
   const publish = async () => {
     setPublishing(true);
@@ -196,10 +204,10 @@ export default function CostSheet() {
                       <td className="right cell-num">{l.rate || <span className="muted">no rate</span>}</td>
                       <td>
                         <span className={`pill pill--${l.rateSource === "MOVING_AVERAGE" ? "ok" : l.rateSource === "NONE" ? "warn" : "neutral"} pill--tiny`}>
-                          {l.rateSource.toLowerCase().replace(/_/g, " ")}
+                          {l.rateDetail || l.rateSource.toLowerCase().replace(/_/g, " ")}
                         </span>
                       </td>
-                      <td className="right cell-num">{fmtMoney(l.amount)}</td>
+                      <td className="right cell-num">{l.problem || !l.rate ? "—" : fmtMoney(l.amount)}</td>
                     </tr>
                   ))}
                 </tbody>

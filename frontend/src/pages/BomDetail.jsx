@@ -38,7 +38,7 @@ export default function BomDetail() {
   }, [id,scope]);
 
   useEffect(()=>{setBom(null);setCost(null);load();return()=>{seq.current++;};},[load]);
-  useLive(['Grn','Item','Bom'],()=>{if(!drawer&&!charges&&!busy)load();});
+  useLive(['Grn','Item','Bom','PurchaseOrder','StockBalance','StockLedgerEntry','WorkOrder'],()=>{if(!drawer&&!charges&&!busy)load();});
 
   async function run(fn, msg) {
     setBusy(true);
@@ -99,9 +99,9 @@ export default function BomDetail() {
                     <td className="right num">{fmt.number(c.quantity, 3)}</td>
                     <td className="right num">{fmt.number(c.scrapPct, 1)}</td>
                     <td className="right num">{fmt.number(c.grossQuantity ?? c.quantity, 3)}</td>
-                    <td className="right num" title={RATE_FROM[c.rateSource] || ''}>
+                    <td className="right num" title={c.rateDetail || RATE_FROM[c.rateSource] || ''}>
                       {c.rate > 0 ? fmt.money(c.rate) : '—'}
-                      {c.rateSource && c.rateSource !== 'NONE' && <span className="muted" style={{ display: 'block', fontSize: 10.5 }}>{RATE_TAG[c.rateSource]}</span>}
+                      {c.rateSource && c.rateSource !== 'NONE' && <span className="muted" style={{ display: 'block', fontSize: 10.5 }}>{c.rateDetail || RATE_TAG[c.rateSource]}</span>}
                     </td>
                     <td className="right num">{c.lineCost != null ? fmt.money(c.lineCost) : '—'}</td>
                     <td className="mono">{c.operationSeq ?? '—'}</td>
@@ -122,7 +122,7 @@ export default function BomDetail() {
             </div>
             <div className="card__body">
               <dl className="kv">
-                <dt>Baseline material</dt><dd className="num">{fmt.money(cost?.materialCost ?? 0)}</dd>
+                <dt>Estimated material</dt><dd className="num">{fmt.money(cost?.materialCost ?? 0)}</dd>
                 <dt>Live replacement material</dt><dd className="num">{cost?.livePurchase?.material!=null?fmt.money(cost.livePurchase.material):'Incomplete estimate'}</dd>
                 <dt>Operations</dt><dd className="num">{fmt.money(cost?.operationCost ?? 0)}</dd>
                 {(cost?.heads || []).map((h) => (
@@ -132,15 +132,15 @@ export default function BomDetail() {
                   </Fragment>
                 ))}
                 {!(cost?.heads || []).length && <><dt>Other charges</dt><dd className="num muted">none set</dd></>}
-                <dt style={{ fontWeight: 600, color: 'var(--text)' }}>Total per unit</dt>
+                <dt style={{ fontWeight: 600, color: 'var(--text)' }}>{cost?.pricing?.unpriced?.length || cost?.pricing?.unconverted?.length ? 'Partial cost per unit' : 'Total per unit'}</dt>
                 <dd className="num" style={{ fontWeight: 600 }}>{fmt.money(cost?.unitCost ?? 0)}</dd>
               </dl>
-              {cost?.livePurchase&&<details style={{marginTop:12}}><summary>Latest verified receipt rates · {cost.livePurchase.missing} unpriced</summary>{cost.livePurchase.lines.map((l,i)=><div key={i} className="muted" style={{fontSize:12,marginTop:5}}>{bom.components[i]?.item?.sku||'Component '+(i+1)} — {l.latest?`${fmt.money(l.latest.rate)} · ${l.latest.supplier||'Supplier unavailable'} · ${l.latest.grn}`:'No comparable posted receipt'}{l.value!=null?` · ${fmt.money(l.value)}`:''}</div>)}<p className="muted" style={{fontSize:12}}>Live estimate only. Approved BOM rates and historical WO costs are not changed.</p></details>}
+              {cost?.livePurchase&&<details style={{marginTop:12}}><summary>Open orders and posted receipts · {cost.livePurchase.missing} unpriced</summary>{cost.livePurchase.lines.map((l,i)=><div key={i} className="muted" style={{fontSize:12,marginTop:5}}>{bom.components[i]?.item?.sku||'Component '+(i+1)} — {l.latest?`${fmt.money(l.latest.rate)} · ${l.latest.supplier||'Supplier unavailable'} · ${l.latest.number || l.latest.grn}`:'No comparable purchase'}{l.value!=null?` · ${fmt.money(l.value)}`:''}</div>)}<p className="muted" style={{fontSize:12}}>Live estimate only. Approved BOM rates and historical WO costs are not changed.</p></details>}
               {cost?.pricing && (
                 <p style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 10 }}>
                   {cost.pricing.fromBom} line{cost.pricing.fromBom === 1 ? '' : 's'} at the BOM's own rate
-                  {cost.pricing.fromItem ? `, ${cost.pricing.fromItem} at the item's rate` : ''}
-                  {cost.pricing.unpriced?.length ? `, ${cost.pricing.unpriced.length} with no rate anywhere (${cost.pricing.unpriced.slice(0, 3).join(', ')}${cost.pricing.unpriced.length > 3 ? '…' : ''}) — counted at zero` : ''}
+                  {cost.pricing.fromItem ? `, ${cost.pricing.fromItem} from stock, purchases or standard costs` : ''}
+                  {cost.pricing.unpriced?.length ? `, ${cost.pricing.unpriced.length} with no rate anywhere (${cost.pricing.unpriced.slice(0, 3).join(', ')}${cost.pricing.unpriced.length > 3 ? '…' : ''}) — excluded from this partial estimate` : ''}
                   {cost.pricing.unconverted?.length ? `; ${cost.pricing.unconverted.length} left out: unit does not convert` : ''}.
                 </p>
               )}
@@ -194,7 +194,7 @@ export default function BomDetail() {
   );
 }
 
-const RATE_TAG = { BOM: 'BOM rate', MOVING_AVERAGE: 'avg purchase', STANDARD: 'standard', LAST_PURCHASE: 'last purchase' };
+const RATE_TAG = { FIFO: 'FIFO stock', OPEN_PO: 'Approved PO', GRN: 'Posted receipt', BOM: 'BOM rate', MOVING_AVERAGE: 'avg purchase', STANDARD: 'standard', LAST_PURCHASE: 'last purchase' };
 const RATE_FROM = {
   BOM: "The BOM's own price for this line",
   MOVING_AVERAGE: 'No BOM rate: the average purchase cost of the item',
