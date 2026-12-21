@@ -1,3 +1,4 @@
+import DesignSurface from "./pages/design/DesignSurface.jsx";
 import { isNationalCode } from "./lib/plantCodes.js";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
@@ -740,9 +741,7 @@ function routeTree() {
 
         {/* ----------------------------- Production -------------------------- */}
         {/* Order packages: BOM & Design package + WO package of one order line, one reference. */}
-        <Route path="engineering/packages" element={<OrderPackageList />} />
         <Route path="engineering/packages/order/:soId" element={<OrderFolder />} />
-        <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
         <Route path="production/boms/products" element={<BomCoverage />} />
         <Route path="production/boms/products/:id" element={<ProductBomTracker />} />
         <Route path="production/panel-orders" element={<PanelOrders />} />
@@ -774,23 +773,41 @@ function routeTree() {
         <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
         <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
         <Route path="sales/documents" element={<DocumentInbox side="SALES" />} />
-        <Route path="design" element={<DesignDesk />} />
-        <Route path="design/home" element={<DesignHome />} />
-        <Route path="design/workspace" element={<UnifiedDesignWorkspace />} />
-        <Route path="design/library" element={<DesignLibrary />} />
-        <Route path="design/library/:id" element={<DesignLibrary />} />
-        <Route path="costing/workspace" element={<CostingWorkspace />} />
-        <Route path="design/documents" element={<DocumentInbox side="DESIGN" />} />
-        <Route path="design/orders/:id" element={<DesignJob />} />
-        <Route path="design/inquiries" element={<DesignInquiries />} />
-        <Route path="design/inquiries/:id" element={<InquiryDetail side="design" />} />
-        <Route path="design/my-work" element={<DesignWorkbench view="me" />} />
-        <Route path="design/head" element={<DesignWorkbench view="head" />} />
-        <Route path="design/packages" element={<DesignPackages />} />
-        <Route
-          path="design/packages/:id"
-          element={<DesignPackageDetail />}
-        />
+        <Route element={<DesignSurface screens={{
+          "/design/orders/:id": <DesignJob />,
+          "/design/inquiries/:id": <InquiryDetail side="design" />,
+          "/design/library/:id": <DesignLibrary />,
+          "/design/packages/:id": <DesignPackageDetail />,
+          "/engineering/packages/:id": <OrderPackageDetail />,
+          "/engineering/packages/order/:soId": <OrderFolder />,
+          "/production/work-orders/:id": <WorkOrderDetail />,
+          "/production/boms/:id/revisions": <BomRevisions />,
+          "/production/boms/:id": <BomDetail />,
+          "/costing/work-orders/:id": <WoCostingDetail />,
+          "/costing/requests/:id": <CostingRequestDetail />,
+          "/costing/inquiries/:id": <InquiryCosting />,
+          "/o2c/orders/:id": <ControlTower />,
+        }} />}>
+          <Route path="design" element={<DesignDesk />} />
+          <Route path="design/home" element={<DesignHome />} />
+          <Route path="design/workspace" element={<UnifiedDesignWorkspace />} />
+          <Route path="design/library" element={<DesignLibrary />} />
+          <Route path="design/library/:id" element={<DesignLibrary />} />
+          <Route path="costing/workspace" element={<CostingWorkspace />} />
+          <Route path="design/documents" element={<DocumentInbox side="DESIGN" />} />
+          <Route path="design/orders/:id" element={<DesignJob />} />
+          <Route path="design/inquiries" element={<DesignInquiries />} />
+          <Route path="design/inquiries/:id" element={<InquiryDetail side="design" />} />
+          <Route path="design/my-work" element={<DesignWorkbench view="me" />} />
+          <Route path="design/head" element={<DesignWorkbench view="head" />} />
+          <Route path="design/packages" element={<DesignPackages />} />
+          <Route
+            path="design/packages/:id"
+            element={<DesignPackageDetail />}
+          />
+          <Route path="engineering/packages" element={<OrderPackageList />} />
+          <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
+        </Route>
 
         {/* ------------------- Quality, maintenance, dispatch ----------------- */}
         <Route
