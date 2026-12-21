@@ -41,10 +41,9 @@ without one and approve an engineered plan before issuing stock.
 
 PDF extraction defaults to the bundled PDF.js text extraction and offline
 Tesseract OCR. The locked OCR dependencies and real text/image-only smoke test run in every backend `npm ci`, including the production-only install. For diagnostic use only, `PROJECT_PDF_ENGINE=native` requires `poppler-utils` and `tesseract-ocr` in the runtime image (verify `pdfinfo`, `pdftotext`, `pdftoppm`, and `tesseract`).
-The local review is limited to twelve pages, processes one document at a time,
+The local review is limited to 24 pages per PDF, processes one document at a time,
 and fails closed rather than returning partial pages. Tables are provisional:
-wrapped rows and scan OCR may misread printed values. Optional, explicit
-the National importer never calls an external provider. If local tools are unavailable, use a readable source Excel. OCR output is never
+wrapped rows and scan OCR may misread printed values. The local option runs without a provider key. If local tools are unavailable, use a readable source Excel. OCR output is never
 authoritative; the user must compare the complete schedule with the contract.
 No tax, material quantities or source costs are invented. GST is optional and
 independently reconciled; choose contract tax-rate group rounding or line rounding
@@ -147,10 +146,18 @@ stock issue/payment/RA closure must pass in staging before production rollout.
 
 
 ## Whole-tender import
-Selecting a PDF, Excel or CSV initiates a local whole-file draft. Excel headers are discovered throughout all worksheets; ruled PDF grids are deskewed, segmented into actual cells, and independently re-read for numeric fields. Selectable grids retain text-layer coordinates; scanned and mixed scanned pages use bounded offline OCR. Source coverage, raw source previews, ambiguous cells and candidate totals are visible. No external PDF provider or consent option exists in National Projects. The importer uses only original text, workbook cells and bounded offline OCR. Numbered captions and matching ruled continuation pages recover damaged headers; coverage and totals remain independently reviewable. Manual mapping remains an advanced fallback, not the default.
+Selecting a PDF, Excel or CSV initiates a local whole-file draft. Excel headers are discovered throughout all worksheets; ruled PDF grids are deskewed, segmented into actual cells, and independently re-read for numeric fields. Selectable grids retain text-layer coordinates; scanned and mixed scanned pages use bounded offline OCR. Source coverage, raw source previews, ambiguous cells and candidate totals are visible. Dragging files or choosing local files keeps the extraction local. The optional Groq action is described below. Numbered captions and matching ruled continuation pages recover damaged headers; coverage and totals remain independently reviewable. Manual mapping remains an advanced fallback, not the default.
 
 No master or project is created merely by reading a document. The user reviews each source page, contract metadata, classifications, explicit material quantities and the independent printed subtotal/GST, then verifies master identities and confirms creation in the existing transaction. Blank, ambiguous or duplicate point references need correction; no quantity is invented from prose. For displayed rounded unit rates, the explicit printed-amount reconciliation is allowed only when the effective amount/quantity rate rounds to the original displayed rate and reproduces the printed paise exactly. The original displayed rate and reconciliation basis are retained on the project point and Excel export. Original PDF or workbook is preserved. Do not treat OCR as infallible. Limits remain 5 MB, 500 reviewed lines, 30 workbook sheets, 1000 rows/50 columns per worksheet; the local PDF engine supports up to 24 pages, with a bounded process and no network access. Split larger tenders by actual complete contractual package; there is no silent truncation.
 
+
+### Assisted draft and final review
+
+1. Set `GROQ_API_KEY` as a backend secret if external processing is permitted. Keep it out of Vite, the repository, client settings and logs. The default model is `openai/gpt-oss-20b`. An optional `GROQ_PROJECT_MODEL` must support strict JSON schemas and low reasoning effort.
+2. Choose **Read with Groq** to send selected OCR text and candidate table headings for this package to Groq. Only that action requests assistance. The old consent flag has no effect. When adding documents, this includes retained PDFs. Keep sensitive or restricted tenders on the local path. Filtering obvious contact lines does not anonymize contract text.
+3. If the selection contains multiple detected tender numbers, choose one contract. Explicitly include the unassigned files that belong to it. No mixed draft or inspection receipt is issued for that selection. Check the actual site and scope on the originals because OCR can miss a reference.
+4. One bounded request can suggest missing fields from literal quotations and column positions for unsupported PDF grids. No PDF bytes, workbooks, masters, credentials or file names are included in the prompt. Quantity, price, unit and amount come from source cells. A recovered schedule requires independently reconciling printed totals and a layout review. Errors, including a missing key or a timeout, leave the local draft available.
+5. A clean draft runs master review automatically. Check original totals, any reconciled rounded rates, source headings and award pages together. Confirm once and select **Create project & lock BOQ**. The same signed coverage and transactional master checks apply. Unknown pages, changed counts, unreadable lines, ambiguous values and formula caches still need individual attention. Adding or editing a BOQ line invalidates the previous master review.
 
 ## National project purchasing and source integrity
 Project import carries a cryptographically signed inspection receipt binding source SHA-256, plant and source coverage. Every reviewed row must retain an original sheet/page reference. Changed recognized row counts and unrecognized pages require an explanation; detected subtotal/GST differences require a source correction note. This is evidence, not proof that every OCR digit is correct. The receipt, reconciled totals and reviewed master links are checked before a project transaction writes anything.

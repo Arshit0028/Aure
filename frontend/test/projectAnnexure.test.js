@@ -49,3 +49,40 @@ test('currency rate ties round up at the printed precision',()=>{
   assert.equal(matchesPrintedRate(50,1509775,301.95,2),false);
   assert.equal(matchesPrintedRate(50,1509774,301.96,2),false);
 });
+
+import { prepareRates, coveragePlan, confirmedCoverage } from '../src/pages/projects/tenderReview.js';
+test('rounding candidates retain the printed rate and cannot mask a real discrepancy',()=>{
+  const a={quantity:'1000.00', rate:'70.73', amount:'70733.95'};
+  const b={...a,amount:'70735.01'};
+  const [first,second,material]=prepareRates([a,b,{...a,parent:'1'}]);
+  assert.equal(first.rate,'70.73');
+  assert.equal(first.rateBasis,'PRINTED_AMOUNT');
+  assert.equal(first.roundedRate,'70.73395');
+  assert.equal(second.rateBasis,undefined);
+  assert.equal(material.rateBasis,undefined);
+  assert.equal(a.rateBasis,undefined);
+});
+
+test('a reconciled schedule and award reference pages share one explicit final decision',()=>{
+  const a={name:'S1 / PDF page 1 (OCR)',sourceId:'S1',role:'SCHEDULE',tableDetected:true,extracted:1,
+    uncertainSections:2,sectionEvidence:[{point:'Header'},{point:'4',amount:'0.00'}]};
+  const b={name:'S2 / PDF page 1 (OCR)',sourceId:'S2',role:'AWARD',tableDetected:false,extracted:0};
+  const inspection={coverage:[a,b],sources:[{id:'S1',role:'SCHEDULE',subtotal:'100.00'},{id:'S2',role:'AWARD',lines:0}]};
+  const rows=[{source:a.name+' / table row 5',amount:'100.00'}];
+  const plan=coveragePlan(inspection,rows,{},true);
+  assert.equal(plan.ready,true);
+  assert.deepEqual(confirmedCoverage(plan,false),[]);
+  const audit=confirmedCoverage(plan,true);
+  assert.deepEqual(audit.map(c=>c.count),[1,0]);
+  assert.ok(audit.every(c=>c.reason.length>=5));
+  assert.equal(coveragePlan(inspection,rows,{},false).ready,false);
+  assert.equal(coveragePlan(inspection,[],{},true).ready,false);
+  assert.equal(coveragePlan(inspection,[...rows,{source:'wrong'}],{},true).unlinked,1);
+  assert.equal(coveragePlan(inspection,[{...rows[0],amount:'99.99'}],{},true).ready,false);
+  assert.equal(coveragePlan(inspection,rows,{[a.name]:'edit'},true).ready,false);
+  a.sectionEvidence[1].amount='20.00';
+  assert.equal(coveragePlan(inspection,rows,{},true).ready,false);
+  assert.equal(coveragePlan(inspection,rows,{[a.name]:'Checked the actual schedule'},true).ready,true);
+  b.role='REVIEW';
+  assert.equal(coveragePlan(inspection,rows,{[a.name]:'Checked the actual schedule'},true).ready,false);
+});

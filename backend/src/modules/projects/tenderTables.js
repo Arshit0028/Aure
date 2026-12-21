@@ -198,7 +198,7 @@ function scanSuggestion(vals) {
  return suggestions.length===1?suggestions[0]:null;
 }
 
-export function prepareTender(sheets){
+export function prepareTender(sheets, proposedLayouts = new Map()){
  const templates=new Map();
  for(const sheet of sheets)if(sheet.page&&sheet.ocr)for(const cells of sheet.rows.slice(0,8)){
    const m=mapping(cells);
@@ -238,6 +238,15 @@ export function prepareTender(sheets){
      if(repaired&&(!h||Object.keys(repaired).length>Object.keys(h.map).length))h={map:repaired,skip:1};
    }
    if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   const proposed = proposedLayouts.get(sheetIndex + '/' + i);
+   if (pdf && !h && !m && proposed) {
+     const known = mapping(cells);
+     if (Object.entries(known).every(([key, col]) => proposed[key] === col)) {
+       h = { map: proposed, skip: 1 };
+       learned.push({ row: i+1, columns: Object.keys(proposed), provider: 'Groq' });
+       warnings.push(source(i)+' · Check the Groq column suggestion against the original PDF.');
+     }
+   }
    if(h&&learned.at(-1)?.row===i+1){
      // The same signed coverage check as a damaged section applies.
      uncertainSections++;

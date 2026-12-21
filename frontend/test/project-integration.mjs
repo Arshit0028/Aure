@@ -138,6 +138,43 @@ try{
  const ruled=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(gridImage('1','Install pipe',2,125,250),35,50,{width:525});p.addPage().image(gridImage('2','Fit valve',3,100,300),35,50,{width:525});p.end();});
  const gridDraft=await request(m,'post','/inspect',{multipart:{file:file('ruled-tender.pdf',ruled,'application/pdf'),consent:'false'}});
  assert.equal(gridDraft.coverage.length,2,JSON.stringify(gridDraft));assert.equal(gridDraft.rows.length,2,JSON.stringify(gridDraft.rows));assert.deepEqual(gridDraft.rows.map(r=>r.amount),['250','300']);assert.ok(gridDraft.rows.every(r=>r.description.toLowerCase().includes('approved fittings')));assert.equal(gridDraft.metadata.name,'CI grid project');assert.equal(gridDraft.metadata.clientName,'CI grid customer');assert.equal(gridDraft.metadata.tenderNo,'CI-2027');
+ // End-to-end single confirmation on a rounded schedule and separate award.
+ // No real tender, external provider or production database in this rehearsal.
+ const importPage=m.p;
+ await importPage.goto(web+'/projects/new');
+ const scheduleCsv=Buffer.from([
+   'Project name: Trial canal works','Client: CI State Water Board','Tender No. SSD-1001',
+   'Point,Description,Unit,Qty,Rate,Amount,GST',
+   'A1,Round-trip test fixture,NOS,1000,70.73,70733.95,18',
+   ',Subtotal,,,,70733.95,',',GST @ 18%,,,,12732.11,'
+ ].join('\n'));
+ const tenderFile=(name,buffer)=>({name,buffer,mimeType:'text/csv'});
+ await importPage.locator('input[type=file]').setInputFiles([
+   tenderFile('Schedule-SSD-1001.csv',scheduleCsv),
+   tenderFile('Award-SSD-1001.csv',Buffer.from('Letter of Award\nTerms and conditions')),
+   tenderFile('Award-SSD-1002.csv',Buffer.from('Letter of Award\nOther contract'))]);
+ await importPage.getByRole('button',{name:'Use SSD-1001'}).click();
+ const decision=importPage.getByRole('region',{name:'Project checks'});
+ await decision.getByRole('heading',{name:'Ready for final review'}).waitFor({timeout:20000});
+ assert.match(await decision.innerText(),/1 award pages?/);
+ assert.match(await decision.innerText(),/printed amounts on 1 lines?/);
+ const lock=decision.getByRole('button',{name:'Create project & lock BOQ'});
+ assert.equal(await lock.isDisabled(),true);
+ await decision.getByRole('checkbox').check();
+ const saving=importPage.waitForResponse(r=>r.url().endsWith('/api/projects')&&r.request().method()==='POST');
+ await lock.click();
+ const saved=await saving;
+ assert.equal(saved.status(),201);
+ const createdProject=(await saved.json()).data;
+ assert.equal(createdProject.contractValue,7073395);
+ assert.equal(createdProject.contractTax,1273211);
+ assert.equal(createdProject.points[0].printedRate,70.73);
+ assert.equal(createdProject.points[0].rateBasis,'PRINTED_AMOUNT');
+ assert.equal(createdProject.sourceReview.coverage.length,2);
+ assert.ok(createdProject.sourceReview.coverage[1].reason.includes('Award reference'));
+ assert.ok(!createdProject.sourceName.includes('1002'));
+ await importPage.waitForURL('**/projects/'+createdProject._id);
+ console.log('Separated mixed tender, automatic rounded price and master review, signed reference coverage and single-confirmation lock passed.');
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
  await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');

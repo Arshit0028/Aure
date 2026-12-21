@@ -1,5 +1,5 @@
 // Poppler grayscale raster. Reuse the packaged OCR engine's geometry and TSV mapping.
-import {cellReader,expandCells} from '../../../ocr/cellReader.mjs';
+import {cellReader,expandCells,serialColumn} from '../../../ocr/cellReader.mjs';
 import {gridBounds,tsvCells} from '../../../ocr/grid.mjs';
 
 export function unrule(pgm) {
@@ -27,13 +27,14 @@ export function unrule(pgm) {
   }));
   copy(0,Math.min(h,ys.at(-1)+pad),w,h,0,gap*ys.length);
   const image=Buffer.concat([Buffer.from('P5\n'+width+' '+height+'\n255\n'),raster]);
-  function compact(zoom){
-    const pass=cellReader(bounds,(x,y)=>x>=0&&x<w&&y>=0&&y<h?pixels[y*w+x]:255,zoom);
-    if(!pass)return null;
-    return {
-      image:Buffer.concat([Buffer.from('P5\n'+pass.width+' '+pass.height+'\n255\n'),pass.data]),
-      rows:tsv=>expandCells(tsvCells(tsv,pass.rects),pass.cols,xs.length-1)
-    };
+  function compact(zoom,rows){
+    const pass=cellReader(bounds,(x,y)=>x>=0&&x<w&&y>=0&&y<h?pixels[y*w+x]:255,zoom,serialColumn(rows));
+    if(!pass)return [];
+    return [pass,pass.references].filter(Boolean).map(image=>({
+      references:image===pass.references,
+      image:Buffer.concat([Buffer.from('P5\n'+image.width+' '+image.height+'\n255\n'),image.data]),
+      rows:tsv=>expandCells(tsvCells(tsv,image.rects),image.cols,xs.length-1)
+    }));
   }
   return {image,rows:tsv=>tsvCells(tsv,rects),compact};
 }

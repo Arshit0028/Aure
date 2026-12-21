@@ -1,3 +1,5 @@
+import { assistTender } from './tenderAssistant.js';
+import { splitTenders } from './tenderSelection.js';
 import {signInspection} from './sourceReview.js';
 import {suggestHeader,annexureKey} from './preview.js';
 import {digest,invalid} from './policy.js';
@@ -19,15 +21,35 @@ export function classify(name,result){
   return result.rows.length?'SCHEDULE':'REVIEW';
 }
 
-export async function inspectPackage(files,plant){
+export async function inspectPackage(files,plant,{assistance} = {}){
   const {sourceHash}=sourceManifest(files);
+  const split = splitTenders(files.map(f => ({ name: f.originalname })));
+  if (split) return split;
   const parts=[];
   // Run OCR serially so pages do not race the local worker.
   for(const file of files){
     const result=await inspectAnnexure(file,plant);
     parts.push({name:file.originalname,role:classify(file.originalname,result),result});
   }
+  const mixed = splitTenders(parts);
+  if (mixed) return mixed;
+  if (parts.some(p => !p.result.sheets?.length)) {
+    const unread = parts.find(p => !p.result.sheets?.length);
+    invalid(unread.name + ' could not be read. ' + (unread.result.warnings?.[0] || 'Retry the upload.'));
+  }
+  const assistant = assistance === 'groq-v1' ? await assistTender(parts) : null;
   const draft=combineTender(parts,sourceHash);
+  if (assistant) {
+    const { status, suggestions = {}, recovered = 0 } = assistant;
+    const filled = [];
+    for (const [key, { quote, page }] of Object.entries(suggestions)) {
+      if (!draft.metadata[key]) {
+        draft.metadata[key] = quote;
+        filled.push({ key, page });
+      }
+    }
+    draft.assistant = { status, filled, recovered };
+  }
   return {...draft,receipt:signInspection(draft,plant)};
 }
 
@@ -44,7 +66,7 @@ export function combineTender(parts,sourceHash){
       const raw=sheet.rawText||'';
       for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
         for(const label of match[1].split(/\s*(?:,|&|and)\s*/i)){
-          if(/^lil$/i.test(label)){
+          if (!/^\d+$/.test(label) && !/^(?:X{0,2}(?:IX|IV|V?I{0,3}))$/i.test(label)) {
             out.warnings.push('Unclear annexure reference on '+sheet.name+' (OCR read “'+label+'”). Check the award letter for the printed number.');
           }else mentioned.add(annexId(label));
         }
@@ -74,7 +96,7 @@ export function combineTender(parts,sourceHash){
       out.warnings.push(prefix+(role==='AWARD'?'Award reference only. Compare all listed schedules against the original. Do not duplicate award totals as work.':'Free supply reference only. Link verified quantities to a BOQ point through material planning. No rates or stock movements inferred.'));
     }else out.warnings.push(...r.warnings.map(w=>prefix+w));
     out.sheets.push(...(r.sheets||[]).map(s=>({...s,name:prefix+s.name})));
-    out.coverage.push(...r.coverage.map(c=>({...c,name:prefix+c.name,extracted:included?c.extracted:0})));
+    out.coverage.push(...r.coverage.map(c=>({...c,name:prefix+c.name,extracted:included?c.extracted:0,sourceId:id,role})));
     out.totals.push(...(r.totals||[]).map(t=>({...t,source:prefix+t.source})));
     if(!included)continue;
     schedules.push(r);

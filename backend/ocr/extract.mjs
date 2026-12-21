@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
-import { cellReader,expandCells } from './cellReader.mjs';
+import { cellReader,expandCells,serialColumn,mergePointReads } from './cellReader.mjs';
 import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -125,8 +125,9 @@ try{
      const {width,height}=table.clean;
      const pixels=table.clean.getContext('2d').getImageData(0,0,width,height).data;
      for(const zoom of [1.55,2]){
-       const pass=cellReader(table.grid,(x,y)=>x>=0&&x<width&&y>=0&&y<height?pixels[4*(y*width+x)]:255,zoom);
-       if(!pass)break;
+       const compact=cellReader(table.grid,(x,y)=>x>=0&&x<width&&y>=0&&y<height?pixels[4*(y*width+x)]:255,zoom,numbers?.pointColumn>=0?numbers.pointColumn:serialColumn(gridRows));
+       if(!compact)break;
+       for(const pass of [compact,compact.references].filter(Boolean)){
        const sheet=createCanvas(pass.width,pass.height);
        try {
          const ctx=sheet.getContext('2d'),img=ctx.createImageData(pass.width,pass.height);
@@ -135,8 +136,11 @@ try{
          }
          ctx.putImageData(img,0,0);
          const read=await worker.recognize(sheet.toBuffer('image/png'),{}, {text:true,tsv:true});
-         cellReads.push(expandCells(tsvCells(read.data.tsv,pass.rects),pass.cols,table.grid.xs.length-1));
+         const cells=expandCells(tsvCells(read.data.tsv,pass.rects),pass.cols,table.grid.xs.length-1);
+         if(pass===compact)cellReads.push(cells);
+         else mergePointReads(cellReads.at(-1),cells,pass.cols[0]);
        }catch{break;}finally{sheet.width=1;sheet.height=1;}
+       }
      }
      if(!gridRows.some(r=>r.filter(Boolean).length>=3)){gridRows=undefined;alternatives=undefined;}
    }
