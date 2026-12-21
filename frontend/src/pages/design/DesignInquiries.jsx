@@ -1,5 +1,5 @@
-import { useRef } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CircleAlert, MessageSquareText } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, EmptyState, Skeleton, StatusPill, fmtDate } from "../../components/primitives.jsx";
@@ -22,6 +22,8 @@ export default function DesignInquiries() {
   const { data, meta, loading, error, reload } = useResource("/design/inquiries", { tab: tab || undefined, q: q || undefined }, { live: ["OrderInquiry"] });
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const typing = useRef(null);
+  const location = useLocation();
+  useEffect(() => () => clearTimeout(typing.current), [location.key]);
   const rows = data || [];
   const scope = meta?.scope;
   const total = Object.values(meta?.counts || {}).reduce((t, n) => t + n, 0);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Calculator, CheckCircle2, Plus, Search, X } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
@@ -109,9 +109,9 @@ export default function CostingRequests({ side = "desk" }) {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
+                  <tr key={r._id} className="is-clickable" onClick={e => { if (!e.target.closest("a,button,input,select")) e.currentTarget.querySelector("a[data-record]")?.click(); }}>
                     <td>
-                      <div className="mono-xs">{r.number}</div>
+                      <Link data-record className="mono-xs" to={`${base}/${r._id}`}>{r.number}</Link>
                       <div className="muted cr-small">{r.requestedByName} · {day(r.createdAt)}{r.priority === "URGENT" ? " · " : ""}{r.priority === "URGENT" && <strong className="cr-urgent">Urgent</strong>}</div>
                     </td>
                     <td><div>{r.productName}</div>{r.productCode && <div className="mono-xs">{r.productCode}</div>}</td>

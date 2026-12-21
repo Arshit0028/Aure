@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
+import { useLocation, Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney, fmtDate } from "../../components/primitives.jsx";
@@ -25,7 +25,6 @@ const VIEWS = [
 const useBase = () => (useLocation().pathname.startsWith("/purchase") ? "/purchase/wo-costing" : "/costing/work-orders");
 
 export default function WoCosting() {
-  const navigate = useNavigate();
   const base = useBase();
   const [view, setView] = useState("ALL");
   const [q, setQ] = useState("");
@@ -58,8 +57,8 @@ export default function WoCosting() {
               <thead><tr><th>Work order</th><th>Product</th><th className="right">Qty</th><th>Needed by</th><th className="right">Materials priced</th><th className="right">Actual issued material</th><th className="right">Estimate / approved baseline</th><th>Status</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
-                    <td><div className="mono-xs">{r.number}</div>{r.salesOrderNumber && <div className="muted cr-small">{r.salesOrderNumber}</div>}</td>
+                  <tr key={r._id} className="is-clickable" onClick={e => { if (!e.target.closest("a,button,input,select")) e.currentTarget.querySelector("a[data-record]")?.click(); }}>
+                    <td><Link data-record className="mono-xs" to={`${base}/${r._id}`}>{r.number}</Link>{r.salesOrderNumber && <div className="muted cr-small">{r.salesOrderNumber}</div>}</td>
                     <td><ItemCell item={r.item} /></td>
                     <td className="right cell-num">{r.quantity}</td>
                     <td className="muted">{fmtDate(r.requiredBy)}</td>

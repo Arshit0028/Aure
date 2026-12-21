@@ -45,7 +45,7 @@ export default function DesignHome() {
       {visible.length ? visible.map(i=><article className="ds-order" key={i._id}>
         <div className="ds-identity"><strong>{i.number}</strong><span>{i.customer||"—"}</span>{i.engineer?.name&&<small>{i.engineer.name}</small>}{i.dueDate&&<small>Due {fmtDate(i.dueDate)}</small>}</div>
         <div className="ds-step"><StatusPill value={i.flags?.overdue?"Overdue":i.flags?.unassigned?"Not assigned":i.flags?.revision?"Revision requested":i.stage||"In progress"} tone={i.flags?.overdue?"alert":urgent(i)?"warn":"info"}/><StepTrack step={i.step} attention={Boolean(urgent(i))}/></div>
-        <Link className="btn btn--primary ds-action" to={i.link||desk}>{i.flags?.unassigned&&head?"Assign / start":designNextStep(i.step).label} <ArrowRight size={14}/></Link>
+        <Link className="btn btn--primary ds-action" to={i.link||desk} data-section={i.flags?.unassigned && head ? "received" : undefined}>{i.flags?.unassigned&&head?"Assign / start":designNextStep(i.step).label} <ArrowRight size={14}/></Link>
       </article>):<p className="ds-empty">{search?"No matching sales orders.":"No sales orders in this view."}</p>}
     </section>
     <section className="ds-shortcuts"><h2>Other design work</h2><nav aria-label="Other design work">{shortcuts.map(({to,icon:Icon,label,detail})=><Link to={to} key={to}><span className="ds-icon"><Icon size={19}/></span><span><strong>{label}</strong>{detail&&<small>{detail}</small>}</span><ArrowRight size={15}/></Link>)}</nav></section>

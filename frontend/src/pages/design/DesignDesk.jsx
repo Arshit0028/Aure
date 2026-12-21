@@ -1,14 +1,12 @@
-import { useRef, useState, lazy, Suspense } from "react";
+import { useRef, useEffect } from "react";
 import { designNextStep } from "../../lib/designNextStep.js";
 import "../../styles/focused-workspace.css";
 import "../../styles/design-workspace.css";
-const InlineDesignJob = lazy(() => import("./DesignJob.jsx"));
-import { useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CircleAlert, ArrowRight, X } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, EmptyState, Skeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
-import { cn } from "../../lib/cn.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -28,7 +26,6 @@ import { StepPipeline, StepTrack, stepLabel } from "./designSteps.jsx";
 const ENGINEER_WORD = { me: "Assigned to me", none: "Not assigned" };
 
 export default function DesignDesk() {
-  const [active, setActive] = useState(null);
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "";
   const search = sp.get("search") || "";
@@ -38,14 +35,15 @@ export default function DesignDesk() {
   const rows = data || [];
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const typing = useRef(null);
+  const location = useLocation();
+  useEffect(() => () => clearTimeout(typing.current), [location.key]);
   const tabs = meta?.tabs || [];
   const head = Boolean(meta?.scope?.head);
-  const toggle = (id) => setActive((v) => (v === id ? null : id));
 
   return (
     <>
       <PageHeader eyebrow="Design work desk" title="Sales orders"
-        subtitle="Sales orders handed to Design: review the PO and specification, attach the BOM and drawings, finalise the cost, get it approved and hand over to Production. Open an order to do its next step here." />
+        subtitle="Choose an order to continue from its current step." />
       {meta?.scope && <p className="dz-scope">{meta.scope.head ? "Design Head view — every order" : meta.scope.assignedOnly ? "Your desk — the orders the Design Head assigned to you" : "Every order with Design"}{meta.scope.lines ? ` on ${meta.scope.lines.join(", ")}` : ""}{meta.scope.head && meta.counts?.UNASSIGNED ? ` · ${meta.counts.UNASSIGNED} not assigned yet` : ""}.</p>}
 
       <div className="dz-filters">
@@ -68,7 +66,7 @@ export default function DesignDesk() {
       </div>
 
       <StepPipeline compact counts={meta?.counts || {}} tabs={tabs} value={tab} label="Filter the orders by Design step"
-        onChange={(k) => { setActive(null); set("tab", k); }} />
+        onChange={(k) => { set("tab", k); }} />
 
       {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The design desk could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
         : loading && !data ? <Skeleton height={240} />
@@ -76,11 +74,10 @@ export default function DesignDesk() {
             : (
               <div className="dz-orders">
                 {rows.map((r) => {
-                  const isOpen = active === r.order._id;
                   return (
-                    <article key={r.order._id} className={cn("dz-order", isOpen && "is-open")}>
+                    <article key={r.order._id} className="dz-order">
                       <div className="dz-order__head">
-                        <button type="button" className="dz-order__no" aria-expanded={isOpen} onClick={() => toggle(r.order._id)}>{r.order.number}</button>
+                        <Link className="dz-order__no" to={`/design/orders/${r.order._id}`}>{r.order.number}</Link>
                         <StatusPill value={stepLabel(r.step, tabs) || words(r.step)} tone={r.attention.length ? "alert" : r.step === "DONE" ? "ok" : "info"} />
                         {!r.enforced && <StatusPill value="Confirmed before go-live" tone="neutral" />}
                         {r.directForward && <StatusPill value="Forwarded by management" tone="warn" />}
@@ -107,11 +104,10 @@ export default function DesignDesk() {
                           {r.work?.fromInquiry ? ` · from ${r.work.fromInquiry.number}` : ""}
                           {r.openClarifications ? ` · ${r.openClarifications} clarification(s) open` : ""}
                         </span>
-                        <button type="button" className="btn btn--primary" aria-expanded={isOpen} onClick={() => toggle(r.order._id)}>
-                          {isOpen ? "Close work area" : `Next step · ${designNextStep(r.step).label}`} <ArrowRight size={13} aria-hidden="true" />
-                        </button>
+                        <Link className="btn btn--primary" to={`/design/orders/${r.order._id}`}>
+                          {designNextStep(r.step).label} <ArrowRight size={13} aria-hidden="true" />
+                        </Link>
                       </div>
-                      {isOpen && <div className="focus-inline"><Suspense fallback={<Skeleton height={240} />}><InlineDesignJob key={r.order._id} orderId={r.order._id} embedded /></Suspense></div>}
                     </article>
                   );
                 })}

@@ -53,7 +53,7 @@ export default function DocumentInbox({ side = "DESIGN" }) {
                   <thead><tr><th>Record</th><th>Transmittal</th><th>From → to</th><th>Documents</th><th>Sent</th><th>Status</th><th aria-label="Open" /></tr></thead>
                   <tbody>{data.map((t) => (
                     <tr key={t._id}>
-                      <td data-label="Record"><Link to={t.link}><b>{t.entityNumber}</b></Link><div className="twr-small twr-muted">{t.entityType === "OrderInquiry" ? "Inquiry" : "Sales order"}</div></td>
+                      <td data-label="Record"><Link to={t.link} data-section="documents"><b>{t.entityNumber}</b></Link><div className="twr-small twr-muted">{t.entityType === "OrderInquiry" ? "Inquiry" : "Sales order"}</div></td>
                       <td data-label="Transmittal">{t.number}<div className="twr-small twr-muted">{t.purposeLabel}{t.round ? ` · round ${t.round}` : ""}</div></td>
                       <td data-label="From → to">{SIDE[t.from]} → {t.purpose === "CUSTOMER_APPROVAL" ? "customer" : SIDE[t.to]}</td>
                       <td data-label="Documents">
@@ -64,7 +64,7 @@ export default function DocumentInbox({ side = "DESIGN" }) {
                       </td>
                       <td data-label="Sent">{fmtDateTime(t.sentAt)}<div className="twr-small twr-muted">{t.sentByName}</div></td>
                       <td data-label="Status"><StatusPill value={t.status === "OPEN" ? "Open" : "Answered"} tone={t.status === "OPEN" ? "signal" : "neutral"} /></td>
-                      <td data-label=""><Link className="btn btn--sm btn--ghost" to={t.link} aria-label={`Open ${t.entityNumber}`}>Open <ArrowRight size={12} aria-hidden="true" /></Link></td>
+                      <td data-label=""><Link className="btn btn--sm btn--ghost" to={t.link} data-section="documents" aria-label={`Open ${t.entityNumber}`}>Open <ArrowRight size={12} aria-hidden="true" /></Link></td>
                     </tr>
                   ))}</tbody>
                 </table>

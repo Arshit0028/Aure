@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useLocation } from "react-router-dom";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ArrowLeft, ChevronDown, CircleAlert, TrendingDown, TrendingUp, Minus, Trash2 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -81,7 +81,8 @@ export default function WoCostingView({backTo}={}) {
   const reduce = useReducedMotion();
   const mayRead = can("costing.read", "purchase.read", "accounts.read", "profit.read");
   const { data: d, loading, error, reload } = useResource(mayRead ? `/wo-costing/work-orders/${id}/actuals` : null, null, { live: ["WoCostSheet", "MaterialIssue", "StoreRequisition", "ProductionEntry", "StockLedgerEntry", "PurchaseOrder", "Grn", "StockBalance", "WoCostDefaults"] });
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const inDesk = useLocation().state?.inDesk;
+  const [sheetOpen, setSheetOpen] = useState(Boolean(inDesk));
   const [wasting, setWasting] = useState(null);
   const mayWaste = can("production.update", "inventory.update", "costing.update");
 
@@ -97,7 +98,7 @@ export default function WoCostingView({backTo}={}) {
         eyebrow={<Link to={`/production/work-orders/${id}`} className="dsk-back"><ArrowLeft size={13} /> {wo.number}</Link>}
         title="Work order costing"
         subtitle={`${wo.item?.name || ""} ${wo.item?.sku ? `(${wo.item.sku})` : ""} · ${fmtNum(wo.quantity, 0)} planned · ${fmtNum(wo.producedQty, 0)} built · estimate ${d.estimatedSource === "FINALISED" ? "finalised" : "live (not finalised)"}`}
-        actions={<><Link className="btn btn--ghost" to={backTo||`/production/work-orders/${id}`}>{backTo?"Back to costing":"Back to work order"}</Link>{backTo&&<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Open work order</Link>}</>} />
+        actions={!inDesk && <><Link className="btn btn--ghost" to={backTo||`/production/work-orders/${id}`}>{backTo?"Back to costing":"Back to work order"}</Link>{backTo&&<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Open work order</Link>}</>} />
 
       {d.notes.length > 0 && <div className="dsk-blockers" role="note">{d.notes.map((n) => <p key={n}><CircleAlert size={13} aria-hidden="true" /> {n}</p>)}</div>}
 
