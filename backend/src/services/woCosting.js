@@ -187,6 +187,46 @@ function toBuyRate(itemId, ctx, bomRates = new Map()) {
   return null;
 }
 
+// A recipe may repeat a SKU. Price its combined demand once, then allocate
+// the pennies cumulatively so the component amounts reconcile to the same total.
+export function allocateBomEstimates(lines, ctx) {
+  const groups = new Map();
+  for (const l of lines) {
+    if (!l.item || l.problem || !(l.effectiveQty > 0)) continue;
+    const id = S(l.item);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(l);
+  }
+  for (const [id, rows] of groups) {
+    const qty = rows.reduce((sum, row) => sum + row.effectiveQty, 0);
+    const standards = new Set(rows.map(l => l.bomRate));
+    const rates = standards.size === 1 ? new Map([[id, rows[0].bomRate]]) : new Map();
+    const fallback = toBuyRate(id, ctx, rates);
+    const estimate = priceMaterial({ required: qty, batches: ctx.batches.get(id), toBuy: fallback });
+    if (!estimate.priced) continue;
+    const sources = [...new Set(estimate.parts.map(p => p.source))];
+    const stock = estimate.parts.some(p => p.part === 'IN_STOCK' && p.source.startsWith('In stock'));
+    const source = stock ? 'FIFO' : ctx.po.has(id) ? 'OPEN_PO' :
+      ctx.grn.get(id)?.latest?.rate > 0 ? 'GRN' : rates.get(id) > 0 ? 'BOM' : 'STANDARD';
+    let running = 0, allocated = 0;
+    for (const row of rows) {
+      running += row.effectiveQty;
+      const through = r2(estimate.value * running / qty);
+      row.amount = r2(through - allocated);
+      row.rate = estimate.rate;
+      row.rateSource = source;
+      row.rateDetail = sources.join(' + ');
+      allocated = through;
+    }
+  }
+}
+
+export async function priceBomEstimate(lines, plant) {
+  const ctx = await pricingContext(lines.map(l => l.item), plant);
+  allocateBomEstimates(lines, ctx);
+  return ctx;
+}
+
 /** What has actually been issued to each work order, per item, at ledger (batch) cost. */
 async function issuedTo(woIds,{trace=true}={}) {
   if(!woIds.length)return new Map();

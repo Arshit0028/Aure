@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { Bom, Item, StockBalance } from "../models/index.js";
+import { Bom, Item } from "../models/index.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 import { explodeBom } from "./bomRequirement.js";
 import { recordAudit } from "./audit.js";
@@ -76,18 +76,18 @@ export const BASIS = ["AMOUNT", "PCT_OF_MATERIAL", "PCT_OF_WORKS_COST"];
  * Material
  * -------------------------------------------------------------------------- */
 
-/** The best rate available for a component, and where it came from. */
-async function rateFor(item, balances, line) {
-  /* The BOM's own price for the line — what Design costed it at — before anything the item says. */
-  if (Number(line?.rate) > 0) return { rate: Number(line.rate), source: "BOM" };
-  if (!item) return { rate: 0, source: "NONE" };
-
-  const held = balances.get(String(item._id));
-  if (held?.avgCost > 0) return { rate: held.avgCost, source: "MOVING_AVERAGE" };
-  if (item.movingAverageCost > 0) return { rate: item.movingAverageCost, source: "MOVING_AVERAGE" };
-  if (item.standardCost > 0) return { rate: item.standardCost, source: "STANDARD" };
-  if (item.lastPurchaseRate > 0) return { rate: item.lastPurchaseRate, source: "LAST_PURCHASE" };
-  return { rate: 0, source: "NONE" };
+// Older recipes may be shared. Only infer a plant from active work orders
+// using the exact revision when their plant is unambiguous.
+async function estimatePlant(bom) {
+  if (bom.plant) return bom.plant;
+  if (!bom._id || !bom.version || !mongoose.models.WorkOrder) return null;
+  const links = await mongoose.models.WorkOrder.find({
+    bom: bom._id, bomVersion: bom.version, item: bom.item,
+    isActive: { $ne: false }, status: { $ne: "CANCELLED" },
+    productionStage: { $ne: "CANCELLED" },
+  }).select("plant").lean();
+  const plants = new Set(links.map(w => String(w.plant || "")));
+  return plants.size === 1 && links[0].plant ? links[0].plant : null;
 }
 
 /**
@@ -113,30 +113,20 @@ export async function materialCost(bom, { quantity = 1 } = {}) {
   const ids = components.map((c) => c.item?._id || c.item).filter(Boolean);
   const exploded = await explodeBom({ ...bom, components: components.map((c) => ({ ...c, item: c.item?._id || c.item })) }, quantity);
 
-  const [items, balanceRows] = await Promise.all([
-    Item.find({ _id: { $in: ids } })
-      .select("sku name standardCost movingAverageCost lastPurchaseRate uom")
-      .populate("uom", "code")
-      .lean(),
-    StockBalance.aggregate([
-      { $match: { item: { $in: ids.map((i) => (typeof i === "string" ? i : i)) } } },
-      { $group: { _id: "$item", qty: { $sum: "$quantity" }, value: { $sum: "$valuation" } } },
-    ]),
+  const [items, plant] = await Promise.all([
+    Item.find({ _id: { $in: ids } }).select("sku name standardCost uom").populate("uom", "code").lean(),
+    estimatePlant(bom),
   ]);
-
-  const byId = new Map(items.map((i) => [String(i._id), i]));
-  const balances = new Map(
-    balanceRows.map((b) => [String(b._id), { avgCost: b.qty > 0 ? b.value / b.qty : 0 }]),
-  );
-
+  const byId = new Map(items.map(i => [String(i._id), i]));
   const lines = [];
-  let total = 0;
-  const unpriced = [];
+
 
   const unconverted = [];
   for (const [i, c] of components.entries()) {
     const item = byId.get(String(c.item?._id || c.item));
-    const { rate, source } = await rateFor(item, balances, c);
+    const bomRate = Number(c.rate) > 0 ? Number(c.rate) : null;
+    const rate = bomRate || (item?.standardCost > 0 ? Number(item.standardCost) : 0);
+    const source = bomRate ? "BOM" : rate ? "STANDARD" : "NONE";
     const x = exploded.lines[i] || {};
 
     /* In the stock unit, for the quantity costed; scrap allowance lifts the quantity, not the rate. */
@@ -144,11 +134,8 @@ export async function materialCost(bom, { quantity = 1 } = {}) {
     if (!x.ok) unconverted.push(`${item?.sku || "a component"} (${(exploded.problems.find((p) => p.bomLine === i)?.message || "cannot be scaled").replace(/\.$/, "")})`);
     const amount = qty == null ? 0 : round(qty * rate);
 
-    if (qty != null && rate === 0 && qty > 0) {
-      unpriced.push(item?.sku || "unknown component");
-    }
-
     lines.push({
+      bomRate,
       item: item?._id || c.item,
       sku: item?.sku || "",
       name: item?.name || c.description || "",
@@ -165,10 +152,15 @@ export async function materialCost(bom, { quantity = 1 } = {}) {
       amount,
       problem: x.ok ? null : "UNIT",
     });
-    total += amount;
   }
-
-  return { lines, total: round(total), unpriced, unconverted };
+  let context;
+  if (plant && bom.status !== "OBSOLETE" && lines.length) {
+    const { priceBomEstimate } = await import("./woCosting.js");
+    context = await priceBomEstimate(lines, plant);
+  }
+  const unpriced = lines.filter(l => l.effectiveQty > 0 && !l.rate).map(l => l.sku || "unknown component");
+  const total = round(lines.reduce((sum, l) => sum + l.amount, 0));
+  return { lines, total, unpriced, unconverted, context };
 }
 
 /**
@@ -335,7 +327,7 @@ export async function buildCostSheet({
       unconvertedComponents: mat.unconverted,
       unratedOperations: ops.unrated,
       componentsPricedFromBom: mat.lines.filter((l) => l.rateSource === "BOM").length,
-      componentsPricedFromStock: mat.lines.filter((l) => l.rateSource === "MOVING_AVERAGE").length,
+      componentsPricedFromStock: mat.lines.filter((l) => l.rateSource === "FIFO").length,
       componentsPricedFromStandard: mat.lines.filter((l) => l.rateSource === "STANDARD").length,
       componentsWithNoRate: mat.unpriced.length,
       hasRouting: (bom.operations || []).length > 0,
@@ -438,7 +430,7 @@ export function chargesOn({ material = 0, operations = 0, heads = [] }) {
 }
 
 /**
- * What one unit made from this BOM costs: each line at the BOM's own rate (else the item's),
+ * Live cost for one unit using the same plant estimates as work orders,
  * the routing, and the other charges set on the BOM. Read-only.
  */
 export async function bomRolledUp(bomId) {
@@ -450,10 +442,16 @@ export async function bomRolledUp(bomId) {
   const operations = round(ops.labour + ops.machine);
   const charges = chargesOn({ material: mat.total, operations, heads: bom.costHeads || [] });
   const fromBom = mat.lines.filter((l) => l.rateSource === "BOM").length;
-  const {purchasePrices}=await import('./costAnalysis.js');
-  const livePrices=bom.plant?await purchasePrices((bom.components||[]).map(c=>c.item?._id||c.item).filter(Boolean),{plant:bom.plant}):new Map();
-  let replacementMaterial=0,missing=0;
-  const livePurchase=(bom.components||[]).map((c,i)=>{const latest=livePrices.get(String(c.item?._id||c.item))?.latest||null;const qty=mat.lines[i]?.effectiveQty;const valid=latest&&Number.isFinite(Number(qty))&&qty!=null&&!mat.lines[i]?.problem;const value=valid?round(Number(qty)*latest.rate):null;if(value==null)missing++;else replacementMaterial+=value;return {item:c.item?._id||c.item,latest,quantity:qty??null,value};});
+  let replacementMaterial = 0, missing = 0;
+  const livePurchase = mat.lines.map(l => {
+    const key = String(l.item);
+    const po = mat.context?.po.get(key);
+    const latest = po || mat.context?.grn.get(key)?.latest || null;
+    const value = latest && !l.problem && l.effectiveQty != null ? round(l.effectiveQty * latest.rate) : null;
+    if (value == null) missing++;
+    else replacementMaterial += value;
+    return { item: l.item, latest, quantity: l.effectiveQty, value };
+  });
   return {
     livePurchase:{material:missing?null:round(replacementMaterial),pricedSubtotal:round(replacementMaterial),missing,lines:livePurchase,asOf:new Date()},
     bom: { _id: bom._id, code: bom.code, version: bom.version, status: bom.status, makes: Number(bom.quantity || 1) },
@@ -463,7 +461,7 @@ export async function bomRolledUp(bomId) {
         item: c.item ? { _id: c.item._id, sku: c.item.sku, name: c.item.name } : null,
         quantity: c.quantity, scrapPct: c.scrapPct || 0, isCritical: Boolean(c.isCritical), operationSeq: c.operationSeq,
         grossQuantity: l.effectiveQty, uom: l.uom, bomRate: c.rate ?? null,
-        rate: l.rate, rateSource: l.rateSource, lineCost: l.problem ? null : l.amount, problem: l.problem,
+        rate: l.rate, rateSource: l.rateSource, rateDetail: l.rateDetail, lineCost: l.problem || !l.rate ? null : l.amount, problem: l.problem,
       };
     }),
     materialCost: mat.total,
@@ -476,7 +474,7 @@ export async function bomRolledUp(bomId) {
     unitCost: charges.totalCost,
     pricing: {
       fromBom,
-      fromItem: mat.lines.filter((l) => ["MOVING_AVERAGE", "STANDARD", "LAST_PURCHASE"].includes(l.rateSource)).length,
+      fromItem: mat.lines.filter((l) => ["FIFO", "STANDARD", "OPEN_PO", "GRN"].includes(l.rateSource)).length,
       unpriced: mat.unpriced,
       unconverted: mat.unconverted,
       unratedOperations: ops.unrated,
