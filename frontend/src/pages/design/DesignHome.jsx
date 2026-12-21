@@ -49,7 +49,7 @@ export default function DesignHome() {
     <PageHeader title="Design workspace" subtitle={head?"Manage incoming sales orders and your team's design work.":"Start and resume your assigned sales orders."}/>
     <section className="ds-hero">
       <div><span className="ds-eyebrow">Sales order work</span><h2>{orders.length ? "Ready to start?" : "You're up to date"}</h2><p>{orders.length} active Design order{orders.length===1?"":"s"} · {orders.filter(urgent).length} need attention</p></div>
-      <Link className="btn btn--primary" to={desk}>Open work desk <ArrowRight size={16}/></Link>
+      <Link className="btn btn--primary" to={desk}>Open sales orders <ArrowRight size={16}/></Link>
     </section>
     <section className="ds-queue" aria-label="Sales orders" id="design-sales-orders">
       <header className="ds-queue-head">
