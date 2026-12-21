@@ -128,18 +128,18 @@ try{
        const compact=cellReader(table.grid,(x,y)=>x>=0&&x<width&&y>=0&&y<height?pixels[4*(y*width+x)]:255,zoom,numbers?.pointColumn>=0?numbers.pointColumn:serialColumn(gridRows));
        if(!compact)break;
        for(const pass of [compact,compact.references].filter(Boolean)){
-       const sheet=createCanvas(pass.width,pass.height);
-       try {
-         const ctx=sheet.getContext('2d'),img=ctx.createImageData(pass.width,pass.height);
-         for(let i=0;i<pass.data.length;i++){
-           img.data[4*i]=img.data[4*i+1]=img.data[4*i+2]=pass.data[i];img.data[4*i+3]=255;
-         }
-         ctx.putImageData(img,0,0);
-         const read=await worker.recognize(sheet.toBuffer('image/png'),{}, {text:true,tsv:true});
-         const cells=expandCells(tsvCells(read.data.tsv,pass.rects),pass.cols,table.grid.xs.length-1);
-         if(pass===compact)cellReads.push(cells);
-         else mergePointReads(cellReads.at(-1),cells,pass.cols[0]);
-       }catch{break;}finally{sheet.width=1;sheet.height=1;}
+         const sheet=createCanvas(pass.width,pass.height);
+         try {
+           const ctx=sheet.getContext('2d'),img=ctx.createImageData(pass.width,pass.height);
+           for(let i=0;i<pass.data.length;i++){
+             img.data[4*i]=img.data[4*i+1]=img.data[4*i+2]=pass.data[i];img.data[4*i+3]=255;
+           }
+           ctx.putImageData(img,0,0);
+           const read=await worker.recognize(sheet.toBuffer('image/png'),{}, {text:true,tsv:true});
+           const cells=expandCells(tsvCells(read.data.tsv,pass.rects),pass.cols,table.grid.xs.length-1);
+           if(pass===compact)cellReads.push(cells);
+           else mergePointReads(cellReads.at(-1),cells,pass.cols[0]);
+         }catch{break;}finally{sheet.width=1;sheet.height=1;}
        }
      }
      if(!gridRows.some(r=>r.filter(Boolean).length>=3)){gridRows=undefined;alternatives=undefined;}

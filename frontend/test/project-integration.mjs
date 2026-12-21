@@ -9,7 +9,7 @@ const mongoose=requireBackend('mongoose'),argon2=requireBackend('argon2'),XLSX=r
 const uri='mongodb://127.0.0.1:27017/aure_ci_projects?replicaSet=rs0&directConnection=true';
 const web='http://localhost:5174',api='http://localhost:4001',password='SyntheticProjectOnly42!';
 const root=new URL('../../',import.meta.url),children=[];
-const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',PLANT_SCOPE_STRICT:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
+const env={...process.env,GROQ_API_KEY:'',MONGO_URI:uri,NODE_ENV:'test',PORT:'4001',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',NATIONAL_CATALOG_ISOLATION:'true',PLANT_SCOPE_STRICT:'true',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',WARRANTY_REMINDERS:'off',PROJECT_BG_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
 function start(cmd,args,cwd){const p=spawn(cmd,args,{cwd:new URL(cwd,root),env,stdio:'inherit'});children.push(p);}
 async function ready(url){for(let i=0;i<120;i++){try{if((await fetch(url)).ok)return;}catch{}await new Promise(r=>setTimeout(r,1000));}throw Error('Service not ready '+url);}
 const id=()=>new mongoose.Types.ObjectId();
@@ -130,6 +130,11 @@ try{
  const canvas=createCanvas(1200,380),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,1200,380);ctx.fillStyle='#000';ctx.font='44px sans-serif';ctx.fillText('CONTRACT SCHEDULE',50,80);ctx.fillText('A1 INSTALL PIPE NOS 2 125 250',50,180);ctx.fillText('TOTAL INR 250',50,280);
  const scanned=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(canvas.toBuffer('image/png'),35,50,{width:525});p.end();});
  const ocr=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),consent:'true'}});assert.equal(ocr.method,'LOCAL');assert.ok(ocr.sheets?.[0]?.name.includes('(OCR)'),JSON.stringify(ocr));const printed=ocr.sheets[0].rows.flat().join(' ').toUpperCase();assert.match(printed,/INSTALL PIPE/);assert.match(printed,/\b125\b.*\b250\b/);
+ const withoutKey=await request(m,'post','/inspect',{multipart:{file:file('test.pdf',pdf,'application/pdf'),assistance:'groq-v1'}});
+ assert.equal(withoutKey.assistant.status,'unconfigured');
+ assert.equal(withoutKey.sourceHash,pdfResult.sourceHash);
+ assert.deepEqual(withoutKey.rows,pdfResult.rows);
+ assert.equal(ocr.assistant,undefined);
  // Real multi-page ruled scan: header alignment, numeric cells and page consolidation.
  const gridImage=(point,desc,quantity,rate,amount)=>{const c=createCanvas(1500,620),x=c.getContext('2d'),edges=[15,135,740,875,1050,1240,1485];x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#000';x.lineWidth=4;
  x.fillStyle='#000';x.font='36px sans-serif';x.fillText('Project name: CI grid project',40,55);x.fillText('Client: CI grid customer',40,105);x.fillText('Tender No. CI-2027',40,155);
@@ -145,7 +150,7 @@ try{
  const scheduleCsv=Buffer.from([
    'Project name: Trial canal works','Client: CI State Water Board','Tender No. SSD-1001',
    'Point,Description,Unit,Qty,Rate,Amount,GST',
-   'A1,Round-trip test fixture,NOS,1000,70.73,70733.95,18',
+   'A1,Install test fixture,NOS,1000,70.73,70733.95,18',
    ',Subtotal,,,,70733.95,',',GST @ 18%,,,,12732.11,'
  ].join('\n'));
  const tenderFile=(name,buffer)=>({name,buffer,mimeType:'text/csv'});
@@ -168,6 +173,7 @@ try{
  const createdProject=(await saved.json()).data;
  assert.equal(createdProject.contractValue,7073395);
  assert.equal(createdProject.contractTax,1273211);
+ assert.equal(String(createdProject.points[0].item),String(existing));
  assert.equal(createdProject.points[0].printedRate,70.73);
  assert.equal(createdProject.points[0].rateBasis,'PRINTED_AMOUNT');
  assert.equal(createdProject.sourceReview.coverage.length,2);

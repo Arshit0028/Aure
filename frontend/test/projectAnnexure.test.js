@@ -86,3 +86,15 @@ test('a reconciled schedule and award reference pages share one explicit final d
   b.role='REVIEW';
   assert.equal(coveragePlan(inspection,rows,{[a.name]:'Checked the actual schedule'},true).ready,false);
 });
+
+import { matchedScans } from '../src/pages/projects/tenderReview.js';
+test('batch review only offers original, uniquely reconciled amount candidates',()=>{
+  const source={source:'PDF page 1 / row 1',quantity:'4',rate:'25.00',amount:'99.99',
+    scanConflict:true,scanChoices:{amount:['99.99','100.00']},subtotalMatch:true};
+  const inspection={rows:[source],declaredTotal:'99.99'};
+  assert.equal(matchedScans(inspection,[source]).length,1);
+  assert.deepEqual(matchedScans(inspection,[{...source,scanVerified:true}]),[]);
+  assert.deepEqual(matchedScans(inspection,[{...source,rate:'24.99'}]),[]);
+  assert.deepEqual(matchedScans({...inspection,declaredTotal:'100.01'},[source]),[]);
+  assert.deepEqual(matchedScans({...inspection,rows:[{...source,subtotalMatch:false}]},[source]),[]);
+});

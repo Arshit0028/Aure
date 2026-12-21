@@ -78,3 +78,23 @@ export function confirmedCoverage(plan, confirmed) {
   if (!plan.ready || !confirmed) return [];
   return plan.coverage.map(({ name, count, reason, proposed }) => ({ name, count, reason: reason || proposed || '' }));
 }
+
+// The server marks ambiguous amounts only when every compatible candidate
+// must lie at the same exact subtotal boundary. Edits cancel the group.
+export function matchedScans(inspection, rows) {
+  if (!inspection?.declaredTotal || rows.length !== inspection.rows?.length) return [];
+  const matched = [];
+  let total = 0;
+  for (const [index, row] of rows.entries()) {
+    const source = inspection.rows[index];
+    if (['source','quantity','rate','amount','parent'].some(k => String(source[k] ?? '') !== String(row[k] ?? ''))) return [];
+    if (row.parent) continue;
+    if (!printed(row.amount)) return [];
+    total += cents(row.amount);
+    if (!source.scanConflict || row.scanVerified) continue;
+    if (!source.subtotalMatch || Object.keys(source.scanChoices || {}).length !== 1 ||
+        !source.scanChoices.amount?.includes(row.amount)) return [];
+    matched.push(row);
+  }
+  return total === cents(inspection.declaredTotal) ? matched : [];
+}

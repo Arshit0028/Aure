@@ -26,7 +26,23 @@ const instruction = [
 ].join(' ');
 
 const compact = text => String(text ?? '').replace(/\s+/g, ' ').trim();
-const reference = /^(?:tenderNo|awardNo|poNo)$/;
+const referenceLabels = {
+  tenderNo: /\b(?:tender(?: specification)?|nit|bid|rfp|rfq)\b/i,
+  awardNo: /\b(?:award|loa)\b/i,
+  poNo: /\b(?:work order|purchase order|po)\b/i
+};
+
+function literalReference(text, quote, field) {
+  if (!/^(?=.*\d)[A-Z0-9][A-Z0-9./_-]+$/i.test(quote)) return false;
+  let offset = text.indexOf(quote);
+  while (offset >= 0) {
+    const before = text.slice(Math.max(0,offset-65),offset);
+    const after = text.slice(offset+quote.length);
+    if (referenceLabels[field].test(before) && !/[\w/.-]$/.test(before) && !/^[\w/-]/.test(after)) return true;
+    offset = text.indexOf(quote,offset+1);
+  }
+  return false;
+}
 function excerpts(parts) {
   const pages = {}, headers = {}, positions = new Map();
   let budget = 12000;
@@ -80,7 +96,7 @@ function applySuggestions(parts, evidence, result) {
     const { field, page } = entry;
     const quote = compact(entry.quote);
     if (quote.length < 3 || quote.length > fields[field] || !evidence.pages[page].includes(quote)) continue;
-    if (reference.test(field) ? !/^(?=.*\d)[A-Z0-9][A-Z0-9./_-]+$/i.test(quote) : !/\p{L}/u.test(quote)) continue;
+    if (referenceLabels[field] ? !literalReference(evidence.pages[page], quote, field) : !/\p{L}/u.test(quote)) continue;
     if (candidates.has(field) && candidates.get(field)?.quote !== quote) candidates.set(field, null);
     else candidates.set(field, { page, quote });
   }

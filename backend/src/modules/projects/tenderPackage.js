@@ -43,6 +43,7 @@ export async function inspectPackage(files,plant,{assistance} = {}){
     const { status, suggestions = {}, recovered = 0 } = assistant;
     const filled = [];
     for (const [key, { quote, page }] of Object.entries(suggestions)) {
+      if (['awardNo','poNo'].includes(key) && (draft.metadata.tenderNo || draft.metadata.awardNo || draft.metadata.poNo)) continue;
       if (!draft.metadata[key]) {
         draft.metadata[key] = quote;
         filled.push({ key, page });

@@ -6,7 +6,7 @@ import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
 import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise } from './annexure.js';
-import { confirmedCoverage, coveragePlan, prepareRates, roundingPreview } from './tenderReview.js';
+import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPreview } from './tenderReview.js';
 import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
@@ -36,6 +36,7 @@ function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ')
 function editDraft(r,key,value){const next={...r,[key]:value};
  if(['quantity','rate','amount'].includes(key))delete next.scanSuggestion;
  if(key==='point'){delete next.otherPoint;next.pointVerified=false;}
+ if(key==='source'){next.scanVerified=false;next.pointVerified=false;}
  if(['quantity','rate','amount'].includes(key))next.scanVerified=false;
  if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
 const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
@@ -77,6 +78,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    verifiedTotalsMatch && !totalsChanged && !!inspection?.declaredTotal),
    [inspection,rows,sourceReasons,verifiedTotalsMatch,totalsChanged]);
  const coverageReview=sourcePlan.coverage;
+ const alignedScans=useMemo(()=>matchedScans(inspection,rows),[inspection,rows]);
  const taxMissing=!!(inspection?.declaredTax&&n(inspection.declaredTax)>0&&review&&!review.taxComplete);
  const noteRequired=totalsChanged||taxMissing;
  const roundedCount=rows.filter(r=>r.rateBasis==='PRINTED_AMOUNT').length;
@@ -258,6 +260,17 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    {!headerReady&&<div className="tp-rounding"><strong>Complete the project name, client and one contract reference.</strong>
      <Button secondary onClick={()=>reveal(detailsRef)}>Complete details</Button></div>}
    {!rows.length&&<Notice>Add a priced schedule or map the source rows. Award totals alone cannot create a BOQ.</Notice>}
+   {alignedScans.length>1&&<div className="tp-check-pages">
+     <strong>{alignedScans.length} OCR amounts match the printed subtotal together</strong>
+     <p>Compare these amounts with the original. Edit any incorrect reading in the BOQ.</p>
+     {alignedScans.map(row=><p key={row.source}>
+       <button type="button" className="tp-source-link" onClick={()=>viewSource(row)}>{row.source}</button>
+       {' · Point '+row.point+' · ₹'+row.amount+' (other scan '+row.scanChoices.amount.filter(v=>v!==row.amount).join(', ')+')'}
+     </p>)}
+     <Button secondary onClick={()=>setR(rows.map(row=>alignedScans.includes(row)?{...row,scanVerified:true}:row))}>
+       I checked these {alignedScans.length} amounts against the PDF
+     </Button>
+   </div>}
    {(blocked>0||formulasPending)&&<div className="tp-rounding">
      <strong>{blocked?blocked+' lines need attention':'Check spreadsheet formula values'}</strong>
      <Button secondary onClick={()=>{setFilterSource('');setOnlyBlocked(!!blocked);reveal(boqRef);}}>Check lines</Button>

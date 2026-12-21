@@ -39,6 +39,8 @@ test('AI uses redacted excerpts, bounded column proposals and only verbatim fiel
       {field:'tenderNo',page:'S1p1',quote:'T-0081'},
       {field:'clientName',page:'S1p1',quote:'Invented'},
       {field:'poNo',page:'S1p2',quote:'T-0081'},
+      {field:'poNo',page:'S1p1',quote:'T-0081'},
+      {field:'tenderNo',page:'S1p1',quote:'0081'},
       {field:'amount',page:'S1p1',quote:'166.00'}
     ]);
   }});
