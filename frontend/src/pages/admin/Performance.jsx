@@ -31,7 +31,7 @@ const num = (v) => Number(v || 0).toLocaleString("en-IN");
 function downloadBaseline(data) {
   const { instance, deployment, since, capturedAt, minimumSamples, intervalMs, pdf, signals } = data;
   const baseline = { instance, deployment, since, capturedAt, minimumSamples, intervalMs, pdf, signals,
-    eventLoopDelayMs: data.process.eventLoopDelayMs,
+    capacity: data.capacity, eventLoopDelayMs: data.process.eventLoopDelayMs,
     routes: data.routes.filter(r => r.matched) };
   const url = URL.createObjectURL(new Blob([JSON.stringify(baseline, null, 2)], { type: "application/json" }));
   const link = document.createElement("a");
@@ -102,6 +102,25 @@ export default function Performance() {
             )}</ul> : <p className="pf-muted">No sustained warnings. Low volume or partial periods need manual review.</p>}
             <p><strong>PDF reads</strong> · {data.pdf.running} active · {data.pdf.reads} attempts · {data.pdf.cacheHits} cached · {data.pdf.shared} shared · {data.pdf.busy} busy · {data.pdf.incomplete} incomplete</p>
             <p className="pf-muted">Export includes the matched routes shown below and all sustained warnings. Measurements cover this server only.</p>
+          </Panel>}
+
+          {data.capacity && <Panel title="API request load">
+            <p className="pf-muted">{data.capacity.enabled
+              ? "Screen reads, reports and documents have separate capacity. Waiting requests take turns by account. Saves go straight through."
+              : "Read balancing is disabled on this instance."}</p>
+            {data.capacity.enabled && <div className="pf-scroll">
+              <table className="pf-table" aria-label="Read capacity on this instance">
+                <thead><tr>{["Work", "Active / limit", "Peak", "In queue", "Admitted", "Waited", "Longest wait", "Queue full", "Expired", "Cancelled"].map(label =>
+                  <th key={label} scope="col">{label}</th>)}</tr></thead>
+                <tbody>{data.capacity.lanes.map(lane => <tr key={lane.name}>
+                  <th scope="row">{{interactive: "Screens", reports: "Reports", documents: "Documents"}[lane.name] || lane.name}</th>
+                  <td>{lane.active} / {lane.limit}</td>
+                  <td>{lane.peak}</td><td>{lane.queued} / {lane.maxQueued}</td>
+                  <td>{num(lane.admitted)}</td><td>{num(lane.waited)}</td><td>{num(lane.maxWaitMs)} ms</td>
+                  <td>{num(lane.refused)}</td><td>{num(lane.expired)}</td><td>{num(lane.cancelled)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
           </Panel>}
 
           <Panel

@@ -578,7 +578,7 @@ async function woInvoices(wo, soLine) {
  * `actual`: the work order's actual buckets when the caller already has them (order costing reads
  * every work order of a sales order once). Without it they are read here, the same way.
  */
-export async function woProfit(woId, { actual = null } = {}) {
+export async function woProfit(woId, { actual = null, salesOrder = null } = {}) {
   const wo = await M('WorkOrder').findById(woId).populate('item', 'sku name').lean();
   if (!wo) throw notFound('Work order not found.');
   const overheadPct = Math.max(0, Number(process.env.PROFIT_OVERHEAD_PCT) || 0);
@@ -587,7 +587,9 @@ export async function woProfit(woId, { actual = null } = {}) {
   let revenue = 0;
   let soLine = null;
   if (wo.salesOrder && M('SalesOrder')) {
-    const so = await M('SalesOrder').findById(wo.salesOrder).select('number lines customer').lean();
+    const so = salesOrder && S(salesOrder._id) === S(wo.salesOrder)
+      ? salesOrder
+      : await M('SalesOrder').findById(wo.salesOrder).select('number lines customer').lean();
     soLine = so?.lines?.find((l) => S(l._id) === S(wo.salesOrderLine)) || so?.lines?.find((l) => S(l.item) === S(wo.item?._id || wo.item));
     if (soLine) revenue = unitNetOf(soLine) * Number(wo.quantity);
   }

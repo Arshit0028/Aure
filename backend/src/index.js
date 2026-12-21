@@ -1,3 +1,4 @@
+import { health } from "./services/apiHealth.js";
 import mongoose from "mongoose";
 import { createApp } from "./app.js";
 import { connectDb, supportsTransactions } from "./config/db.js";
@@ -49,7 +50,9 @@ async function start() {
   /* Round 117 cache: Redis when REDIS_URL is set (optional — without it each server process keeps
      its own), and a change stream so writes from anywhere clear it. Neither can stop the start. */
   const cache = await import("./services/cache.js");
-  await cache.connectRedis().catch(() => null);
+  // The local cache is already available. A ready event invalidates active
+  // namespaces before using Redis. Do not hold the HTTP listener for a retry.
+  void cache.connectRedis().catch(() => null);
   cache.watchChanges().catch(() => {});
   const server = app.listen(env.port, () =>
     logger.info(`Factory ERP API listening on http://localhost:${env.port}`),
@@ -144,6 +147,7 @@ async function start() {
 
   const shutdown = (signal) => {
     logger.info({ signal }, "shutting down");
+    health.drain();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10_000).unref();
   };

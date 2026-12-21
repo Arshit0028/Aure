@@ -1,3 +1,4 @@
+import { capacitySnapshot, resetCapacity } from './readCapacity.js';
 import { randomUUID } from 'node:crypto';
 import { observe, assess, minimumSamples, intervalMs } from './perfWindows.js';
 import { pdfActivity, resetPdfActivity } from './pdfActivity.js';
@@ -77,7 +78,7 @@ export function perfTiming(req, res, next) {
   res.writeHead = function patched(...args) {
     if (!res.headersSent) {
       try {
-        res.setHeader('Server-Timing', `total;dur=${ms().toFixed(1)}, db;dur=${perf.dbMs.toFixed(1)};desc="${perf.db} queries", cpu;dur=${cpuMs().toFixed(1)}`);
+        res.setHeader('Server-Timing', `total;dur=${ms().toFixed(1)}, queue;dur=${(perf.queueMs || 0).toFixed(1)}, db;dur=${perf.dbMs.toFixed(1)};desc="${perf.db} queries", cpu;dur=${cpuMs().toFixed(1)}`);
       } catch { /* headers already gone */ }
     }
     return writeHead.apply(this, args);
@@ -128,6 +129,7 @@ export function snapshot({ sort = 'total', limit = 40 } = {}) {
   const mem = process.memoryUsage();
   return {
     capturedAt: new Date(at).toISOString(), instance, deployment, minimumSamples, intervalMs,
+    capacity: capacitySnapshot(),
     pdf: pdfActivity(),
     signals: rows.filter(r => r.matched && r.recent.warnings.length).map(r => ({route: r.route, ...r.recent})),
     since: new Date(started).toISOString(),
@@ -145,6 +147,6 @@ export function snapshot({ sort = 'total', limit = 40 } = {}) {
   };
 }
 
-export function reset() { started = Date.now(); resetPdfActivity(); routes.clear(); slow.length = 0; loop.reset(); }
+export function reset() { started = Date.now(); resetPdfActivity(); resetCapacity(); routes.clear(); slow.length = 0; loop.reset(); }
 
 export default { attachClient, perfTiming, snapshot, reset };

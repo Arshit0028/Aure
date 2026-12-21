@@ -112,20 +112,21 @@ router.get('/overview', read, run(async (req, res) => {
  * Profit is for whoever sees profit; everyone else gets 403 rather than a quiet blank.
  */
 router.get('/overview/profit', guard('profit.read', 'approvals.approve', { label: 'O2C profit', allowMixedTiers: true }), run(async (req, res) => {
-  const ids = String(req.query.ids || '').split(',').filter((x) => mongoose.isValidObjectId(x)).slice(0, 40);
+  const requested = String(req.query.ids || '').split(',').filter(x => mongoose.isValidObjectId(x)).slice(0, 40);
+  const ids = [...new Set(requested)];
   const { soProfit } = await import('../../services/soProfit.js');
-  const { remember } = await import('../../services/shortCache.js');
+  // Never serve financial figures from a prior user's or plant's request.
+  // Keep the existing partial response when one order is inaccessible.
   const out = {};
   let i = 0;
   const worker = async () => {
     while (i < ids.length) {
-      const soId = ids[i]; i += 1;
-      // eslint-disable-next-line no-await-in-loop
-      const p = await remember(`o2c:profit:${soId}`, 60_000, () => soProfit(soId)).catch(() => null);
-      if (p) out[soId] = { revenue: p.revenue, actualCost: p.actualCost, costStarted: p.costStarted, costComplete: p.costComplete, actualProfit: p.profit, marginPct: p.marginPct, expectedMarginPct: p.expectedMarginPct, costVariancePct: p.costVariancePct };
+      const soId = ids[i++];
+      const figures = await soProfit(soId, { overview: true }).catch(() => null);
+      if (figures) out[soId] = figures;
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker));
   send(res, out);
 }));
 

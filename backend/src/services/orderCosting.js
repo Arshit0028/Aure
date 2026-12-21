@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { actuals as woActuals } from './woCostActuals.js';
+import { actuals as woActuals, postedActuals } from './woCostActuals.js';
 import { positionOf } from './procurement/poPosition.js';
 
 /**
@@ -45,15 +45,8 @@ const flatOverheadPct = () => Math.max(0, Number(process.env.PROFIT_OVERHEAD_PCT
 const LIVE_SHIPMENT = ['POSTED', 'COMPLETED', 'DISPATCHED', 'DELIVERED'];
 const DONE_WO = ['COMPLETED', 'CLOSED'];
 
-/**
- * Pure: one work order's actual buckets from the costing page's figures. Tested.
- *   a          woCostActuals.actuals() result
- *   freightOn  true when the order's shipments carry freight (the transport head then stands down)
- */
-export function woBuckets(a, { freightOn = false, overheadPct = flatOverheadPct() } = {}) {
-  const material = r2(a.buckets.material.actual);
-  const labour = r2(a.buckets.labour.actual);
-  const lines = (a.overheadLines || []).filter((h) => Number(h.amount) > 0);
+function actualBuckets({ material, labour, overheadLines }, freightOn, overheadPct = flatOverheadPct()) {
+  const lines = (overheadLines || []).filter((h) => Number(h.amount) > 0);
   const transport = r2(lines.filter((h) => h.key === 'transport').reduce((t, h) => t + Number(h.amount || 0), 0));
   let overhead;
   let overheadBasis;
@@ -67,12 +60,26 @@ export function woBuckets(a, { freightOn = false, overheadPct = flatOverheadPct(
     overhead = 0;
     overheadBasis = 'NONE';
   }
-  const est = a.buckets;
   return {
-    estimated: { material: r2(est.material.estimated), labour: r2(est.labour.estimated), overhead: r2(est.overhead.estimated), total: r2(est.total.estimated) },
     actual: { material, labour, overhead, total: r2(material + labour + overhead) },
     overheadBasis, overheadPct: overheadBasis === 'FLAT_PCT' ? overheadPct : null,
     transportHeadReplaced: freightOn && transport > 0 ? transport : 0,
+  };
+}
+
+/**
+ * Pure: one work order's actual buckets from the costing page's figures. Tested.
+ *   a          woCostActuals.actuals() result
+ *   freightOn  true when the order's shipments carry freight (the transport head then stands down)
+ */
+export function woBuckets(a, { freightOn = false, overheadPct = flatOverheadPct() } = {}) {
+  const material = r2(a.buckets.material.actual);
+  const labour = r2(a.buckets.labour.actual);
+  const amounts = actualBuckets({ material, labour, overheadLines: a.overheadLines }, freightOn, overheadPct);
+  const est = a.buckets;
+  return {
+    estimated: { material: r2(est.material.estimated), labour: r2(est.labour.estimated), overhead: r2(est.overhead.estimated), total: r2(est.total.estimated) },
+    ...amounts,
     wastage: { qty: r3(a.reconciliation?.wastage?.qty), value: r2(a.reconciliation?.wastage?.value) },
     unratedLabourEntries: a.unratedLabourEntries || 0,
     unratedMinutes: (a.labourLines || []).filter((l) => !l.rate && l.minutes > 0).reduce((t, l) => t + Number(l.minutes || 0), 0),
@@ -102,8 +109,12 @@ export function bucketTable({ workOrders = [], services = { estimated: 0, actual
 }
 
 /** Work orders of the order: their costing-page figures, by bucket. */
-export async function orderWorkOrders(soId, { freightOn = false } = {}) {
-  const wos = await M('WorkOrder').find({ salesOrder: soId, status: { $ne: 'CANCELLED' } }).select('_id number status quantity producedQty').sort({ createdAt: 1 }).lean();
+async function workOrdersFor(soId, fields) {
+  return M('WorkOrder').find({ salesOrder: soId, status: { $ne: 'CANCELLED' } }).select(fields).sort({ createdAt: 1 }).lean();
+}
+
+export async function orderWorkOrders(soId, { freightOn = false, orders } = {}) {
+  const wos = orders || await workOrdersFor(soId, '_id number status quantity producedQty');
   const out = [];
   for (const w of wos) {
     const a = await woActuals(w._id, { brief: true });
@@ -194,13 +205,28 @@ export function missingData({ so, workOrders = [], design = null, services = { r
   return out;
 }
 
+/** Posted figures for the portfolio. No estimates or payment history are displayed there. */
+export async function portfolioCosts(soId) {
+  const orders = await workOrdersFor(soId, '_id status operations.workCenter operations.seq');
+  const ids = orders.map(w => w._id);
+  const [posted, freight, services, expenses] = await Promise.all([
+    postedActuals(orders), orderFreight(soId, ids), orderServices(soId, ids), orderExpenses(soId, ids),
+  ]);
+  return {
+    workOrders: orders.map((wo, index) => ({
+      status: wo.status, actualCost: actualBuckets(posted[index], freight.total > 0).actual.total,
+    })),
+    direct: { services: services.actual, freight: freight.total, expenses: expenses.total },
+  };
+}
+
 /** The order-level costs outside the work orders, plus the work orders' figures. */
 export async function orderCostParts(soId) {
-  const wos = await M('WorkOrder').find({ salesOrder: soId, status: { $ne: 'CANCELLED' } }).select('_id').lean();
+  const wos = await workOrdersFor(soId, '_id number status quantity producedQty');
   const woIds = wos.map((w) => w._id);
   const freight = await orderFreight(soId, woIds);
   const [workOrders, services, expenses] = await Promise.all([
-    orderWorkOrders(soId, { freightOn: freight.total > 0 }),
+    orderWorkOrders(soId, { freightOn: freight.total > 0, orders: wos }),
     orderServices(soId, woIds),
     orderExpenses(soId, woIds),
   ]);

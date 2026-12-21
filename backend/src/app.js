@@ -7,7 +7,7 @@ import { plantContext, scopedModels } from "./tenancy/plantScope.js";
 /* Second, for the same reason: every model gets the cache's write hooks as it compiles. */
 import "./services/cache.js";
 import express from "express";
-import mongoose from "mongoose";
+import { health, installProbes } from "./services/apiHealth.js";
 import helmet from "helmet";
 import compression from "compression";
 import { perfTiming } from "./services/perf.js";
@@ -70,26 +70,6 @@ const mailState = () => {
   return g.enabled && g.gmailSend ? "per-user-gmail" : "off";
 };
 
-/* One round trip to the database. A server far from its database pays this on every query, so it
-   is shown on /health rather than guessed at. Bounded, so a slow database never holds up the check. */
-async function databaseRoundTrip() {
-  const conn = mongoose.connection;
-  if (conn.readyState !== 1) return { state: "disconnected", pingMs: null };
-  const t0 = performance.now();
-  let timer;
-  try {
-    await Promise.race([
-      conn.db.admin().ping(),
-      new Promise((_, fail) => { timer = setTimeout(() => fail(new Error("timeout")), 2000); }),
-    ]);
-    return { state: "connected", pingMs: Math.round(performance.now() - t0) };
-  } catch {
-    return { state: "not answering", pingMs: null };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /* Request ids arrive from outside; accept only something that looks like one,
    so a client cannot inject newlines or a megabyte of text into every log line. */
 const REQUEST_ID = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -148,6 +128,7 @@ export function createApp() {
         "Content-Disposition",
         "Content-Length",
         "X-Request-Id",
+        "Retry-After",
         "RateLimit-Limit",
         "RateLimit-Remaining",
         "RateLimit-Reset",
@@ -195,7 +176,7 @@ export function createApp() {
     pinoHttp({
       logger,
       genReqId: (req) => req.id,
-      autoLogging: { ignore: (req) => req.url === "/health" || req.url.startsWith("/assets/") },
+      autoLogging: { ignore: (req) => req.url === "/health" || req.url.startsWith("/health/") || req.url.startsWith("/assets/") },
       /* REQUEST_LOG=problems keeps the log to what needs a look (errors, refusals, anything
          slower than a second) — at plant scale a line per request costs CPU and buries them. */
       customLogLevel: (req, res, err) => {
@@ -221,13 +202,16 @@ export function createApp() {
    * decide that: how long a round trip to the database takes from this server, and whether
    * responses are being compressed. Both are invisible otherwise, and both have been guessed at.
    */
+  installProbes(app);
   app.get("/health", async (req, res) => {
-    const db = await databaseRoundTrip();
+    res.set("Cache-Control", "no-store");
+    const db = await health.database();
+    const { configured, verdict } = cloudinaryStatus();
     const {brandAsset}=await import("./services/pdf/officialBrand.js");
     const ms = Number(db?.pingMs ?? db?.roundTripMs ?? NaN);
     res.json({
       data: {
-        status: "ok",
+        status: db.state === "connected" ? "ok" : "degraded",
         uptime: Math.round(process.uptime()),
         release: { commit: process.env.RENDER_GIT_COMMIT || null, pdfLayout: "nemr-classic-20", officialHeader: Boolean(brandAsset("header")), watermarkLogo: Boolean(brandAsset("logo")) },
         database: db,
@@ -254,7 +238,7 @@ export function createApp() {
          * attaching a report and be told the signature was invalid, with dispatch blocked behind
          * it. This says so outright, before anyone needs it.
          */
-        fileStorage: cloudinaryStatus(),
+        fileStorage: { configured, verdict },
         integrations: {
           cloudinary: isCloudinaryConfigured()
             ? "configured"

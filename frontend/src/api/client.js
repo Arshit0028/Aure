@@ -216,6 +216,10 @@ api.interceptors.request.use((config) => {
   if (store.accessToken)
     config.headers.Authorization = `Bearer ${store.accessToken}`;
   const plant = getWorkingPlant();
+  if (config._readPlant !== undefined && config._readPlant !== plant) {
+    throw new axios.CanceledError("Workspace changed before the request could be retried.");
+  }
+  if (["get", "head"].includes(config.method)) config._readPlant = plant;
   if (plant) config.headers["X-Plant"] = plant;
   return config;
 });
@@ -228,7 +232,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function retryDelay(error, attempt) {
   const h = error.response?.headers || {};
   const after = Number(h["retry-after"] ?? h["ratelimit-reset"]);
-  if (Number.isFinite(after) && after > 0) return Math.min(after * 1000, 5000);
+  // Spread the clients coming back from a busy response across the next
+  // half second. Preserve the existing upper bound on automatic waits.
+  if (Number.isFinite(after) && after > 0) return Math.min(after * 1000 + Math.random() * 500, 5000);
   return (attempt === 1 ? 400 : 1200) + Math.random() * 250;
 }
 
@@ -237,6 +243,7 @@ let refreshing = null;
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error);
     const original = error.config || {};
     if (error.code === "EMPTY_FILE") { if(!original.silent) notify.error(error.message); return Promise.reject(error); }
     const status = error.response?.status;
@@ -281,7 +288,8 @@ api.interceptors.response.use(
       original._attempt = (original._attempt || 0) + 1;
       return api(original);
     }
-    if (read && blip && (original._attempt || 0) < 2) {
+    const attempts = error.response?.data?.error?.code === "READ_CAPACITY" ? 1 : 2;
+    if (read && blip && (original._attempt || 0) < attempts) {
       original._attempt = (original._attempt || 0) + 1;
       await sleep(retryDelay(error, original._attempt));
       return api(original);
