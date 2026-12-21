@@ -57,17 +57,28 @@ export function priceMaterial({ required = 0, issued = { qty: 0, value: 0 }, bat
   const iq = Math.max(0, Number(issued.qty) || 0);
   if (iq > 0) parts.push({ part: 'ISSUED', qty: r4(iq), rate: r4((Number(issued.value) || 0) / iq), value: r2(issued.value), source: 'Issued — batch cost' });
   let remaining = r4(Math.max(0, Number(required) - iq));
+  let unpricedQty = 0;
   for (const b of batches) {
     if (remaining <= 0) break;
     const take = r4(Math.min(remaining, Number(b.qty) || 0));
+    // An unvalued opening balance cannot establish a free material rate.
+    // Keep its FIFO position and estimate those units from a verified fallback.
     if (take <= 0) continue;
+    if (!(Number(b.cost) > 0) || !Number.isFinite(Number(b.cost))) {
+      if (toBuy?.rate > 0) parts.push({
+        part: 'IN_STOCK', qty: take, rate: r4(toBuy.rate), value: r2(take * toBuy.rate),
+        batchNo: b.batchNo || '', source: 'Unvalued stock · ' + toBuy.source,
+      });
+      else unpricedQty = r4(unpricedQty + take);
+      remaining = r4(remaining - take);
+      continue;
+    }
     parts.push({ part: 'IN_STOCK', qty: take, rate: r4(b.cost), value: r2(take * b.cost), source: `In stock — batch ${b.batchNo || '(unnamed)'}`, batchNo: b.batchNo || '' });
     remaining = r4(remaining - take);
   }
-  let unpricedQty = 0;
   if (remaining > 0) {
     if (toBuy && Number(toBuy.rate) > 0) parts.push({ part: 'TO_BUY', qty: remaining, rate: r4(toBuy.rate), value: r2(remaining * toBuy.rate), source: toBuy.source });
-    else unpricedQty = remaining;
+    else unpricedQty = r4(unpricedQty + remaining);
   }
   const value = r2(parts.reduce((s2, p) => s2 + p.value, 0));
   const pricedQty = r4(parts.reduce((s2, p) => s2 + p.qty, 0));
@@ -81,29 +92,48 @@ export function priceMaterial({ required = 0, issued = { qty: 0, value: 0 }, bat
 }
 
 /** Everything needed to price these items, in a handful of queries. */
+// Orders arrive newest first. Combine split lines only within that PO and stock unit.
+export function openPurchaseRates(orders, items) {
+  const rates = new Map();
+  for (const order of orders) {
+    const totals = new Map();
+    for (const line of order.lines || []) {
+      const id = S(line.item);
+      if (rates.has(id) || !line.uom || S(line.uom) !== S(items.get(id)?.uom)) continue;
+      const qty = Number(line.quantity) - Number(line.receivedQty || 0) - Number(line.cancelledQty || 0);
+      const discount = Number(line.discountPct || 0);
+      const rate = Number(line.rate) * (1 - discount / 100);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate <= 0 || discount < 0) continue;
+      const total = totals.get(id) || { qty: 0, value: 0, count: 0 };
+      total.qty += qty;
+      total.value += qty * rate;
+      total.count++;
+      totals.set(id, total);
+    }
+    for (const [id, total] of totals) {
+      rates.set(id, { rate: r4(total.value / total.qty), number: order.number,
+        supplier: order.supplier?.name || null, weighted: total.count > 1 });
+    }
+  }
+  return rates;
+}
+
 async function pricingContext(itemIds,plant) {
   const ids = [...new Set(itemIds.map(S))].filter((i) => mongoose.isValidObjectId(i)).map((i) => new mongoose.Types.ObjectId(i));
   if (!ids.length) return { items: new Map(), grn: new Map(), po: new Map(), batches: new Map() };
   const [items, grn, pos, balances, ages] = await Promise.all([
     M('Item').find({ _id: { $in: ids } }).select('sku name uom lastPurchaseRate movingAverageCost standardCost').populate('uom', 'code').lean(),
     plant?purchasePrices(ids,{plant}):new Map(),
-    M('PurchaseOrder').find({plant:plant||null,status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] },poType:{$ne:'SERVICE'}, 'lines.item': { $in: ids } })
-      .select('number date supplier lines.item lines.rate lines.discountPct lines.quantity lines.receivedQty lines.cancelledQty lines.uom').populate('supplier','name').sort({ date: -1, createdAt: -1 }).limit(500).lean(),
-    M('StockBalance').find({ item: { $in: ids }, quantity: { $gt: 0 } }).select('item warehouse batchNo quantity avgCost').populate('warehouse','plant').lean(),
+    M('PurchaseOrder').find({plant:plant||null,isActive:{$ne:false},status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] },poType:{$ne:'SERVICE'}, 'lines.item': { $in: ids } })
+      .select('number date supplier lines.item lines.rate lines.discountPct lines.quantity lines.receivedQty lines.cancelledQty lines.uom').populate('supplier','name').sort({ date: -1, createdAt: -1, _id: -1 }).lean(),
+    M('StockBalance').find({ isActive: { $ne: false }, item: { $in: ids }, quantity: { $gt: 0 } }).select('item warehouse batchNo quantity avgCost').populate('warehouse','plant').lean(),
     M('StockLedgerEntry').aggregate([
       { $match: { item: { $in: ids }, direction: 'IN' } },
       { $group: { _id: { item: '$item', warehouse: '$warehouse', batch: { $ifNull: ['$batchNo', ''] } }, firstAt: { $min: '$postedAt' } } },
     ]),
   ]);
   /* Latest open PO line still expecting quantity, per item — the price the next receipt arrives at. */
-  const po = new Map();
-  const itemById=new Map(items.map(i=>[S(i._id),i]));
-  for (const o of pos) for (const l of o.lines || []) {
-    const k = S(l.item);
-    if(!plant||!l.uom||S(l.uom)!==S(itemById.get(k)?.uom))continue;
-    if (po.has(k) || !(Number(l.quantity) > Number(l.receivedQty || 0)+Number(l.cancelledQty||0)) || !(Number(l.rate) > 0)) continue;
-    po.set(k, { rate: r4(Number(l.rate) * (1 - Number(l.discountPct || 0) / 100)), number: o.number,supplier:o.supplier?.name||null });
-  }
+  const po = plant ? openPurchaseRates(pos, new Map(items.map(i => [S(i._id), i]))) : new Map();
   const ageOf = new Map(ages.map((a) => [`${S(a._id.item)}|${S(a._id.warehouse)}|${a._id.batch || ''}`, a.firstAt]));
   const batches = new Map();
   for (const b of balances) {
@@ -147,7 +177,7 @@ async function lockedBoms(wos) {
 function toBuyRate(itemId, ctx, bomRates = new Map()) {
   const k = S(itemId);
   const po = ctx.po.get(k);
-  if (po) return { rate: po.rate, source: `Open PO ${po.number}${po.supplier?` · ${po.supplier}`:''} (estimate)` };
+  if (po) return { rate: po.rate, source: `Open PO ${po.number}${po.weighted ? ' · weighted' : ''}${po.supplier?` · ${po.supplier}`:''} (estimate)` };
   const g = ctx.grn.get(k)?.latest;
   if (g?.rate > 0) return { rate: g.rate, source: `Last purchase ${g.grn}${g.supplier ? ` · ${g.supplier}` : ''}` };
   const it = ctx.items.get(k);
@@ -241,6 +271,27 @@ async function loadWo(woId) {
   return wo;
 }
 
+// A plant preset is an estimate only. Actual overheads still use saved WO heads.
+const PlantDefaults = mongoose.models.WoCostDefaults || mongoose.model('WoCostDefaults',
+  new mongoose.Schema({
+    _id: mongoose.Schema.Types.ObjectId, // one per plant
+    plant: { type: mongoose.Schema.Types.ObjectId, required: true },
+    heads: [{ _id: false, key: String, basis: String, value: Number }],
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, required: true },
+  }, { timestamps: true, collection: 'wo_cost_defaults' }));
+
+export async function saveDefaults({ woId, actor }) {
+  const wo = await loadWo(woId);
+  if (!wo.plant || CLOSED.includes(wo.status)) throw E(409, 'An active plant work order is required.', 'NO_PLANT');
+  const sheet = await WoCostSheet.findOne({ workOrder: wo._id, plant: wo.plant, status: 'OPEN' }).lean();
+  if (!sheet?.heads?.length) throw E(409, 'Save the costs on this work order first.', 'NO_HEADS');
+  const heads = sheetHeads(sheet).map(({ key, basis, value }) => ({ key, basis, value }));
+  await PlantDefaults.updateOne({ _id: wo.plant, plant: wo.plant },
+    { $set: { heads, updatedBy: actor._id } }, { upsert: true, runValidators: true });
+  await audit(wo, actor, 'Plant estimate defaults updated from ' + wo.number + ' ' + JSON.stringify(heads));
+  return { saved: true };
+}
+
 function sheetHeads(sheet) {
   const headOf = new Map((sheet?.heads || []).map((h) => [h.key, h]));
   return WO_HEADS.map((h) => {
@@ -272,7 +323,9 @@ export async function view(woId, { trace = true } = {}) {
   const ctx=await pricingContext([...rows.map(r=>r.item),...issued.get(S(wo._id)).keys()],wo.plant);
   const boms = await lockedBoms([wo]);
   const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
-  const heads = sheetHeads(sheet);
+  const preset = !sheet?.heads?.length && sheet?.status !== 'FINAL' && wo.plant
+    ? await PlantDefaults.findOne({ _id: wo.plant, plant: wo.plant }).lean() : null;
+  const heads = sheetHeads(preset || sheet);
   const live = computeTotals({ lines, heads, quantity: wo.quantity });
 
   const actual=r2([...issued.get(S(wo._id)).values()].reduce((s,r)=>s+r.value,0));
@@ -287,7 +340,7 @@ export async function view(woId, { trace = true } = {}) {
     lines,
     heads,
     summary: isFinal ? sheet.snapshot.summary : live,
-    live,ledgerCheck,
+    live, ledgerCheck, usingDefaults: Boolean(preset), hasSavedHeads: Boolean(sheet?.heads?.length),
     final: isFinal ? { by: sheet.finalisedByName, at: sheet.finalisedAt, summary: sheet.snapshot.summary, liveTotal: live.totalCost, drift } : null,
     pricedAt: new Date(),
     stale,
@@ -373,6 +426,7 @@ export async function finalise({ woId, actor, note }) {
   if (v.live.unpricedLines) {
     throw E(409, `${v.live.unpricedLines} material(s) have no rate yet: ${v.lines.filter((l) => l.rate == null).slice(0, 5).map((l) => l.sku).join(', ')}. No stock, open PO or purchase history prices them — purchase enters a rate first.`, 'UNPRICED');
   }
+  if (v.usingDefaults) sheet.heads = v.heads.map(({ key, label, basis, value }) => ({ key, label, basis, value }));
   sheet.status = 'FINAL';
   sheet.finalisedBy = actor?._id;
   sheet.finalisedByName = name(actor);
@@ -400,7 +454,7 @@ export async function reopen({ woId, actor, reason }) {
 
 /** The desk's queue: work orders with a BOM, and where their cost stands. */
 export async function queue({ status, search, limit = 200 } = {}) {
-  const f = { status: { $nin: CLOSED }, 'components.0': { $exists: true } };
+  const f = { isActive: { $ne: false }, status: { $nin: CLOSED }, productionStage: { $nin: CLOSED } };
   if (search) {
     const rx = new RegExp(String(search).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     f.$or = [{ number: rx }, { salesOrderNumber: rx }];
@@ -414,15 +468,14 @@ export async function queue({ status, search, limit = 200 } = {}) {
   const contexts=await Promise.all([...perPlant].map(async([plant,items])=>[plant,await pricingContext(items,plant||null)]));
   const ctxByPlant=new Map(contexts);
   const boms = await lockedBoms(wos);
-  const headsOf = (sh) => WO_HEADS.map((h) => {
-    const set = (sh?.heads || []).find((x) => x.key === h.key);
-    return { key: h.key, basis: set?.basis || 'AMOUNT', value: Number(set?.value || 0) };
-  });
+  const plants = [...perPlant.keys()].filter(id => mongoose.isValidObjectId(id));
+  const presets = new Map((await PlantDefaults.find({ plant: { $in: plants } }).lean())
+    .map(p => [S(p.plant), p]));
   const rows = wos.map((wo) => {
     const sh = sheets.get(S(wo._id));
     const mat = liveMaterial(wo);
     const lines = priceLines(wo,ctxByPlant.get(S(wo.plant)),issued.get(S(wo._id)),sh?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
-    const live = computeTotals({ lines, heads: headsOf(sh), quantity: wo.quantity });
+    const live = computeTotals({ lines, heads: sheetHeads(sh?.heads?.length || sh?.status === 'FINAL' ? sh : presets.get(S(wo.plant))), quantity: wo.quantity });
     const state = sh?.status || 'NOT_STARTED';
     const finalTotal = state === 'FINAL' ? sh.snapshot?.summary?.totalCost ?? null : null;
     return {

@@ -29,7 +29,7 @@ export default function WoCosting() {
   const base = useBase();
   const [view, setView] = useState("ALL");
   const [q, setQ] = useState("");
-  const { data, loading } = useResource("/wo-costing/work-orders", { status: view, search: q || undefined });
+  const { data, loading } = useResource("/wo-costing/work-orders", { status: view, search: q || undefined }, { live: ["PurchaseOrder", "Grn", "StockBalance", "WoCostSheet", "WoCostDefaults", "WorkOrder"] });
   const rows = Array.isArray(data) ? data : [];
   return (
     <>
@@ -63,12 +63,12 @@ export default function WoCosting() {
                     <td><ItemCell item={r.item} /></td>
                     <td className="right cell-num">{r.quantity}</td>
                     <td className="muted">{fmtDate(r.requiredBy)}</td>
-                    <td className={`right cell-num${r.priced < r.materials ? " warn-text" : ""}`}>{r.priced} / {r.materials}</td>
+                    <td className={`right cell-num${r.priced < r.materials ? " warn-text" : ""}`}>{r.materials ? `${r.priced} / ${r.materials}` : "BOM missing"}</td>
                     <td className="right cell-num">{fmtMoney(r.actualMaterial)}</td>
                     <td className="right cell-num">
                       {fmtMoney(r.totalCost)}
                       {r.finalTotal != null && r.drift ? <div className={`cr-small ${r.drift > 0 ? "cr-late" : "ok-text"}`}>live {fmtMoney(r.liveTotal)}</div> : null}
-                      {r.finalTotal == null && r.priced < r.materials ? <div className="muted cr-small">so far</div> : null}
+                      {r.finalTotal == null && r.priced < r.materials ? <div className="muted cr-small">Partial estimate</div> : null}
                     </td>
                     <td><CostPill status={r.costStatus} />{r.stale && <div className="warn-text cr-small">BOM changed — reprice</div>}</td>
                   </tr>

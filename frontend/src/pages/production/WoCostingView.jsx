@@ -80,7 +80,7 @@ export default function WoCostingView({backTo}={}) {
   const { can } = useAuth();
   const reduce = useReducedMotion();
   const mayRead = can("costing.read", "purchase.read", "accounts.read", "profit.read");
-  const { data: d, loading, error, reload } = useResource(mayRead ? `/wo-costing/work-orders/${id}/actuals` : null, null, { live: ["WoCostSheet", "MaterialIssue", "StoreRequisition", "ProductionEntry", "StockLedgerEntry"] });
+  const { data: d, loading, error, reload } = useResource(mayRead ? `/wo-costing/work-orders/${id}/actuals` : null, null, { live: ["WoCostSheet", "MaterialIssue", "StoreRequisition", "ProductionEntry", "StockLedgerEntry", "PurchaseOrder", "Grn", "StockBalance", "WoCostDefaults"] });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [wasting, setWasting] = useState(null);
   const mayWaste = can("production.update", "inventory.update", "costing.update");
@@ -100,6 +100,19 @@ export default function WoCostingView({backTo}={}) {
         actions={<><Link className="btn btn--ghost" to={backTo||`/production/work-orders/${id}`}>{backTo?"Back to costing":"Back to work order"}</Link>{backTo&&<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Open work order</Link>}</>} />
 
       {d.notes.length > 0 && <div className="dsk-blockers" role="note">{d.notes.map((n) => <p key={n}><CircleAlert size={13} aria-hidden="true" /> {n}</p>)}</div>}
+
+      <div className="wcv-sheet">
+        <button className="wcv-sheet__toggle" aria-expanded={sheetOpen} aria-controls="wcv-sheet" onClick={() => setSheetOpen(!sheetOpen)}>
+          <ChevronDown size={16} className={`dsk-chev${sheetOpen ? " is-open" : ""}`} aria-hidden="true" /> Edit estimate · material rates, labour and overheads
+        </button>
+        <AnimatePresence initial={false}>
+          {sheetOpen && (
+            <motion.div id="wcv-sheet" initial={reduce ? false : { height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={reduce ? undefined : { height: 0, opacity: 0 }} style={{ overflow: "hidden" }}>
+              <WorkOrderCost key={id} woId={id} onSaved={reload} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
 
       <div className="wcv-cards">
         {BUCKETS.map(([k, label], i) => {
@@ -226,18 +239,7 @@ export default function WoCostingView({backTo}={}) {
 
       <WastageDialog key={wasting?.item || "none"} woId={id} line={wasting} onClose={() => setWasting(null)} onDone={() => { setWasting(null); reload(); }} />
 
-      <div className="wcv-sheet">
-        <button className="wcv-sheet__toggle" aria-expanded={sheetOpen} aria-controls="wcv-sheet" onClick={() => setSheetOpen(!sheetOpen)}>
-          <ChevronDown size={16} className={`dsk-chev${sheetOpen ? " is-open" : ""}`} aria-hidden="true" /> Estimate sheet — material rates, cost heads, finalise
-        </button>
-        <AnimatePresence initial={false}>
-          {sheetOpen && (
-            <motion.div id="wcv-sheet" initial={reduce ? false : { height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={reduce ? undefined : { height: 0, opacity: 0 }} style={{ overflow: "hidden" }}>
-              <WorkOrderCost woId={id} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+
     </>
   );
 }
