@@ -149,7 +149,8 @@ export function StockBalances({ embedded = false } = {}) {
 }
 
 export function LowStock() {
-  const { data, loading, reload } = useResource('/inventory/low-stock');
+  const [query, setQuery] = useState({ page: 1, limit: 50 });
+  const { data, meta, loading, refreshing, error, reload } = useResource('/inventory/low-stock', query);
   return (
     <>
       <PageHeader eyebrow="Store" title="Low stock" subtitle="Items at or below their reorder level or minimum." />
@@ -161,7 +162,8 @@ export function LowStock() {
           { key: 'reorderLevel', header: 'Reorder at', align: 'right', mono: true },
           { key: 'minStock', header: 'Minimum', align: 'right', mono: true }
         ]}
-        rows={data || []}
+        rows={data || []} meta={meta} query={query} onQueryChange={setQuery}
+        refreshing={refreshing} error={error}
         loading={loading}
         onReload={reload}
         emptyTitle="Nothing is running low"
@@ -172,7 +174,8 @@ export function LowStock() {
 }
 
 export function ReorderSuggestions() {
-  const { data, loading, reload } = useResource('/purchase/reorder-suggestions');
+  const [query, setQuery] = useState({ page: 1, limit: 50 });
+  const { data, meta, loading, refreshing, error, reload } = useResource('/purchase/reorder-suggestions', query);
   return (
     <>
       <PageHeader eyebrow="Purchase" title="Reorder suggestions" subtitle="Driven by reorder levels against current stock. Nothing is ordered automatically." />
@@ -185,7 +188,8 @@ export function ReorderSuggestions() {
           { key: 'leadTimeDays', header: 'Lead time', align: 'right', mono: true },
           { key: 'preferredSupplier.name', header: 'Preferred supplier' }
         ]}
-        rows={data || []}
+        rows={data || []} meta={meta} query={query} onQueryChange={setQuery}
+        refreshing={refreshing} error={error}
         loading={loading}
         onReload={reload}
         emptyTitle="No reorders suggested"

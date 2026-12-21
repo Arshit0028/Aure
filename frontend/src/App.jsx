@@ -898,6 +898,9 @@ function usePrefetchOnIntent() {
     const warm = (path) => {
       if (!path || seen.has(path)) return;
       seen.add(path);
+      if (path === "/projects" && user.permissions?.includes("projects.read") && getWorkingPlant()) {
+        import("./api/projectCards.js").then(m => m.prefetchProjects(user.id || user._id)).catch(() => {});
+      }
       try { preloadPath(path); } catch { /* an address no screen answers: nothing to fetch */ }
     };
 
