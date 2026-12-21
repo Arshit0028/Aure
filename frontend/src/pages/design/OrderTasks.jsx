@@ -1,19 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-const SIZE = 8;
+import { taskPage, PAGE_SIZE } from "../../lib/designTasks.js";
 
 export default function OrderTasks({ rows, costing = false, mayCost, children }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [missing, setMissing] = useState(false);
-  const query = search.trim().toLowerCase();
-  const result = rows.filter(w => (!missing || !w.bom) && [
-    w.workOrder.number, w.item?.name, w.item?.sku, w.bom?.number, w.package?.ref, w.designNo,
-  ].some(v => v && String(v).toLowerCase().includes(query)));
-  const current = Math.min(page, Math.max(0, Math.ceil(result.length / SIZE) - 1));
-  const first = current * SIZE;
-  const shown = result.slice(first, first + SIZE);
+  const { current, first, shown, count } = taskPage(rows, search, missing, page);
   if (!rows.length) return <p className="twr-empty">No work orders yet.</p>;
   if (costing && !mayCost) return <p className="twr-empty">Work order estimates are available to the costing team.</p>;
   return <>
@@ -47,11 +41,11 @@ export default function OrderTasks({ rows, costing = false, mayCost, children })
           </div></td>
         </tr>)}</tbody>
       </table></div>}
-    {!!result.length && <div className="design-pager">
-      <span aria-live="polite">{first + 1}–{first + shown.length} of {result.length} work orders</span>
-      {result.length > SIZE && <div>
+    {!!count && <div className="design-pager">
+      <span aria-live="polite">{first + 1}–{first + shown.length} of {count} work orders</span>
+      {count > PAGE_SIZE && <div>
         <button type="button" className="btn btn--sm" disabled={!current} onClick={() => setPage(current - 1)}>Previous</button>
-        <button type="button" className="btn btn--sm" disabled={first + SIZE >= result.length} onClick={() => setPage(current + 1)}>Next</button>
+        <button type="button" className="btn btn--sm" disabled={first + PAGE_SIZE >= count} onClick={() => setPage(current + 1)}>Next</button>
       </div>}
     </div>}
   </>;
