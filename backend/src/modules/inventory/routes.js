@@ -1,3 +1,5 @@
+import { listWindow, listMeta } from '../../utils/listWindow.js';
+import { thresholdStock } from '../../services/thresholdStock.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import { StockMovement, StockLedgerEntry, StockBalance, CycleCount, Item, StockReservation } from '../../models/index.js';
@@ -199,40 +201,46 @@ router.get('/availability', authenticate, requirePermission('inventory.read'), a
 }));
 
 router.get('/low-stock', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
-  const items = await Item.find({ isActive: true, $or: [{ reorderLevel: { $gt: 0 } }, { minStock: { $gt: 0 } }] }).lean();
-  const balances = await StockBalance.aggregate([{ $group: { _id: '$item', qty: { $sum: '$quantity' } } }]);
-  const map = new Map(balances.map((b) => [String(b._id), b.qty]));
-  const rows = items
-    .map((i) => ({ id: i._id, sku: i.sku, name: i.name, type: i.type, onHand: map.get(String(i._id)) || 0, reorderLevel: i.reorderLevel, minStock: i.minStock }))
-    .filter((r) => r.onHand <= Math.max(r.reorderLevel, r.minStock));
-  ok(res, rows, { count: rows.length });
+  const { rows, meta } = await thresholdStock(req.query, false);
+  ok(res, rows, meta);
 }));
 
 router.get('/aging', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
   const buckets = [30, 60, 90, 180];
   const now = Date.now();
-  const rows = await StockLedgerEntry.aggregate([
+  const window = listWindow(req.query);
+  const pipeline = [
     { $match: { direction: 'IN' } },
     { $group: { _id: { item: '$item', batch: '$batchNo' }, qty: { $sum: '$signedQuantity' }, lastIn: { $max: '$postedAt' } } },
     { $match: { qty: { $gt: 0 } } },
     { $lookup: { from: 'items', localField: '_id.item', foreignField: '_id', as: 'item' } },
     { $unwind: '$item' },
     { $project: { sku: '$item.sku', name: '$item.name', batchNo: '$_id.batch', qty: 1, lastIn: 1 } }
-  ]);
+  ];
+  // Count after the item join, which can remove missing master records.
+  if (window) pipeline.push({ $facet: {
+    rows: [{ $sort: { '_id.item': 1, '_id.batch': 1 } }, { $skip: window.skip }, { $limit: window.limit }],
+    totals: [{ $count: 'n' }],
+  } });
+  const result = await StockLedgerEntry.aggregate(pipeline);
+  const rows = window ? result[0].rows : result;
   const aged = rows.map((r) => {
     const days = Math.floor((now - new Date(r.lastIn).getTime()) / 86400000);
     const bucket = days <= buckets[0] ? '0-30' : days <= buckets[1] ? '31-60' : days <= buckets[2] ? '61-90' : days <= buckets[3] ? '91-180' : '180+';
     return { ...r, days, bucket };
   });
-  ok(res, aged, { count: aged.length });
+  ok(res, aged, listMeta(window, window ? result[0].totals[0]?.n || 0 : aged.length));
 }));
 
 router.get('/dead-stock', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
   const days = Number(req.query.days || 180);
   const cutoff = new Date(Date.now() - days * 86400000);
-  const rows = await StockBalance.find({ quantity: { $gt: 0 }, $or: [{ lastMovementAt: { $lt: cutoff } }, { lastMovementAt: null }] })
-    .populate('item', 'sku name type').populate('warehouse', 'code name').lean();
-  ok(res, rows, { thresholdDays: days, count: rows.length });
+  const window = listWindow(req.query);
+  const filter = { quantity: { $gt: 0 }, $or: [{ lastMovementAt: { $lt: cutoff } }, { lastMovementAt: null }] };
+  const query = StockBalance.find(filter).populate('item', 'sku name type').populate('warehouse', 'code name').lean();
+  if (window) query.sort({ lastMovementAt: 1, _id: 1 }).skip(window.skip).limit(window.limit);
+  const [rows, total] = await Promise.all([query, window ? StockBalance.countDocuments(filter) : null]);
+  ok(res, rows, { thresholdDays: days, ...listMeta(window, total ?? rows.length) });
 }));
 
 router.get('/reservations', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {

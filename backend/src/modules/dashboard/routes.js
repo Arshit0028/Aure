@@ -1,3 +1,4 @@
+import { listWindow } from '../../utils/listWindow.js';
 import { Router } from 'express';
 import dayjs from 'dayjs';
 import {
@@ -143,8 +144,11 @@ router.get('/machine-status', requirePermission('maintenance.read', 'production.
 /** Rough capacity load: planned work-order minutes against work-center capacity. */
 router.get('/capacity', requirePermission('production.read'), asyncHandler(async (req, res) => {
   const days = Number(req.query.days || 7);
-  const centers = await WorkCenter.find({ isActive: true }).lean();
-  const wos = await WorkOrder.find({ status: { $in: ['RELEASED', 'APPROVED', 'PARTIAL'] } }).lean();
+  const [centers, wos] = await Promise.all([
+    WorkCenter.find({ isActive: true }).select('code name capacityHoursPerDay').lean(),
+    WorkOrder.find({ status: { $in: ['RELEASED', 'APPROVED', 'PARTIAL'] } })
+      .select('operations.status operations.workCenter operations.plannedMinutes operations.actualMinutes').lean(),
+  ]);
   const load = new Map();
   for (const wo of wos) {
     for (const op of wo.operations || []) {
@@ -169,7 +173,8 @@ router.get('/capacity', requirePermission('production.read'), asyncHandler(async
 
 router.get('/activity', requirePermission('admin.read', 'reports.read'), asyncHandler(async (req, res) => {
   const { AuditEvent } = await import('../../models/index.js');
-  const rows = await AuditEvent.find({}).sort({ createdAt: -1 }).limit(Number(req.query.limit || 20)).populate('actor', 'name').lean();
+  const { skip, limit } = listWindow(req.query, { always: true, limit: 20 });
+  const rows = await AuditEvent.find({}).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).populate('actor', 'name').lean();
   ok(res, rows);
 }));
 

@@ -1,3 +1,4 @@
+import { thresholdStock } from '../../services/thresholdStock.js';
 import { withPartySearch } from '../../services/orderSearch.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
@@ -631,20 +632,8 @@ router.use('/returns', crudRouter({
 
 /** Reorder suggestions straight from balances vs item reorder levels. */
 router.get('/reorder-suggestions', authenticate, requirePermission('purchase.read'), asyncHandler(async (req, res) => {
-  const items = await Item.find({ isActive: true, reorderLevel: { $gt: 0 } }).populate('preferredSupplier', 'code name').lean();
-  const balances = await StockBalance.aggregate([{ $group: { _id: '$item', qty: { $sum: '$quantity' } } }]);
-  const map = new Map(balances.map((b) => [String(b._id), b.qty]));
-  const rows = items
-    .map((i) => ({
-      item: { id: i._id, sku: i.sku, name: i.name },
-      onHand: map.get(String(i._id)) || 0,
-      reorderLevel: i.reorderLevel,
-      suggestedQty: i.reorderQty || Math.max(0, (i.maxStock || i.reorderLevel * 2) - (map.get(String(i._id)) || 0)),
-      leadTimeDays: i.leadTimeDays,
-      preferredSupplier: i.preferredSupplier || null
-    }))
-    .filter((r) => r.onHand <= r.reorderLevel);
-  ok(res, rows, { count: rows.length });
+  const { rows, meta } = await thresholdStock(req.query, true);
+  ok(res, rows, meta);
 }));
 
 export default router;

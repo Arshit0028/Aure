@@ -89,12 +89,24 @@ export async function createProject({body,file,files=[file],actor,session}){
   await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.',session);return p.toObject();
 }
 export async function listProjects(plant,query,actor){
-  const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=30;
+  const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=Math.min(100,Math.max(1,Math.floor(Number(query.limit)||30)));
   const condition={plant,...(!internal(actor)?{viewers:actor._id}:{})};
   if(typeof query.q==='string'&&query.q.trim()){const rx=new RegExp(query.q.trim().slice(0,100).replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');condition.$or=[{name:rx},{number:rx},{clientName:rx},{awardNo:rx},{poNo:rx},{tenderNo:rx}];}
-  const [rows,count]=await Promise.all([Project.find(condition).select(internal(actor)?'-points -approvalMatrix -viewers':'number name clientName tenderNo awardNo poNo site status completionDate contractValue totalBilled').sort({updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),Project.countDocuments(condition)]);
-  const expiry=internal(actor)?await Doc.find({plant,project:{$in:rows.map(r=>r._id)},kind:'BG',status:'APPROVED'}).select('project revision validityDate bgNumber').sort({revision:-1}).lean():[];
-  return {rows:rows.map(r=>{const latest=new Map();for(const d of expiry.filter(d=>same(d.project,r._id)))if(!latest.has(d.bgNumber))latest.set(d.bgNumber,d);return {...r,bgAlerts:[...latest.values()].filter(d=>d.validityDate&&d.validityDate<=new Date(Date.now()+30*864e5))};}),page,count,limit};
+  const publicFields='number name clientName tenderNo awardNo poNo site status completionDate contractValue totalBilled';
+  const fields=!internal(actor) ? publicFields : query.view==='cards'
+    ? publicFields+' totalMaterial totalExpense' : '-points -approvalMatrix -viewers';
+  const [rows,count]=await Promise.all([Project.find(condition).select(fields).sort({updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),Project.countDocuments(condition)]);
+  const expiry=internal(actor)&&rows.length?await Doc.find({plant,project:{$in:rows.map(r=>r._id)},kind:'BG',status:'APPROVED'}).select('project revision validityDate bgNumber').sort({revision:-1}).lean():[];
+  const byProject=new Map();
+  for(const d of expiry){
+    const key=String(d.project);
+    if(!byProject.has(key))byProject.set(key,new Map());
+    const latest=byProject.get(key);
+    if(!latest.has(d.bgNumber))latest.set(d.bgNumber,d);
+  }
+  const deadline=new Date(Date.now()+30*864e5);
+  return {rows:rows.map(r=>({...r,bgAlerts:[...(byProject.get(String(r._id))?.values()||[])]
+    .filter(d=>d.validityDate&&d.validityDate<=deadline)})),page,count,limit};
 }
 export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
