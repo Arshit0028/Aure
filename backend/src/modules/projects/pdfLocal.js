@@ -1,3 +1,4 @@
+import { mergePointReads } from '../../../ocr/cellReader.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -65,14 +66,14 @@ export async function extractPdfLocal(buffer){
         await run('tesseract',args,{...options,timeout:45000,env:isolatedEnv()});
         content=await readFile(prefix+'.txt','utf8');
         if(grid)gridRows=grid.rows(await readFile(prefix+'.tsv','utf8'));
-        if(grid)for(const zoom of [1.55,2]){
-          const pass=grid.compact(zoom);
-          if(!pass)break;
+        if(grid)for(const zoom of [1.55,2])for(const pass of grid.compact(zoom,gridRows)){
           const compact=prefix+'-cells';
           try {
             await writeFile(compact+'.pgm',pass.image);
             await run('tesseract',[compact+'.pgm',compact,'--psm','6','tsv'],{...options,timeout:15000,env:isolatedEnv()});
-            cellReads.push(pass.rows(await readFile(compact+'.tsv','utf8')));
+            const cells=pass.rows(await readFile(compact+'.tsv','utf8'));
+            if(!pass.references)cellReads.push(cells);
+            else mergePointReads(cellReads.at(-1),cells,0);
           } catch { break; } // retain the primary OCR and its review requirements
         }
         ocr=true;ocrPages++;

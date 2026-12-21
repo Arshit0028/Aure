@@ -5,7 +5,9 @@ import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Sear
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
-import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, matchesPrintedRate } from './annexure.js';
+import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise } from './annexure.js';
+import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPreview } from './tenderReview.js';
+import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
 
@@ -16,7 +18,6 @@ const date=v=>v?String(v).slice(0,10):'—';
 const statuses=['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
 const display=v=>String(v||'').replaceAll('_',' ');
 const blank=()=>({point:'',description:'',kind:'WORK',sku:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
-function roundingPreview(r){const n=v=>Number(String(v??'').replace(/,/g,''));if(!r.quantity||!r.rate||!r.amount)return undefined;const q=n(r.quantity),rate=n(r.rate),amount=n(r.amount),decimals=String(r.rate).split('.')[1]?.length||0;if(![q,rate,amount].every(Number.isFinite)||q<=0||rate<0||amount<0||decimals>12||linePaise(q,rate)===Math.round(amount*100))return undefined;const effective=Number((amount/q).toFixed(12));return matchesPrintedRate(q,Math.round(amount*100),rate,decimals)&&linePaise(q,effective)===Math.round(amount*100)?String(effective):undefined;}
 function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();const counts=new Map(),points=new Set(rows.filter(r=>!r.parent).map(r=>key(r.point)));const ref=r=>JSON.stringify([key(r.parent),key(r.point)]);
  for(const [i,r] of rows.entries()){
    if(!key(r.point))continue;
@@ -35,6 +36,7 @@ function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ')
 function editDraft(r,key,value){const next={...r,[key]:value};
  if(['quantity','rate','amount'].includes(key))delete next.scanSuggestion;
  if(key==='point'){delete next.otherPoint;next.pointVerified=false;}
+ if(key==='source')next.pointVerified=false;
  if(['quantity','rate','amount','point','description','uom','source'].includes(key))next.scanVerified=false;
  if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
 const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
@@ -61,30 +63,28 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{d
 </>;}
 
 function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''}),[file,setFile]=useState(null),[inspection,setInspection]=useState(null),[rows,setRows]=useState([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(1),[lastRow,setLastRow]=useState(0),[mapping,setMapping]=useState({}),[kind,setKind]=useState('WORK'),[allowCached,setAllowCached]=useState(false),[review,setReview]=useState(null),[total,setTotal]=useState(''),[tax,setTax]=useState(''),[taxMethod,setTaxMethod]=useState('GROUP'),[confirmed,setConfirmed]=useState(false),[onlyBlocked,setOnlyBlocked]=useState(false),[sourceReasons,setSourceReasons]=useState({}),[totalsNote,setTotalsNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const setH=(k,v)=>{setHeader(h=>({...h,[k]:v}));setConfirmed(false);};const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);invalidate();};
+ const setH=(k,v)=>{setHeader(h=>({...h,[k]:v}));setConfirmed(false);};const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);setError('');invalidate();};
+ const [selection,setSelection]=useState(null);
+ const decisionRef=useRef(null),coverageRef=useRef(null);
  const checks=useMemo(()=>draftChecks(rows),[rows]);const blocked=checks.filter((errors,i)=>errors.length||review?.rows[i]?.errors?.length).length;
  const pendingRounding=rows.filter(r=>r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT').length;
  const headerReady=!!(header.name.trim()&&header.clientName.trim()&&[header.tenderNo,header.awardNo,header.poNo].some(v=>v.trim()));
  const essentialColumns=columns.filter(([k])=>['point','description','uom','quantity','rate','amount'].includes(k));
- const sourceCounts=useMemo(()=>{
-   const counts=new Map();
-   // A multi-document page is named "S1 / PDF page 2 (OCR)". Preserve
-   // every exact prefix recognized by the source coverage contract.
-   for(const row of rows){
-     const value=String(row.source||'');
-     for(let i=value.indexOf(' / ');i!==-1;i=value.indexOf(' / ',i+3)){
-       const key=value.slice(0,i);
-       counts.set(key,(counts.get(key)||0)+1);
-     }
-   }
-   return counts;
- },[rows]);
- const coverageReview=(inspection?.coverage||[]).map(c=>({...c,count:sourceCounts.get(c.name)||0,reason:sourceReasons[c.name]||''}));
- const coverageReady=coverageReview.length>0&&coverageReview.every(c=>(c.tableDetected&&c.count===c.extracted&&!c.uncertainSections&&!c.visionReview)||c.reason.trim().length>=5)&&coverageReview.reduce((s,c)=>s+c.count,0)===rows.length;
  const n=v=>Number(String(v??'').replace(/,/g,''));
  const draftAmount=rows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
  const verifiedTotalsMatch=!!review&&total.trim()!==''&&Math.round(n(total)*100)===review.total&&(!review.taxComplete||tax.trim()!==''&&Math.round(n(tax)*100)===review.taxTotal);
  const totalsChanged=!!(inspection?.declaredTotal&&n(total)!==n(inspection.declaredTotal)||inspection?.declaredTax&&n(tax)!==n(inspection.declaredTax));
+ const sourcePlan=useMemo(()=>coveragePlan(inspection, rows, sourceReasons,
+   verifiedTotalsMatch && !totalsChanged && !!inspection?.declaredTotal),
+   [inspection,rows,sourceReasons,verifiedTotalsMatch,totalsChanged]);
+ const coverageReview=sourcePlan.coverage;
+ const alignedScans=useMemo(()=>matchedScans(inspection,rows),[inspection,rows]);
+ const taxMissing=!!(inspection?.declaredTax&&n(inspection.declaredTax)>0&&review&&!review.taxComplete);
+ const noteRequired=totalsChanged||taxMissing;
+ const roundedCount=rows.filter(r=>r.rateBasis==='PRINTED_AMOUNT').length;
+ const formulasPending=rows.some(r=>r.needsFormulaReview)&&!allowCached;
+ const canLock=!!(headerReady&&review?.ready&&!blocked&&verifiedTotalsMatch&&sourcePlan.ready&&
+   (!noteRequired||totalsNote.trim().length>=5)&&!formulasPending&&!selection);
  const selected=inspection?.sheets?.find(s=>s.name===sheet);const heading=selected?.rows?.[headerRow-1]||[];
  function changeSheet(name,source=inspection){const s=source?.sheets?.find(x=>x.name===name);setSheet(name);setHeaderRow(1);setLastRow(s?.rows?.length||0);setMapping(suggest(s?.rows[0]||[]));}
  const [uploadError,setUploadError]=useState('');
@@ -108,14 +108,10 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    if(file[index]?.name.toLowerCase().endsWith('.pdf'))viewSource({source:'S'+(index+1)+' / page 1'});
    else reveal(sourcesRef);
  }
- const [groqReview,setGroqReview]=useState(false);
- const reviewOption=<label className="np-check"><input type="checkbox" disabled={busy} checked={groqReview} onChange={e=>setGroqReview(e.target.checked)}/>
-   Optional Groq OCR check · Send up to six full scanned PDF page images from this upload to Groq, including any confidential details. Enable only for approved documents. Local OCR stays available.
- </label>;
  const [replace,setReplace]=useState(false);
- function selectFiles(files){
+ function selectFiles(files,assisted,vision){
    const next=inspection&&!replace?[...file,...files]:files;
-   inspect(next);
+   inspect(next,assisted,false,vision);
  }
 
  const [sidePage,setSidePage]=useState(null);
@@ -140,20 +136,27 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    setTimeout(()=>URL.revokeObjectURL(url),60000);
  }
 
- async function inspect(input){
+ async function inspect(input,assisted=false,chosen=false,vision=false){
    if(!input)return;
    const problem=tenderProblem(input);
    setUploadError(problem);
    if(problem)return;
-   if(inspection && (rows.length || review || Object.keys(sourceReasons).length) &&
+   if(!chosen && inspection && (rows.length || review || Object.keys(sourceReasons).length) &&
      !window.confirm('Re-read these documents? This will rebuild the BOQ and clear manual line edits and review decisions.'))return;
    setBusy(true);setError('');setProgress(0);
    try{
      const fd=new FormData();
-     if(groqReview)fd.append('groqReview','yes');
      input.forEach(source=>fd.append('file',source));
+     if(assisted)fd.append('assistance','groq-v1');
+     if(assisted && vision)fd.append('groqReview','yes');
      const {data}=await upload('/projects/inspect',fd,setProgress,{silent:true});
-     const draft=(data.rows||[]).map(r=>({...blank(),...r,roundedRate:r.roundedRate||roundingPreview(r)}));
+     if(data.tenderChoices){
+       setSelection({...data,files:input,assisted,vision});
+       setConfirmed(false);
+       return;
+     }
+     setSelection(null);
+     const draft=prepareRates((data.rows||[]).map(r=>({...blank(),...r})));
      if((input===file||!replace)&&rows.length&&!draft.length){
        setUploadError('No rows were detected on retry. Your current draft was kept. '+(data.warnings?.[0]||''));
        return;
@@ -162,12 +165,18 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      const previous=previousMetadata.current;
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
-     setGroqReview(false);setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
-     setTaxMethod(input.length>1?'SCHEDULE':'GROUP');
-     setOnlyBlocked(draftChecks(draft).some(x=>x.length));setAllowCached(false);
+     setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
+     const method=input.length>1?'SCHEDULE':'GROUP';
+     setTaxMethod(method);
+     const needsCorrection=draftChecks(draft).some(x=>x.length);
+     setOnlyBlocked(needsCorrection);setAllowCached(false);
      setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
      if(data.sheets?.length)changeSheet(data.sheets[0].name,data);
      requestAnimationFrame(()=>reveal(previewRef));
+     if(draft.length&&!needsCorrection&&!draft.some(r=>r.needsFormulaReview)){
+       setProgress(null);
+       await checkMasters(draft,data.sourceHash,method);
+     }
    }catch(e){
      setUploadError(err(e)+(inspection?' The previous annexure and draft are still selected.':''));
      if(!inspection)setFile(input);
@@ -177,32 +186,64 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    const id=sheet.split(' / ')[0];
    r.point=id+'-'+r.point;if(r.parent)r.parent=id+'-'+r.parent;
  }next.push(r);}if(rows.length+next.length>500)throw Error('At most 500 lines per project; choose a smaller schedule.');setFilterSource('');setOnlyBlocked(false);setR([...rows,...next]);setError('');}catch(e){setError(err(e));}}
- async function validate(){if(rows.some(r=>r.needsFormulaReview)&&!allowCached){setError('Verify workbook cached formula values before validation.');return;}if(checks.some(x=>x.length)){setFilterSource('');setOnlyBlocked(true);setError('Correct '+checks.filter(x=>x.length).length+' highlighted draft line(s) before master review.');return;}if(pendingRounding){setError('Verify printed unit-rate rounding before master review.');return;}setBusy(true);setError('');setConfirmed(false);setReview(null);try{const {data}=await post('/projects/review',{rows,sourceHash:inspection.sourceHash,taxMethod},{silent:true});setReview(data);if(!data.ready){setFilterSource('');setOnlyBlocked(false);}}catch(e){setError(err(e));}finally{setBusy(false);}}
- async function create(){if(!headerReady||!review?.ready||!confirmed||busy||!verifiedTotalsMatch||!coverageReady||(totalsChanged&&totalsNote.trim().length<5))return;setBusy(true);setError('');try{const fd=new FormData();file.forEach(source=>fd.append('file',source));fd.append('payload',JSON.stringify({...header,receipt:inspection.receipt,coverageReview:coverageReview.map(({name,count,reason})=>({name,count,reason})),totalsNote,rows,token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,confirmed:true}));const {data}=await upload('/projects',fd,undefined,{silent:true});navigate('/projects/'+data._id);}catch(e){setError(err(e));}finally{setBusy(false);}}
+ async function checkMasters(lines,sourceHash,method){
+   try{
+     const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method},{silent:true});
+     setReview(data);
+     if(!data.ready){setFilterSource('');setOnlyBlocked(true);}
+   }catch(e){setError(err(e));}
+ }
+ async function validate(){
+   if(!rows.length||busy)return;
+   if(formulasPending){setError('Verify the workbook formula values before validation.');reveal(boqRef);return;}
+   if(checks.some(x=>x.length)){
+     setFilterSource('');setOnlyBlocked(true);reveal(boqRef);return;
+   }
+   const lines=prepareRates(rows);
+   setBusy(true);setR(lines);
+   try{await checkMasters(lines,inspection.sourceHash,taxMethod);}
+   finally{setBusy(false);requestAnimationFrame(()=>reveal(decisionRef));}
+ }
+ async function create(){
+   if(!canLock||!confirmed||busy)return;
+   setBusy(true);setError('');
+   try{
+     const fd=new FormData();
+     file.forEach(source=>fd.append('file',source));
+     fd.append('payload',JSON.stringify({...header,receipt:inspection.receipt,
+       coverageReview:confirmedCoverage(sourcePlan,confirmed),totalsNote,rows,
+       token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,confirmed:true}));
+     const {data}=await upload('/projects',fd,undefined,{silent:true});
+     navigate('/projects/'+data._id);
+   }catch(e){setError(err(e));setConfirmed(false);}
+   finally{setBusy(false);}
+ }
  if(!can('projects.create')||!can('projects.import'))return <Notice error>Project creation requires project create and import permissions.</Notice>;
  return <div className="tp-create">
  <Link className="np-back" to="/projects"><ChevronLeft size={17}/> Projects</Link>
- {!inspection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div></div>
- {reviewOption}
+ {selection&&<TenderChoice key={selection.tenderChoices.map(c=>c.reference).join('|')}
+   selection={selection} busy={busy} onCancel={()=>setSelection(null)}
+   onSelect={chosen=>inspect(chosen,selection.assisted,true,selection.vision)}/>}
+ {selection&&busy&&<p role="status">Reading the selected tender and preparing its BOQ…</p>}
+ {!inspection&&!selection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div></div>
  <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/></>}
  {uploadError&&<Notice error>{uploadError}</Notice>}
- {inspection?.vision&&<section className="np-panel" role="status">
-   <strong>Groq checked {inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
-   <p>Confirm every line against the original. No draft values were replaced.</p>
-   {inspection.vision.notes.length>0&&<details open><summary>Page checks</summary>
-     {inspection.vision.notes.map((note,i)=><p key={i}>{note}</p>)}
-     <Button secondary onClick={()=>reveal(sourcesRef)}>Review source coverage</Button>
-   </details>}
- </section>}
- {inspection&&<div ref={previewRef} tabIndex={-1}>
+ {inspection&&!selection&&<div ref={previewRef} tabIndex={-1}>
    <ProjectPreview inspection={inspection} header={header} rows={rows} blocked={blocked} pendingRounding={pendingRounding} busy={busy}
      edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
+   {inspection.vision&&<section className="np-panel" role="status">
+     <strong>Groq checked {inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
+     <p>Check flagged readings against the original. All draft values were retained.</p>
+     {inspection.vision.notes.length>0&&<details open><summary>Page checks</summary>
+       {inspection.vision.notes.map((note,i)=><p key={i}>{note}</p>)}
+       <Button secondary onClick={()=>{reveal(sourcesRef);reveal(coverageRef);}}>Review source coverage</Button>
+     </details>}
+   </section>}
  </div>}
- {file&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
+ {file&&!selection&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
  <summary>Files, extraction notes and column mapping</summary>
  {inspection&&<>
  <label className="np-check"><input type="checkbox" disabled={busy} checked={replace} onChange={e=>setReplace(e.target.checked)}/> Replace all current documents</label>
- {reviewOption}
  <TenderUpload compact replace={replace} onSelect={selectFiles} busy={busy} progress={progress}/>
  </>}
  {file?.map((source,i)=>{
@@ -213,12 +254,65 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      const url=URL.createObjectURL(source);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000);
    }}>View original PDF</Button>}</div>;
  })}
- <p>Local OCR runs on the ERP server. Groq review is optional for each upload.</p>
- <Button disabled={!file||busy} onClick={()=>inspect(file)}>{busy?'Reading complete tender…':inspection?'Re-read complete tender':'Read complete tender'}</Button>
+ <p>Re-reading uses local OCR. To use Groq again, choose the files with Groq.</p>
+ <Button disabled={!file||busy} onClick={()=>inspect(file,false)}>{busy?'Reading complete tender…':inspection?'Re-read complete tender':'Read complete tender'}</Button>
  {inspection?.warnings?.map((w,i)=><Notice key={i}>{w}</Notice>)}
- {inspection?.coverage?.length>0&&<details className="np-map" open={coverageReview.some(c=>!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0||c.visionReview)}><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary>{coverageReview.some(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.visionReview&&!c.learned?.length&&!c.reason)&&<div className="tp-rounding"><div><strong>Unclear unpriced headings</strong><p>Review the printed headings below. If none is measured work, record that confirmation together.</p></div><Button secondary onClick={()=>{setSourceReasons(old=>({...old,...Object.fromEntries(coverageReview.filter(c=>c.tableDetected&&c.count===c.extracted&&c.uncertainSections>0&&!c.visionReview&&!c.learned?.length&&!c.reason).map(c=>[c.name,'Reviewed original page: all flagged fragments are non-priced headings or non-BOQ text.']))}));setConfirmed(false);}}>Confirm checked non-priced headings</Button></div>}<div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Reviewed count / explanation</th></tr></thead><tbody>{coverageReview.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.count} · {c.visionReview?'Compare Groq readings with original · ':c.learned?.length?'Verify suggested columns · ':c.uncertainSections>0?'Review uncertain unpriced sections · ':''}{c.inherited?'Recovered continuation':c.tableDetected?'Detected':'Review needed'}{(!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0||c.visionReview)&&<Input label={'Explain '+c.name} value={c.reason} onChange={v=>{setSourceReasons(x=>({...x,[c.name]:v}));setConfirmed(false)}}/>}{c.sectionEvidence?.length>0&&<details><summary>Check printed headings and columns</summary>{c.sectionEvidence.map(e=><p key={e.source}>{e.source} · {e.point} · {e.description} · rate {e.rate||'blank'} · amount {e.amount||'blank'}</p>)}</details>}</td></tr>)}</tbody></table></div></details>}{inspection?.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Draft printed amounts differ from the detected subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Review all pages, including missing lines and unreadable amounts.</Notice>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>setAllowCached(e.target.checked)}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
+ {inspection?.coverage?.length>0&&<details ref={coverageRef} tabIndex={-1} className="np-map" open={sourcePlan.manual.length>0}><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary><div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Reviewed count / explanation</th></tr></thead><tbody>{[...coverageReview].sort((a,b)=>Number(sourcePlan.manual.includes(b))-Number(sourcePlan.manual.includes(a))).map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.count} · {c.visionReview?'Check Groq readings · ':c.proposed?'Included in final review':c.learned?.length?'Verify suggested columns · ':c.uncertainSections>0?'Review uncertain unpriced sections · ':''}{c.inherited?'Recovered continuation':c.tableDetected?'Detected':'Review needed'}{(!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0||c.visionReview)&&<Input label={'Explain '+c.name} value={sourceReasons[c.name]||''} placeholder={c.proposed?'Optional correction note':'What did you check?'} onChange={v=>{setSourceReasons(x=>({...x,[c.name]:v}));setConfirmed(false)}}/>}{c.sectionEvidence?.length>0&&<details><summary>Check printed headings and columns</summary>{c.sectionEvidence.map(e=><p key={e.source}>{e.source} · {e.point} · {e.description} · rate {e.rate||'blank'} · amount {e.amount||'blank'}</p>)}</details>}</td></tr>)}</tbody></table></div></details>}{inspection?.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Draft printed amounts differ from the detected subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Review all pages, including missing lines and unreadable amounts.</Notice>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate();}}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
  </details>}
- <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
+ <fieldset disabled={busy||!!selection} hidden={!!selection} style={{border:0,padding:0,margin:0,minWidth:0,display:selection?'none':undefined}}>
+ {inspection&&<section ref={decisionRef} tabIndex={-1} className="np-panel tp-decision" aria-label="Project checks">
+   <div className="np-head-small">
+    <h2>{canLock?'Ready for final review':busy?'Checking your draft…':'Project checks'}</h2>
+    {review?.ready&&<span className="np-good">BOQ and master identities checked</span>}
+   </div>
+   {error&&<Notice error>{error}</Notice>}
+   {!headerReady&&<div className="tp-rounding"><strong>Complete the project name, client and one contract reference.</strong>
+     <Button secondary onClick={()=>reveal(detailsRef)}>Complete details</Button></div>}
+   {!rows.length&&<Notice>Add a priced schedule or map the source rows. Award totals alone cannot create a BOQ.</Notice>}
+   {alignedScans.length>1&&<div className="tp-check-pages">
+     <strong>{alignedScans.length} OCR amounts match the printed subtotal together</strong>
+     <p>Compare these amounts with the original. Edit any incorrect reading in the BOQ.</p>
+     {alignedScans.map(row=><p key={row.source}>
+       <button type="button" className="tp-source-link" onClick={()=>viewSource(row)}>{row.source}</button>
+       {' · Point '+row.point+' · ₹'+row.amount+' (other scan '+row.scanChoices.amount.filter(v=>v!==row.amount).join(', ')+')'}
+     </p>)}
+     <Button secondary onClick={()=>setR(rows.map(row=>alignedScans.includes(row)?{...row,scanVerified:true}:row))}>
+       I checked these {alignedScans.length} amounts against the PDF
+     </Button>
+   </div>}
+   {(blocked>0||formulasPending)&&<div className="tp-rounding">
+     <strong>{blocked?blocked+' lines need attention':'Check spreadsheet formula values'}</strong>
+     <Button secondary onClick={()=>{setFilterSource('');setOnlyBlocked(!!blocked);reveal(boqRef);}}>Check lines</Button>
+   </div>}
+   {!review&&!busy&&!!rows.length&&!blocked&&!formulasPending&&<Button onClick={validate}>Check BOQ and masters</Button>}
+   {review&&<>
+     <div className="np-metrics">
+       <Metric label="BOQ subtotal" value={money(review.total)}/>
+       {review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}
+       <Metric label="New distinct masters" value={review.newCount}/>
+       <Metric label="Rounded rates" value={roundedCount}/>
+     </div>
+     {roundedCount>0&&<p>Using printed amounts on {roundedCount} {roundedCount===1?'line with a rounded unit rate':'lines with rounded unit rates'}. The ERP keeps the original rates for audit.</p>}
+     <details className="np-map" open={!verifiedTotalsMatch||noteRequired}>
+       <summary>{verifiedTotalsMatch?'Contract totals match · Review amounts':'Check the printed contract totals'}</summary>
+       <div className="np-fields">
+        <Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>
+        {review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}
+       </div>
+       {taxMissing&&<Notice error>The source shows GST. Check GST on each priced line or explain the discrepancy.</Notice>}
+       {noteRequired&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}
+       {!verifiedTotalsMatch&&<Notice error>Printed totals must match the reviewed BOQ exactly.</Notice>}
+     </details>
+     <CoverageSummary plan={sourcePlan} viewSource={viewSource} openFiles={()=>{reveal(sourcesRef);reveal(coverageRef);}}/>
+     <div className="tp-decision-actions">
+       <label className="np-check"><input type="checkbox" disabled={!canLock} checked={confirmed&&canLock} onChange={e=>setConfirmed(e.target.checked)}/>
+        I verified the project details, original pages, line types, quantities, units, printed rates and amounts, totals, material takeoffs and proposed masters.
+        {sourcePlan.groups.length>0&&' I checked the indicated layouts and confirm no priced work was omitted from headings or award references.'}
+       </label>
+       <Button disabled={!canLock||!confirmed||busy} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button>
+     </div>
+   </>}
+ </section>}
  <div className="np-panel" tabIndex={-1} ref={detailsRef}>
    <h2>Project information</h2>
    <div className="tp-identity">
@@ -238,7 +332,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
   {inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
   {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}
   <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>
-  {pendingRounding>0&&<div className="tp-rounding"><div><strong>{pendingRounding} printed unit rates are rounded</strong><p>After checking the displayed rates and amounts against the original, confirm the exact effective rates in one step. The original printed rates remain in the audit.</p></div><Button secondary onClick={()=>setR(rows.map(r=>r.roundedRate?{...r,rateBasis:'PRINTED_AMOUNT'}:r))}>Use verified printed amounts for rounding candidates</Button></div>}
+  {pendingRounding>0&&<p>Checking the BOQ will reconcile {pendingRounding} rounded rates against the printed amounts.</p>}
   {inspection.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Current BOQ amount differs from the printed subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Check the highlighted rows and source coverage.</Notice>}
   <div className="tp-review-strip">
     <span>Readable amounts <b>{money(draftAmount)}</b></span>
@@ -247,7 +341,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
   </div>
   <label className="np-check"><input type="checkbox" checked={onlyBlocked} onChange={e=>setOnlyBlocked(e.target.checked)}/> Show only lines needing correction</label>
   {onlyBlocked&&!blocked&&<p role="status">No corrections outstanding. <Button secondary onClick={()=>setOnlyBlocked(false)}>Show all rows</Button></p>}
-  {!rows.length?<Notice>For an award letter, add the priced BOQ to the same draft. For an unreadable table, check column mapping. <Button secondary onClick={()=>reveal(sourcesRef)}>Manage files</Button></Notice>:
+  {onlyBlocked&&!blocked?null:!rows.length?<Notice>For an award letter, add the priced BOQ to the same draft. For an unreadable table, check column mapping. <Button secondary onClick={()=>reveal(sourcesRef)}>Manage files</Button></Notice>:
   <div className={sidePage?"tp-compare":undefined}>
   {sidePage&&<aside aria-label="Source comparison">
     <header><strong>{sidePage.name} · Page {sidePage.page} · Point {sidePage.point || "?"}</strong>
@@ -281,15 +375,16 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
       <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
       {columns.filter(([k])=>['sku','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
       {r.issues?.length>0&&<details><summary>Source checks</summary><p>{r.issues.join(' ')}</p>{r.ocrAlternatives&&<p>Other OCR reading: {r.ocrAlternatives.filter(Boolean).join(' | ')}</p>}</details>}
-      {r.roundedRate&&<label className="np-check"><input type="checkbox" checked={r.rateBasis==='PRINTED_AMOUNT'} onChange={e=>update('rateBasis',e.target.checked?'PRINTED_AMOUNT':undefined)}/> Use effective rate {r.roundedRate}</label>}
+      {r.roundedRate&&<p>Effective rate from printed amount · {r.roundedRate}</p>}
       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
      </details>
     </td></tr>;
   })}</tbody></table></div></div>}
   <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>
-  <Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>
- {review&&<><div className="np-metrics"><Metric label="Verified BOQ subtotal" value={money(review.total)}/>{review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}<Metric label="New distinct masters" value={review.newCount}/><Metric label="Blocked rows" value={review.rows.filter(r=>r.errors.length).length}/></div><Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>{review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}{totalsChanged&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}{!verifiedTotalsMatch&&<Notice error>Verified BOQ and independently entered contract totals must match exactly before creating the project.</Notice>}{!coverageReady&&<div className="tp-rounding"><div><strong>Source coverage requires review</strong><p>Confirm any unclear headings or unmatched page counts. Every retained work/material line needs its original source.</p></div><Button secondary onClick={()=>reveal(sourcesRef)}>Review source coverage</Button></div>}<label className="np-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified the project details, line classifications, original source pages, contract totals, work quantities, units, rates, explicit material takeoffs and proposed master records.</label>{!headerReady&&<Notice error>Enter the project name, client and at least one tender, award or PO reference.</Notice>}<Button disabled={!headerReady||busy||!review.ready||!confirmed||!verifiedTotalsMatch||!coverageReady||(totalsChanged&&totalsNote.trim().length<5)||(inspection?.declaredTax&&n(inspection.declaredTax)>0&&!review.taxComplete&&!totalsNote)||!total||(review.taxComplete&&!tax)} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button></>}</div>}
- </fieldset>{error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
+  {review?.ready?<Button onClick={()=>reveal(decisionRef)}>Go to final review</Button>:
+    <Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>}
+ </div>}
+ </fieldset>{!inspection&&error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
 }
 
 const docKinds=['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];

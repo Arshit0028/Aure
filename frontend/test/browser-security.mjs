@@ -59,7 +59,7 @@ try{
  {_id:noPlantPR,number:'CI-NO-PLANT-DENIED',status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()}
  ]);
  // Legacy single-PR PO without allocation array and an RFQ whose source was removed.
- await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
+ await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',supplier:registeredSupplier,plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
  await db.collection('rfqs').insertOne({_id:missingParentRfq,number:'CI-HISTORICAL-RFQ',plant,division:'TRANSFORMER',owner:buyer,status:'COMPLETED',materialRequest:new mongoose.Types.ObjectId(),lines:[]});
 
  // Release-specific synthetic documents. Never use production data or a production database.
@@ -194,6 +194,21 @@ try{
  await manager.p.getByRole('heading',{name:'Choose your workspace'}).waitFor({timeout:30000});
  await manager.p.getByRole('button',{name:/CI Plant A/}).click();
  await manager.p.getByRole('heading',{name:'Design workspace',exact:true}).waitFor({timeout:30000});
+ async function checkSearch(path, term, submit, number) {
+   const pending=manager.p.waitForResponse(response=>{
+     const url=new URL(response.url());
+     return url.pathname.endsWith(path) && url.searchParams.get('q')===term && response.request().method()==='GET';
+   });
+   await submit();
+   const response=await pending;
+   assert.equal(response.status(),200);
+   const {data}=await response.json();
+   assert.ok((data.rows || data).some(row=>row.number===number), 'Search must find '+number);
+ }
+ await manager.p.getByLabel('Search sales orders',{exact:true}).fill('ci-po-1');
+ await checkSearch('/design/sales-orders','ci-po-1',()=>manager.p.locator('.ds-find button[type=submit]').click(),'CI-SERIAL-SO');
+ await manager.p.locator('.ds-order').getByText('CI-SERIAL-SO',{exact:true}).waitFor();
+ await manager.p.locator('.ds-find').getByRole('button',{name:'Clear'}).click();
  await manager.p.getByRole('link',{name:'Open sales orders'}).click();
  await manager.p.waitForURL('**/design/workspace?view=orders*',{timeout:30000});
  const designRead=await manager.c.request.get(api+'/api/design/orders/'+order,{headers:manager.h});
@@ -204,6 +219,12 @@ try{
  assert.ok(designData.work && designData.sees && Array.isArray(designData.stages));
  assert.equal(Object.hasOwn(designData,'profitability'),false);
  console.log('Design regression: authenticated home loads and the primary Sales Order action opens the work desk.');
+
+ await manager.p.goto(web+'/purchase/orders');
+ const supplierSearch=manager.p.getByPlaceholder('PO no., supplier name or code');
+ await supplierSearch.fill('approved supplier');
+ await checkSearch('/purchase/orders','approved supplier',()=>supplierSearch.press('Enter'),'CI-LEGACY-PO');
+ console.log('Order searches passed for customer PO and partial supplier name.');
 
  // Arbitrary headings, multiple sheets, repeated existing material, and a non-material total.
  const XLSX=requireBackend('xlsx');

@@ -61,3 +61,14 @@ test('render an actual PDF in the offline subprocess without sending it',async()
   const jpeg=await reviewImage(Buffer.concat(parts),1,AbortSignal.timeout(15000));
   assert.deepEqual([...jpeg.subarray(0,2)],[255,216]);
 });
+
+test('the signed source review keeps vision flags even when all row counts match',async()=>{
+  const {signInspection,verifySourceReview}=await import('../src/modules/projects/sourceReview.js');
+  const sourceHash='test-hash',plant='test-plant';
+  const coverage=[{name,extracted:1,tableDetected:true,visionReview:true}];
+  const receipt=signInspection({sourceHash,coverage},plant);
+  const body={receipt,rows:draft().rows,coverageReview:[{name,count:1,visionReview:false}]};
+  assert.throws(()=>verifySourceReview({body,plant,sourceHash}),/Explain/);
+  body.coverageReview[0].reason='Confirmed original printed amount';
+  assert.equal(verifySourceReview({body,plant,sourceHash}).coverage[0].visionReview,true);
+});

@@ -114,6 +114,7 @@ export function reconcileScans(rows,printed,roundedRate){
   items.forEach((row,i)=>{
     if(!row.scanChoices?.amount)return;
     row.amount=ranges[i].at(side);
+    row.subtotalMatch=true;
     const rate=roundedRate(row.quantity,row.rate,row.amount);
     delete row.roundedRate;
     delete row.scanSuggestion;

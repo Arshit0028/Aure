@@ -1,3 +1,4 @@
+import { withPartySearch } from '../../services/orderSearch.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import {
@@ -148,6 +149,7 @@ router.post('/orders/:id/terms-revision/decision', authenticate, guard('purchase
 
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
+  listFilter: filter => withPartySearch(filter, 'supplier', Supplier),
   searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType', 'nationalProject'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
   /* The enquiry comes with the reason this supplier won it: shown on the order in the ERP, never printed. */

@@ -71,3 +71,22 @@ test('bounded cell OCR preserves original coordinates and declines oversize grid
   assert.deepEqual(expandCells([['A','B','C','D']],pass.cols,5),[['A','','B','C','D']]);
   assert.equal(cellReader({xs,ys:Array.from({length:301},(_,i)=>i*40)},()=>255),null);
 });
+
+import {serialColumn} from '../../ocr/cellReader.mjs';
+test('two-line serial cells retain both bands and never merge split amounts',()=>{
+  const printed=[['S. No.','Description','Unit','Qty','Rate','Amount']];
+  assert.equal(serialColumn(printed),0);
+  assert.equal(serialColumn([['Quantity','Unit','Price','Amount']]),-1);
+  const grid={xs:[0,40,360,440,520,600,680],ys:[0,60,120]};
+  // Two lines of unbroken ink in a narrow serial and a narrow amount cell.
+  const pixel=(x,y)=>((x>=12&&x<25)||(x>=620&&x<634))&&
+    ((y>=68&&y<78)||(y>=86&&y<96))?0:255;
+  const original=cellReader(grid,pixel);
+  const compact=cellReader(grid,pixel,2,serialColumn(printed));
+  const pass=compact.references;
+  assert.deepEqual(compact.data,original.data);
+  assert.ok(original.data.every(x=>x===255));
+  const ink=Array.from(pass.data.keys()).filter(i=>pass.data[i]===0);
+  assert.ok(ink.some(i=>i%pass.width<210)&&ink.some(i=>i%pass.width>210));
+  assert.ok(ink.every(i=>i%pass.width<420&&i>=84*pass.width));
+});
