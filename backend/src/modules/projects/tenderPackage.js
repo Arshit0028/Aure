@@ -1,3 +1,4 @@
+import { reviewScans } from './groqReview.js';
 import { assistTender } from './tenderAssistant.js';
 import { splitTenders } from './tenderSelection.js';
 import {signInspection} from './sourceReview.js';
@@ -21,7 +22,7 @@ export function classify(name,result){
   return result.rows.length?'SCHEDULE':'REVIEW';
 }
 
-export async function inspectPackage(files,plant,{assistance} = {}){
+export async function inspectPackage(files,plant,{assistance,vision=false} = {}){
   const {sourceHash}=sourceManifest(files);
   const split = splitTenders(files.map(f => ({ name: f.originalname })));
   if (split) return split;
@@ -51,6 +52,7 @@ export async function inspectPackage(files,plant,{assistance} = {}){
     }
     draft.assistant = { status, filled, recovered };
   }
+  if (vision) await reviewScans(draft,files);
   return {...draft,receipt:signInspection(draft,plant)};
 }
 

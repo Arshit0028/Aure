@@ -87,3 +87,17 @@ export async function extractPdfLocal(buffer){
 }
 
 
+
+// Deliberately separate from the cached offline read. Never cache page images.
+export async function reviewImage(buffer,page,signal){
+  const dir=await mkdtemp(join(tmpdir(),'aure-review-'));
+  try {
+    const file=join(dir,'source.pdf');
+    await writeFile(file,buffer,{mode:0o600});
+    const script=fileURLToPath(new URL('../../../ocr/renderPage.mjs',import.meta.url));
+    const {stdout}=await run(process.execPath,['--max-old-space-size=256',script,file,String(page)],
+      {...options,signal,encoding:'buffer',maxBuffer:2800000,env:isolatedEnv(),killSignal:'SIGKILL'});
+    if(stdout[0]!==255||stdout[1]!==216)throw Error('Invalid render');
+    return stdout;
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}

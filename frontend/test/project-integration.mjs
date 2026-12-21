@@ -135,6 +135,15 @@ try{
  assert.equal(withoutKey.sourceHash,pdfResult.sourceHash);
  assert.deepEqual(withoutKey.rows,pdfResult.rows);
  assert.equal(ocr.assistant,undefined);
+ assert.equal(ocr.vision,undefined);
+ assert.equal(withoutKey.vision,undefined);
+ const combinedGroqFallback=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),assistance:'groq-v1',groqReview:'yes'}});
+ assert.equal(combinedGroqFallback.assistant.status,'unconfigured');
+ assert.equal(combinedGroqFallback.vision.eligible,1);
+ assert.equal(combinedGroqFallback.vision.checked,0);
+ assert.match(combinedGroqFallback.vision.notes[0],/key missing/);
+ assert.equal(combinedGroqFallback.sourceHash,ocr.sourceHash);
+ assert.deepEqual(combinedGroqFallback.rows,ocr.rows);
  // Real multi-page ruled scan: header alignment, numeric cells and page consolidation.
  const gridImage=(point,desc,quantity,rate,amount)=>{const c=createCanvas(1500,620),x=c.getContext('2d'),edges=[15,135,740,875,1050,1240,1485];x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#000';x.lineWidth=4;
  x.fillStyle='#000';x.font='36px sans-serif';x.fillText('Project name: CI grid project',40,55);x.fillText('Client: CI grid customer',40,105);x.fillText('Tender No. CI-2027',40,155);

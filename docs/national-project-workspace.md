@@ -156,8 +156,9 @@ No master or project is created merely by reading a document. The user reviews e
 1. Set `GROQ_API_KEY` as a backend secret if external processing is permitted. Keep it out of Vite, the repository, client settings and logs. The default model is `openai/gpt-oss-20b`. An optional `GROQ_PROJECT_MODEL` must support strict JSON schemas and low reasoning effort.
 2. Choose **Read with Groq** to send selected OCR text and candidate table headings for this package to Groq. Only that action requests assistance. The old consent flag has no effect. When adding documents, this includes retained PDFs. Keep sensitive or restricted tenders on the local path. Filtering obvious contact lines does not anonymize contract text.
 3. If the selection contains multiple detected tender numbers, choose one contract. Explicitly include the unassigned files that belong to it. No mixed draft or inspection receipt is issued for that selection. Check the actual site and scope on the originals because OCR can miss a reference.
-4. One bounded request can suggest missing fields from literal quotations and column positions for unsupported PDF grids. No PDF bytes, workbooks, masters, credentials or file names are included in the prompt. Quantity, price, unit and amount come from source cells. A recovered schedule requires independently reconciling printed totals and a layout review. Errors, including a missing key or a timeout, leave the local draft available.
-5. A clean draft runs master review automatically. Check original totals, any reconciled rounded rates, source headings and award pages together. Confirm once and select **Create project & lock BOQ**. The same signed coverage and transactional master checks apply. Unknown pages, changed counts, unreadable lines, ambiguous values and formula caches still need individual attention. Adding or editing a BOQ line invalidates the previous master review.
+4. One bounded text request can suggest missing fields from literal quotations and column positions for unsupported PDF grids. No PDF bytes, workbooks, masters, credentials or file names are included in the prompt. Quantity, price, unit and amount come from source cells. A recovered schedule requires independently reconciling printed totals and a layout review. Errors, including a missing key or a timeout, leave the local draft available.
+5. **Also cross-check scans with Groq** is a separate opt-in for the Groq button. It sends up to six full scanned page images from the selected package, including any retained PDFs. Use it only with authorization to share complete pages. Local uploads, drag and drop and local re-reads send no images. Discrepancies stay visible and require a source explanation even when amounts reconcile. The image check never overwrites prices.
+6. A clean draft runs master review automatically. Check original totals, any reconciled rounded rates, source headings and award pages together. Confirm once and select **Create project & lock BOQ**. The same signed coverage and transactional master checks apply. Unknown pages, changed counts, unreadable lines, ambiguous values and formula caches still need individual attention. Adding or editing a BOQ line invalidates the previous master review.
 
 ## National project purchasing and source integrity
 Project import carries a cryptographically signed inspection receipt binding source SHA-256, plant and source coverage. Every reviewed row must retain an original sheet/page reference. Changed recognized row counts and unrecognized pages require an explanation; detected subtotal/GST differences require a source correction note. This is evidence, not proof that every OCR digit is correct. The receipt, reconciled totals and reviewed master links are checked before a project transaction writes anything.
@@ -179,8 +180,8 @@ GST, completion date or material quantity is invented.
 
 The operator sees six essential BOQ columns; classification, SKU, GST,
 takeoff parent, original source reference and detailed OCR diagnostics remain
-available per line. Exact rounded-rate reconciliation is a separate explicit
-bulk/per-line decision, not an apparent OCR correction. Project creation still
+available per line. Exact rounded-rate reconciliation is prepared for final review.
+Conflicting readings still require verification. Project creation still
 requires the independent subtotal, signed source coverage, master review and
 final confirmation. This import does not change the project lifecycle, purchase,
 inventory, accounting or plant authorization model.

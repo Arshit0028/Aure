@@ -9,6 +9,7 @@ const roleNames = {SCHEDULE:'Priced schedule',AWARD:'Award letter',FREE_SUPPLY:'
 export function TenderUpload({onSelect,busy,progress,compact=false,replace=false}) {
   const input=useRef(null);
   const useGroq=useRef(false);
+  const [vision,setVision]=useState(false);
   function choose(assisted) {
     useGroq.current=assisted;
     input.current.click();
@@ -16,7 +17,10 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
   const [over,setOver]=useState(false);
   const select=(files,assisted=false)=>{
     setOver(false);
-    if(!busy&&files.length)onSelect(Array.from(files),assisted);
+    if(!busy&&files.length){
+      onSelect(Array.from(files),assisted,assisted && vision);
+      setVision(false);
+    }
   };
   return <div className={'tp-upload'+(compact?' compact':'')+(over?' over':'')}
     onDragOver={e=>{e.preventDefault();if(!busy)setOver(true);}}
@@ -39,6 +43,10 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
         <ArrowUpFromLine size={16}/>{compact?(replace?'Replace files':'Add files'):'Choose local files'}</button>
       </div>
       <small>Groq receives selected PDF text and table headings from the {compact?'whole draft, including retained files':'chosen files'} for project and BOQ suggestions. Drag and drop uses local OCR only.</small>
+      <label className="np-check">
+        <input type="checkbox" disabled={busy} checked={vision} onChange={e=>setVision(e.target.checked)}/>
+        Also cross-check scans with Groq. The Groq button will send up to six full page images{compact?' including retained PDFs':''}. Use only for documents approved for external review.
+      </label>
       <small>PDF, Excel or CSV · Up to 8 files · 5 MB each · 16 MB total</small>
     </>}
   </div>;

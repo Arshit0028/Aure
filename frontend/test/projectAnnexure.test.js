@@ -98,3 +98,22 @@ test('batch review only offers original, uniquely reconciled amount candidates',
   assert.deepEqual(matchedScans({...inspection,declaredTotal:'100.01'},[source]),[]);
   assert.deepEqual(matchedScans({...inspection,rows:[{...source,subtotalMatch:false}]},[source]),[]);
 });
+
+test('a vision flag always needs a page note and cannot be cleared by amount reconciliation',()=>{
+  const page={name:'PDF page 1 (OCR)',tableDetected:true,sourceId:'S1',role:'SCHEDULE',
+    extracted:1,visionReview:true,uncertainSections:1,sectionEvidence:[{point:'Header'}]};
+  const line={source:page.name+' / row 3',quantity:'1',rate:'100.00',amount:'100.00',
+    scanConflict:true,visionNote:'uom • KM',subtotalMatch:true,scanChoices:{amount:['100.00','100.01']}};
+  const draft={rows:[line],coverage:[page],sources:[{id:'S1',subtotal:'100.00'}],declaredTotal:'100.00'};
+  assert.deepEqual(matchedScans(draft,[line]),[]);
+  for (const uncertainSections of [0,1]) {
+    page.uncertainSections=uncertainSections;
+    const blocked=coveragePlan(draft,[line],{},true);
+    assert.equal(blocked.manual.length,1);
+    assert.equal(blocked.groups.length,0);
+    assert.deepEqual(confirmedCoverage(blocked,true),[]);
+    const reason='Compared the unit with the PDF';
+    const checked=coveragePlan(draft,[line],{[page.name]:reason},true);
+    assert.equal(confirmedCoverage(checked,true)[0].reason,reason);
+  }
+});

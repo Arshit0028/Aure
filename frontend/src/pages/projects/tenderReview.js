@@ -54,7 +54,13 @@ export function coveragePlan(inspection, rows, reasons, reconciled) {
     const reason = String(reasons[page.name] ?? '').trim();
     const item = { ...page, reason };
     const same = page.count === page.extracted;
-    if ((same && page.tableDetected && !page.uncertainSections) || reason.length >= 5) return item;
+    if (reason.length >= 5) return item;
+    // A vision discrepancy requires its own explanation even when the totals match.
+    if (page.visionReview) {
+      manual.push(item);
+      return item;
+    }
+    if (same && page.tableDetected && !page.uncertainSections) return item;
     const source = files.get(page.sourceId);
     if (!reason && same && page.role === 'AWARD' && !page.tableDetected &&
         !page.count && !page.uncertainSections && source?.role === 'AWARD' && !source.lines) {
@@ -92,6 +98,7 @@ export function matchedScans(inspection, rows) {
     if (!printed(row.amount)) return [];
     total += cents(row.amount);
     if (!source.scanConflict || row.scanVerified) continue;
+    if (source.visionNote) continue;
     if (!source.subtotalMatch || Object.keys(source.scanChoices || {}).length !== 1 ||
         !source.scanChoices.amount?.includes(row.amount)) return [];
     matched.push(row);
