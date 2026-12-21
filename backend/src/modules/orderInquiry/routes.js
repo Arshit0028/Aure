@@ -4,7 +4,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { guard } from '../../middleware/authz.js';
 import inq from '../../services/orderInquiry.js';
 import dw from '../../services/designWork.js';
-import { workbench } from '../../services/designWorkbench.js';
+import { designRegister, workbench } from '../../services/designWorkbench.js';
 import { workspaceShopfloors } from '../../services/shopfloors.js';
 import { documentExchangeRouter } from '../documentExchange/routes.js';
 import { notFound, forbidden } from '../../utils/errors.js';
@@ -105,6 +105,9 @@ export const designBench = Router();
   const read = guard('design.read', { label: 'Design workbench' });
   const head = guard('design.approve', 'approvals.approve', 'admin.update', { label: 'Design Head' });
   /* Shares /api/design with the design module's router: authenticate per route, not for the prefix. */
+  r.get('/sales-orders', authenticate, read, run(async (req, res) => {
+    send(res, await designRegister(req.user, req.query));
+  }));
   r.get('/workbench', authenticate, read, run(async (req, res) => {
     const { seeOf } = await import('../orderFlow/routes.js');
     send(res, await workbench({ user: req.user, view: req.query.view === 'head' ? 'head' : 'me', see: seeOf(req) }));

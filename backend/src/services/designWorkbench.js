@@ -2,7 +2,9 @@ import mongoose from 'mongoose';
 import { OrderInquiry } from '../models/orderInquiry.js';
 import { OrderLifecycle } from '../models/orderLifecycle.js';
 import { designQueue } from './o2c/queues.js';
-import { designLinesFor, shopfloorLabel } from './shopfloors.js';
+import { parseQuery } from '../utils/http.js';
+import { registerPage, withPartySearch } from './orderSearch.js';
+import { designLinesFor, shopfloorLabel, shopfloorOf, shopfloorPlantIds } from './shopfloors.js';
 import { canAssignDesign, workView } from './designWork.js';
 import { forbidden } from '../utils/errors.js';
 
@@ -132,3 +134,37 @@ export async function workbench({ user, view = 'me', see = {} }) {
 }
 
 export default { workbench, stateOf };
+
+// The work queue derives active steps only. Browse the underlying orders
+// independently of confirmation, handover, workflow step and queue limits.
+export async function designRegister(user, { q, page }) {
+  if (!user?.permissionSet?.has?.('design.read')) throw forbidden('Design access required.');
+  const { SalesOrder, Item, Customer } = mongoose.models;
+  const search = parseQuery({ query: { q: String(q || '').trim() } }, { searchable: ['number', 'customerPoNumber'] });
+  const filter = await withPartySearch({ deletedAt: null, status: { $ne: 'CANCELLED' }, ...search.filter }, 'customer', Customer);
+  // Match the workbench's personal desk and shop-floor restrictions before counting.
+  if (!canAssignDesign(user)) {
+    const mine = await OrderLifecycle.find({ 'designWork.engineer': user._id }).select('salesOrder').lean();
+    filter._id = { $in: mine.map(row => row.salesOrder) };
+  }
+  const lines = designLinesFor(user);
+  if (lines) {
+    const national = await shopfloorPlantIds();
+    const visible = [];
+    let offset = 0;
+    for (;;) {
+      const batch = await SalesOrder.find(filter).sort({ _id: 1 }).skip(offset).limit(200).select('lines.item').lean();
+      if (!batch.length) break;
+      const ids = [...new Set(batch.flatMap(o => (o.lines || []).map(l => S(l.item))).filter(Boolean))];
+      const items = await Item.find({ _id: { $in: ids } }).select('plant category subCategory specSheet').lean();
+      const byId = new Map(items.map(i => [S(i), i]));
+      for (const o of batch) {
+        if (!o.lines?.length || o.lines.some(l => lines.includes(shopfloorOf(byId.get(S(l.item)), national).key))) visible.push(o._id);
+      }
+      if (batch.length < 200) break;
+      offset += batch.length;
+    }
+    filter._id = { $in: visible };
+  }
+  return registerPage(SalesOrder, filter, page);
+}

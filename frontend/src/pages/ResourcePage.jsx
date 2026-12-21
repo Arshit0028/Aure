@@ -117,6 +117,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
       )}
 
       <DataTable
+        searchPlaceholder={['purchaseOrders', 'servicePurchaseOrders'].includes(resourceKey) ? 'PO no., supplier name or code' : undefined}
         columns={columns}
         rows={data || []}
         meta={meta}
