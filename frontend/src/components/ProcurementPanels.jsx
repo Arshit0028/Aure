@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, ClipboardCheck, FileCheck2, PackageX, RotateCcw, Scale, XCircle } from "lucide-react";
+import { ChevronDown, AlertTriangle, CheckCircle2, ClipboardCheck, FileCheck2, PackageX, RotateCcw, Scale, XCircle } from "lucide-react";
 import { api } from "../api/client.js";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -9,8 +9,7 @@ import "../styles/procurement.css";
 /**
  * Procure-to-pay panels (server: backend/src/modules/procurement).
  *
- *   <PoReceiptPosition poId={id} onChanged={reload} />    PO page: where every unit is, short-close
- *   <PoInvoiceMatching poId={id} onChanged={reload} />    PO page: supplier invoice ↔ PO ↔ GRN
+ *   <PoFulfilment poId={id} onChanged={reload} />         PO page: receipts, closure and three-way match
  *   <IncomingInspectionQueue />                           Quality queue: incoming material decisions
  */
 
@@ -49,12 +48,22 @@ function useLoad(url) {
  * Where every unit of the PO is
  * ======================================================================== */
 
-export function PoReceiptPosition({ poId, onChanged }) {
+// Both panels must show the same quantities and refresh together after a write.
+export function PoFulfilment({ poId, onChanged }) {
+  const position = useLoad(`/procurement/purchase-orders/${poId}/position`);
+  return <>
+    <PoReceiptPosition poId={poId} onChanged={onChanged} position={position} />
+    <PoInvoiceMatching poId={poId} onChanged={onChanged} position={position} />
+  </>;
+}
+
+export function PoReceiptPosition({ poId, onChanged, position }) {
   const { can } = useAuth();
   const mayClose = can("purchase.approve") || can("admin.update");
   /* A buyer asks to cancel undelivered quantity; a purchase approver decides (or cancels directly). */
   const mayRequest = mayClose || can("purchase.cancel") || can("purchase.update");
-  const { data: p, error, reload } = useLoad(`/procurement/purchase-orders/${poId}/position`);
+  const standalone = useLoad(position ? null : `/procurement/purchase-orders/${poId}/position`);
+  const { data: p, error, reload } = position || standalone;
   const { data: requests, reload: reloadRequests } = useLoad(`/procurement/cancel-requests?purchaseOrder=${poId}`);
   const pendingReq = (requests || []).find((r) => r.status === "PENDING");
   const [deciding, setDeciding] = useState(null);  // { action, comment }
@@ -62,6 +71,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
   const [reopening, setReopening] = useState(null); // { line, qty, reason }
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [expanded, setExpanded] = useState(false);
   const [fixing, setFixing] = useState(null);          // { reason } — recalculate totals
   const [cancellingGrn, setCancellingGrn] = useState(null);
   const [grnReason, setGrnReason] = useState("");
@@ -81,85 +91,105 @@ export function PoReceiptPosition({ poId, onChanged }) {
   const inProcess = p.lines.some((l) => l.inProcess > 0);
 
   return (
-    <section className="card p2p-card">
+    <section className="card p2p-card po-receipts">
       <div className="card__head p2p-head">
         <h2>Receipts and closure</h2>
         <div className="p2p-row"><Chip s={p.receiptState} /><Chip s={p.billingState} billing /></div>
+        <button className="po-receipt-toggle" aria-expanded={expanded} aria-controls="po-receipt-detail"
+          onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Hide details" : "View details"} · {p.lines.length} {p.lines.length === 1 ? "line" : "lines"}
+          <ChevronDown size={16} />
+        </button>
       </div>
       <div className="card__body">
-        <div className="p2p-scroll">
-          <table className="p2p-table">
-            <thead><tr>
-              <th>Item</th><th className="r">Ordered</th><th className="r">At gate</th><th className="r">In QC</th><th className="r">To post</th>
-              <th className="r">Received</th><th className="r">Rejected</th><th className="r">Short-closed</th><th className="r">Pending</th><th className="r">Invoiced</th><th />
-            </tr></thead>
-            <tbody>
-              {p.lines.map((l) => (
-                <tr key={l._id}>
-                  <td><ItemCell name={l.description} sku={l.sku} /></td>
-                  <td className="r p2p-mono">{n(l.ordered)}</td>
-                  <td className="r p2p-mono">{l.atGate ? n(l.atGate) : "—"}</td>
-                  <td className="r p2p-mono">{l.inQc ? n(l.inQc) : "—"}</td>
-                  <td className="r p2p-mono">{l.awaitingPost ? n(l.awaitingPost) : "—"}</td>
-                  <td className="r p2p-mono">{n(l.accepted)}</td>
-                  <td className="r p2p-mono">{l.rejected ? <span className="p2p-bad">{n(l.rejected)}</span> : "—"}</td>
-                  <td className="r p2p-mono">{l.shortClosed ? n(l.shortClosed) : "—"}</td>
-                  <td className="r p2p-mono"><strong>{n(l.pending)}</strong></td>
-                  <td className="r p2p-mono">{n(l.billed)}</td>
-                  <td className="r">
-                    {mayClose && l.shortClosed > 0 && (
-                      <button type="button" className="btn btn--ghost btn--sm" title="Re-open the short-closed quantity" onClick={() => setReopening({ line: l, qty: String(l.shortClosed), reason: "" })}>
-                        <RotateCcw size={13} /> Re-open
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <dl className="p2p-money">
+        {!expanded && <dl className="p2p-money po-receipt-totals">
           <div><dt>Ordered</dt><dd>{inr(t.ordered)}</dd></div>
           <div><dt>Received</dt><dd>{inr(t.accepted)}</dd></div>
-          <div><dt>Pending</dt><dd>{inr(t.pending)}</dd></div>
+          <div><dt>Pending · {pendingLines.length} {pendingLines.length === 1 ? "line" : "lines"}</dt><dd>{inr(t.pending)}</dd></div>
           <div><dt>Short-closed</dt><dd>{inr(t.shortClosed)}</dd></div>
-          <div><dt>Invoiced</dt><dd>{inr(t.billedValue)}</dd></div>
-          <div title="Goods received, not yet invoiced (at PO rate)"><dt>Received, not invoiced</dt><dd className={Math.abs(t.grni) > 0.009 ? "p2p-warn" : ""}>{inr(t.grni)}</dd></div>
-          {Math.abs(t.priceVariance) > 0.009 && <div><dt>Price variance</dt><dd>{inr(t.priceVariance)}</dd></div>}
-        </dl>
-        {t.finance && (t.finance.bills.length > 0) && (
-          <div className="p2p-finance">
-            <h3 className="cr-small" style={{ margin: "10px 0 4px" }}>Money with the supplier <span className="muted">— changed only by accounts: posting a bill, accepting a difference, paying it</span></h3>
+          {Math.abs(t.grni) > 0.009 && <div><dt>Received, not invoiced</dt><dd className="p2p-warn">{inr(t.grni)}</dd></div>}
+          {Math.abs(t.priceVariance) > 0.009 && <div><dt>Price variance</dt><dd className="p2p-warn">{inr(t.priceVariance)}</dd></div>}
+        </dl>}
+        <div id="po-receipt-detail" hidden={!expanded}>
+          {expanded && <>
+            <div className="p2p-scroll">
+              <table className="p2p-table">
+                <thead><tr>
+                  <th>Item</th><th className="r">Ordered</th><th className="r">At gate</th><th className="r">In QC</th><th className="r">To post</th>
+                  <th className="r">Received</th><th className="r">Rejected</th><th className="r">Short-closed</th><th className="r">Pending</th><th className="r">Invoiced</th><th />
+                </tr></thead>
+                <tbody>
+                  {p.lines.map((l) => (
+                    <tr key={l._id}>
+                      <td><ItemCell name={l.description} sku={l.sku} /></td>
+                      <td className="r p2p-mono">{n(l.ordered)}</td>
+                      <td className="r p2p-mono">{l.atGate ? n(l.atGate) : "—"}</td>
+                      <td className="r p2p-mono">{l.inQc ? n(l.inQc) : "—"}</td>
+                      <td className="r p2p-mono">{l.awaitingPost ? n(l.awaitingPost) : "—"}</td>
+                      <td className="r p2p-mono">{n(l.accepted)}</td>
+                      <td className="r p2p-mono">{l.rejected ? <span className="p2p-bad">{n(l.rejected)}</span> : "—"}</td>
+                      <td className="r p2p-mono">{l.shortClosed ? n(l.shortClosed) : "—"}</td>
+                      <td className="r p2p-mono"><strong>{n(l.pending)}</strong></td>
+                      <td className="r p2p-mono">{n(l.billed)}</td>
+                      <td className="r">
+                        {mayClose && l.shortClosed > 0 && (
+                          <button type="button" className="btn btn--ghost btn--sm" title="Re-open the short-closed quantity" onClick={() => setReopening({ line: l, qty: String(l.shortClosed), reason: "" })}>
+                            <RotateCcw size={13} /> Re-open
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
             <dl className="p2p-money">
-              <div title="Posted vendor bills, with GST, freight and any difference accounts accepted"><dt>Billed (posted)</dt><dd>{inr(t.finance.billedTotal)}</dd></div>
-              <div><dt>Paid</dt><dd>{inr(t.finance.paid)}</dd></div>
-              <div><dt>Payable</dt><dd className={t.finance.payable > 0.009 ? "p2p-warn" : ""}>{inr(t.finance.payable)}</dd></div>
-              {t.finance.notPosted > 0 && <div title="Bills entered or approved, not yet in the books"><dt>In bills not posted</dt><dd>{inr(t.finance.notPosted)}</dd></div>}
-              {Math.abs(t.finance.acceptedDifference) > 0.009 && <div title="Supplier's invoice total vs computed, accepted by accounts"><dt>Accepted difference</dt><dd>{inr(t.finance.acceptedDifference)}</dd></div>}
-              {t.finance.charges > 0 && <div><dt>Freight / charges</dt><dd>{inr(t.finance.charges)}</dd></div>}
+              <div><dt>Ordered</dt><dd>{inr(t.ordered)}</dd></div>
+              <div><dt>Received</dt><dd>{inr(t.accepted)}</dd></div>
+              <div><dt>Pending</dt><dd>{inr(t.pending)}</dd></div>
+              <div><dt>Short-closed</dt><dd>{inr(t.shortClosed)}</dd></div>
+              <div><dt>Invoiced</dt><dd>{inr(t.billedValue)}</dd></div>
+              <div title="Goods received, not yet invoiced (at PO rate)"><dt>Received, not invoiced</dt><dd className={Math.abs(t.grni) > 0.009 ? "p2p-warn" : ""}>{inr(t.grni)}</dd></div>
+              {Math.abs(t.priceVariance) > 0.009 && <div><dt>Price variance</dt><dd>{inr(t.priceVariance)}</dd></div>}
             </dl>
-            <div className="p2p-scroll"><table className="p2p-table">
-              <thead><tr><th>Bill</th><th>Supplier invoice</th><th>Status</th><th>Match</th><th className="r">Total</th><th className="r">Paid</th><th className="r">Outstanding</th></tr></thead>
-              <tbody>{t.finance.bills.map((b) => (
-                <tr key={b._id}>
-                  <td><Link className="p2p-mono" to={`/purchase/bills/${b._id}`}>{b.number}</Link></td>
-                  <td>{b.supplierBillNo || "—"}{b.invoiceTotal != null ? <div className="p2p-muted">printed {inr(b.invoiceTotal)}</div> : null}</td>
-                  <td>{String(b.status).toLowerCase().replace(/_/g, " ")}</td>
-                  <td>{b.match ? String(b.match).toLowerCase() : "—"}{b.acceptedValue ? <div className="p2p-muted">accepted {b.acceptedValue === "INVOICE" ? "invoice total" : "computed"}{b.adjustment ? ` · ${inr(b.adjustment)}` : ""}</div> : null}</td>
-                  <td className="r p2p-mono">{inr(b.total)}</td>
-                  <td className="r p2p-mono">{inr(b.paid)}</td>
-                  <td className="r p2p-mono">{inr(b.outstanding)}</td>
-                </tr>
-              ))}</tbody>
-            </table></div>
-          </div>
-        )}
-        <p className={`p2p-check ${t.balanced ? "" : "p2p-bad"}`}>
+            {t.finance && (t.finance.bills.length > 0) && (
+              <div className="p2p-finance">
+                <h3 className="cr-small" style={{ margin: "10px 0 4px" }}>Money with the supplier <span className="muted">— changed only by accounts: posting a bill, accepting a difference, paying it</span></h3>
+                <dl className="p2p-money">
+                  <div title="Posted vendor bills, with GST, freight and any difference accounts accepted"><dt>Billed (posted)</dt><dd>{inr(t.finance.billedTotal)}</dd></div>
+                  <div><dt>Paid</dt><dd>{inr(t.finance.paid)}</dd></div>
+                  <div><dt>Payable</dt><dd className={t.finance.payable > 0.009 ? "p2p-warn" : ""}>{inr(t.finance.payable)}</dd></div>
+                  {t.finance.notPosted > 0 && <div title="Bills entered or approved, not yet in the books"><dt>In bills not posted</dt><dd>{inr(t.finance.notPosted)}</dd></div>}
+                  {Math.abs(t.finance.acceptedDifference) > 0.009 && <div title="Supplier's invoice total vs computed, accepted by accounts"><dt>Accepted difference</dt><dd>{inr(t.finance.acceptedDifference)}</dd></div>}
+                  {t.finance.charges > 0 && <div><dt>Freight / charges</dt><dd>{inr(t.finance.charges)}</dd></div>}
+                </dl>
+                <div className="p2p-scroll"><table className="p2p-table">
+                  <thead><tr><th>Bill</th><th>Supplier invoice</th><th>Status</th><th>Match</th><th className="r">Total</th><th className="r">Paid</th><th className="r">Outstanding</th></tr></thead>
+                  <tbody>{t.finance.bills.map((b) => (
+                    <tr key={b._id}>
+                      <td><Link className="p2p-mono" to={`/purchase/bills/${b._id}`}>{b.number}</Link></td>
+                      <td>{b.supplierBillNo || "—"}{b.invoiceTotal != null ? <div className="p2p-muted">printed {inr(b.invoiceTotal)}</div> : null}</td>
+                      <td>{String(b.status).toLowerCase().replace(/_/g, " ")}</td>
+                      <td>{b.match ? String(b.match).toLowerCase() : "—"}{b.acceptedValue ? <div className="p2p-muted">accepted {b.acceptedValue === "INVOICE" ? "invoice total" : "computed"}{b.adjustment ? ` · ${inr(b.adjustment)}` : ""}</div> : null}</td>
+                      <td className="r p2p-mono">{inr(b.total)}</td>
+                      <td className="r p2p-mono">{inr(b.paid)}</td>
+                      <td className="r p2p-mono">{inr(b.outstanding)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>
+              </div>
+            )}
+            {p.receiptState !== "RECEIVED" && p.receiptState !== "SHORT_CLOSED" && (
+              <p className="p2p-muted">Record the vehicle at <Link to="/inventory/gate-entries">Gate entries</Link>. Create a <Link to="/inventory/grns">goods receipt</Link> from the entry, then post it after incoming QC accepts the goods.</p>
+            )}
+          </>}
+        </div>
+        {(expanded || !t.balanced) && <p className={`p2p-check ${t.balanced ? "" : "p2p-bad"}`}>
           {t.balanced ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
           {" "}Ordered {inr(t.ordered)} = received {inr(t.accepted)} + pending {inr(t.pending)} + short-closed {inr(t.shortClosed)}
           {t.balanced ? "" : " — does not add up; more was received than ordered on some line."}
-        </p>
+        </p>}
 
         {/* Money first: the header must equal its lines. */}
         {p.checks && !p.checks.totals.ok && (
@@ -206,10 +236,6 @@ export function PoReceiptPosition({ poId, onChanged }) {
             </ul>
             <span className="p2p-muted">Short-closing waits until these are posted or cancelled, so no quantity is counted twice.</span>
           </div>
-        )}
-
-        {p.receiptState !== "RECEIVED" && p.receiptState !== "SHORT_CLOSED" && (
-          <p className="p2p-muted">The store records the vehicle at <Link to="/inventory/gate-entries">Store › Gate entries</Link>; the store creates the GRN from the gate entry (<Link to="/inventory/grns">Store › Goods receipts</Link>); incoming QC accepts; the store posts the GRN, which puts accepted stock on the ledger.</p>
         )}
 
         {pendingReq && (
@@ -317,12 +343,13 @@ export function PoReceiptPosition({ poId, onChanged }) {
  * Supplier invoice ↔ PO ↔ GRN
  * ======================================================================== */
 
-export function PoInvoiceMatching({ poId, onChanged }) {
+export function PoInvoiceMatching({ poId, onChanged, position }) {
   const { can } = useAuth();
   const mayMatch = ["accounts.create", "accounts.update", "purchase.create"].some((k) => can(k));
   const mayApprove = ["accounts.approve", "purchase.approve", "admin.update"].some((k) => can(k));
   const mayBook = ["accounts.create", "accounts.update"].some((k) => can(k));
-  const { data: p, reload: reloadPosition } = useLoad(`/procurement/purchase-orders/${poId}/position`);
+  const standalone = useLoad(position ? null : `/procurement/purchase-orders/${poId}/position`);
+  const { data: p, reload: reloadPosition } = position || standalone;
   const { data: list, reload: reloadList } = useLoad(`/procurement/invoice-matches?purchaseOrder=${poId}`);
   const [form, setForm] = useState(null);
   const [preview, setPreview] = useState(null);

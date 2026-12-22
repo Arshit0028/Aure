@@ -104,43 +104,6 @@ function Links({ links }) {
   );
 }
 
-function TermsRevisionPanel({poId,onChanged}){
-  const toast=useToast();
-  const [data,setData]=useState(null),[error,setError]=useState(null),[editing,setEditing]=useState(false),[clauses,setClauses]=useState([]),[reason,setReason]=useState(''),[busy,setBusy]=useState(false);
-  const endpoint=`/purchase/orders/${poId}/terms-revision`;
-  const load=useCallback(()=>api.get(endpoint).then(r=>{setData(unwrap(r));setError(null);}).catch(e=>setError(err(e))),[endpoint]);
-  useEffect(()=>{load();},[load]);
-  const act=async(action)=>{
-    if(!reason.trim()||reason.trim().length<10){setError('Enter a reason of at least 10 characters.');return;}
-    if(action==='APPROVE'&&!window.confirm('Approve the revised contractual terms? Prices, quantities and original PO approval remain unchanged.'))return;
-    setBusy(true);setError(null);
-    try{
-      const r=action==='PROPOSE'?await api.post(endpoint,{base:data.base,reason,clauses}):await api.post(endpoint+'/decision',{requestId:data.pending.requestId,action,reason});
-      setData(unwrap(r));setEditing(false);setReason('');toast.success(action==='PROPOSE'?'T&C revision submitted for approval':'T&C revision decision saved');
-      onChanged?.();
-    }catch(e){setError(err(e));}finally{setBusy(false);}
-  };
-  if(!data)return error?<Panel title="T&C revisions"><p className="muted">{error}</p></Panel>:null;
-  const p=data.pending;
-  const renderClauses=(list)=> <ol style={{paddingLeft:22,margin:'8px 0'}}>{list.map((c,i)=><li key={i} style={{marginBottom:10}}><strong>{c.heading}</strong><div style={{whiteSpace:'pre-wrap',fontSize:13}}>{c.body}</div></li>)}</ol>;
-  return <Panel title="T&C revisions" actions={!p&&data.canPropose&&!editing?<button className="btn btn-sm" onClick={()=>{setClauses(data.current.clauses.map(c=>({...c})));setEditing(true);}}>Propose T&C revision</button>:null}>
-    {error&&<p role="alert" style={{color:'var(--danger, #b42318)'}}>{error}</p>}
-    {p?<div className="pa-form">
-      <div className="ac-note"><ShieldCheck size={15}/><span>Awaiting management approval. The issued PO and its financial values are unchanged.</span></div>
-      <p><strong>{p.proposed.title}</strong> · {p.proposed.clauses.length} clauses · {p.reason}</p>
-      <details><summary>Current approved terms ({p.before.clauses.length})</summary>{renderClauses(p.before.clauses)}</details>
-      <details open><summary>Proposed terms ({p.proposed.clauses.length})</summary>{renderClauses(p.proposed.clauses)}</details>
-      {data.canDecide&&<><Field label="Decision reason"><textarea rows={2} value={reason} onChange={e=>setReason(e.target.value)}/></Field><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button className="btn btn-signal" disabled={busy} onClick={()=>act('APPROVE')}>Approve T&C revision</button><button className="btn" disabled={busy} onClick={()=>act('REJECT')}>Reject</button></div></>}
-    </div>:editing?<div className="pa-form">
-      {clauses.map((c,i)=><div key={i} style={{padding:'8px 0'}}><Field label={`Clause ${i+1} heading`}><input value={c.heading||''} onChange={e=>setClauses(a=>a.map((x,j)=>i===j?{...x,heading:e.target.value}:x))}/></Field><Field label="Clause text"><textarea rows={3} value={c.body} onChange={e=>setClauses(a=>a.map((x,j)=>i===j?{...x,body:e.target.value}:x))}/></Field><button className="btn btn-sm" onClick={()=>setClauses(a=>a.filter((_,j)=>j!==i))}>Remove clause</button></div>)}
-      <button className="btn btn-sm" onClick={()=>setClauses(a=>[...a,{heading:'',body:''}])}>Add clause</button>
-      <Field label="Reason"><textarea rows={2} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
-      <div style={{display:'flex',gap:8}}><button className="btn btn-signal" disabled={busy} onClick={()=>act('PROPOSE')}>Submit for approval</button><button className="btn" onClick={()=>setEditing(false)}>Cancel</button></div>
-    </div>:<p className="muted">No pending T&C revision.</p>}
-    {(data.history||[]).map(h=><details key={h.requestId}><summary>{h.status} · {h.proposed.clauses.length} clauses · {fmtDateTime(h.decidedAt)} {h.decidedByName}</summary><p>{h.decisionReason}</p><details><summary>Previous terms</summary>{renderClauses(h.before.clauses)}</details><details><summary>Proposed terms</summary>{renderClauses(h.proposed.clauses)}</details></details>)}
-  </Panel>;
-}
-
 export function PoAmendmentPanel({ poId, onChanged }) {
   const toast = useToast();
   const [hist, setHist] = useState(null);
@@ -149,7 +112,7 @@ export function PoAmendmentPanel({ poId, onChanged }) {
   const [open, setOpen] = useState(false);
 
   const load = useCallback(() => {
-    api.get(`/procurement/purchase-orders/${poId}/amendments`).then((r) => { setHist(unwrap(r)); setError(null); }).catch((e) => setError(err(e)));
+    api.get(`/procurement/purchase-orders/${poId}/amendments`, { silent: true }).then((r) => { setHist(unwrap(r)); setError(null); }).catch((e) => setError(err(e)));
   }, [poId]);
   useEffect(() => { load(); api.get("/procurement/po-amendment-authority/me").then((r) => setAuthority(unwrap(r))).catch(() => setAuthority({ authorised: false })); }, [load]);
 
@@ -160,8 +123,6 @@ export function PoAmendmentPanel({ poId, onChanged }) {
   const list = [...(hist.amendments || [])].reverse();
 
   return (
-    <>
-    <TermsRevisionPanel poId={poId} onChanged={()=>{load();onChanged?.();}}/>
     <Panel
       title={<><History size={15} /> Amendments {po.revision ? <span className="pa-at">· revision A{po.revision}</span> : null}</>}
       actions={authority?.authorised && amendable ? <button type="button" className="btn btn-signal btn-sm" onClick={() => setOpen(true)}><FilePenLine size={14} /> Amend order</button> : null}
@@ -173,7 +134,7 @@ export function PoAmendmentPanel({ poId, onChanged }) {
           <div className="pa-stat"><span>Change since the original</span><b className={delta(hist.totalChange)}>{signed(hist.totalChange)}</b></div>
           <div className="pa-stat"><span>Billed · paid · payable</span><b>{fmtMoney(hist.finance?.billedTotal)} · {fmtMoney(hist.finance?.paid)} · {fmtMoney(hist.finance?.payable)}</b></div>
         </div>
-        {!list.length && <p className="muted" style={{ margin: 0 }}>Not amended — this is the order as approved.{authority?.authorised ? "" : " Only management users authorised in Setup › Approval configuration can amend it."}</p>}
+        {!list.length && <p className="muted" style={{ margin: 0 }}>No changes to prices, quantities or delivery dates.{authority?.authorised ? "" : " Only management users authorised in Setup › Approval configuration can amend it."}</p>}
         {list.length > 0 && (
           <div className="pa-list">
             {list.map((a, i) => (
@@ -204,7 +165,6 @@ export function PoAmendmentPanel({ poId, onChanged }) {
       </div>
       {open && <AmendDialog poId={poId} hist={hist} onClose={() => setOpen(false)} onDone={() => { setOpen(false); load(); onChanged?.(); toast.success("Purchase order amended — the original is kept in its history"); }} />}
     </Panel>
-    </>
   );
 }
 
