@@ -1,0 +1,127 @@
+import asyncio,base64,hashlib,hmac,json,os,re,tempfile
+from collections import Counter
+from contextlib import asynccontextmanager
+from datetime import datetime
+import boto3,fitz,httpx
+from botocore.config import Config
+from bullmq import Queue,Worker
+from fastapi import FastAPI,HTTPException,Header
+from pymongo import MongoClient
+from extract import siemens,reconcile
+from render import export
+
+env=os.environ
+bucket=env['PRICE_BUCKET']
+s3=boto3.client('s3',endpoint_url=env.get('S3_ENDPOINT'),config=Config(signature_version='s3v4',request_checksum_calculation='when_required'))
+db=MongoClient(env['MONGODB_URI']).get_default_database()
+opts={'connection':env['REDIS_URL']}
+queue=Queue('priceBooks',opts)
+
+
+def vision(png):
+    if not env.get('VISION_URL'):
+        return []
+    prompt="""Read this electrical price list independently. Return JSON {"rows":[{"display":"printed catalogue number","category":"MCB or RCCB or SPD or MCCB or Other","attributes":{"poles":1,"rating":1,"curve":"C","kA":7.5},"price":{"type":"LIST","paise":12300,"basis":"MRP"},"stock":true,"pack":"1/12"}]} using actual values only. Include each row, observe group headings, footnotes, LP vs MRP, orange square stock (null if no mark), null paise for PRICE_ON_REQUEST, REFER_OTHER_PRICELIST or NOT_PRICED. Return {"cannot_read":true} when uncertain."""
+    try:
+        response=httpx.post(env['VISION_URL'],headers={'Authorization':'Bearer '+env['VISION_KEY']},
+            json=dict(model=env['VISION_MODEL'],temperature=0,messages=[dict(role='user',content=[
+                dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(png).decode()))])]),timeout=120)
+        data=json.loads(response.raise_for_status().json()['choices'][0]['message']['content'])
+        return [] if data.get('cannot_read') else data['rows']
+    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError,AttributeError):
+        return []
+
+
+def process(book):
+    key={'plant':book['plant'],'book':book['_id']}
+    with tempfile.NamedTemporaryFile() as f:
+        s3.download_fileobj(bucket,book['path'],f)
+        f.seek(0)
+        digest=file_hash(f)
+        if not hmac.compare_digest(digest,book['sha256']):
+            raise ValueError('Upload checksum mismatch')
+        with fitz.open(f.name,filetype='pdf') as doc:
+            cover=doc[0].get_text()
+            date=None
+            match=re.search(r'5th November 2026',cover)
+            if match and book['make']=='Siemens':
+                date='2026-11-05'
+            counts=Counter()
+            for p in doc:
+                text=p.get_text()
+                kind='cover' if not p.number else 'index' if re.search(r'(?im)^\s*(index|contents)\s*$',text) else 'table' if re.search(r'\d+\.-|\bPOR\b|\b3VJ\d|\bMRP|\bLP\b',text,re.I) else 'check'
+                png=p.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
+                path=book['path']+'.'+str(p.number+1)+'.png'
+                s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
+                rows=[]
+                seen=[]
+                if kind in ('table','check'):
+                    rows=siemens(p)
+                    seen=vision(png)
+                counts.update(r['code'] for r in rows)
+                reconcile(rows,seen,set())
+                for r in rows:
+                    r['source'].update(file=book['name'],book=book['_id'])
+                    r.update(key,make=book['make'])
+                if rows:
+                    db.priceRows.insert_many(rows)
+                db.pricePages.insert_one(dict(key,page=p.number+1,path=path,kind=kind,
+                    count=len(rows),visionCount=len(seen),checked=False))
+            db.priceRows.update_many(dict(key,code={'$in':[c for c,n in counts.items() if n>1]}),
+                {'$set':{'status':'review','confidence':'uncertain'},'$addToSet':{'flags':'duplicate'}})
+            db.priceBooks.update_one({'_id':book['_id']},{'$set':dict(status='review',effective=date,pages=len(doc))})
+
+
+def run(data):
+    collection=db.priceBooks if data['type']=='import' else db.priceExports
+    query={'_id':data['id'],'plant':data['plant'],'status':'queued'}
+    item=collection.find_one_and_update(query,{'$set':{'status':'processing'}})
+    if not item:
+        return
+    try:
+        if data['type']=='import':
+            process(item)
+        else:
+            content=export(item)
+            s3.put_object(Bucket=bucket,Key=item['path'],Body=content,
+                ContentType='application/pdf' if item['format']=='pdf' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            collection.update_one({'_id':item['_id']},{'$set':{'status':'ready'}})
+    except Exception:
+        collection.update_one({'_id':item['_id']},{'$set':{'status':'failed'}})
+        raise
+
+
+async def handle(job,token):
+    await asyncio.to_thread(run,job.data)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    worker=Worker('priceBooks',handle,opts)
+    yield
+    await worker.close()
+    await queue.close()
+
+
+app=FastAPI(lifespan=lifespan)
+
+
+@app.post('/')
+async def command(data:dict,authorization:str=Header()):
+    if not hmac.compare_digest(authorization,'Bearer '+env['PRICE_SECRET']):
+        raise HTTPException(403)
+    if data['type'] in ('import','export'):
+        await queue.add(data['type'],data)
+        return {'queued':True}
+    put=data['type']=='put'
+    params=dict(Bucket=bucket,Key=data['path'])
+    if put:
+        params.update(ContentType='application/pdf',ContentLength=data['size'])
+    return {'url':s3.generate_presigned_url('put_object' if put else 'get_object',Params=params,ExpiresIn=900)}
+
+
+def file_hash(f):
+    digest=hashlib.sha256()
+    for chunk in iter(lambda:f.read(1024*1024),b''):
+        digest.update(chunk)
+    return digest.hexdigest()
