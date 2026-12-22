@@ -9,6 +9,7 @@ from fastapi import FastAPI,HTTPException,Header
 from pymongo import MongoClient
 from extract import siemens,reconcile
 from render import export
+from vendors import pairs
 
 env=os.environ
 bucket=env['PRICE_BUCKET']
@@ -46,17 +47,26 @@ def process(book):
             match=re.search(r'5th November 2026',cover)
             if match and book['make']=='Siemens':
                 date='2026-11-05'
+            compact=re.sub(r'\s+','',cover.upper())
+            if book['make']=='ABB' and 'WITHEFFECTFROM11THMAY2026' in compact:
+                date='2026-05-11'
+            if book['make']=='Schneider' and 'WITHEFFECTFROMJUNE10TH,2026' in compact:
+                date='2026-06-10'
+            if book['make']=='Havells' and 'W.E.F.1STAPRIL,2026' in compact:
+                date='2026-04-01'
             counts=Counter()
             for p in doc:
                 text=p.get_text()
                 kind='cover' if not p.number else 'index' if re.search(r'(?im)^\s*(index|contents)\s*$',text) else 'table' if re.search(r'\d+\.-|\bPOR\b|\b3VJ\d|\bMRP|\bLP\b',text,re.I) else 'check'
+                if book['make']=='L&K' and 'Lauritz Knudsen, 15.08.2026' in text:
+                    date='2026-08-15'
                 png=p.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
                 path=book['path']+'.'+str(p.number+1)+'.png'
                 s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
                 rows=[]
                 seen=[]
                 if kind in ('table','check'):
-                    rows=siemens(p)
+                    rows=siemens(p) if book['make']=='Siemens' else pairs(p,book['make'])
                     seen=vision(png)
                 counts.update(r['code'] for r in rows)
                 reconcile(rows,seen,set())
