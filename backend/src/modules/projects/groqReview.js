@@ -31,7 +31,7 @@ export async function readImage(image,key,signal,request=fetch){
   const res=await request('https://api.groq.com/openai/v1/chat/completions',{
     method:'POST',redirect:'error',signal,
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-    body:JSON.stringify({model:'qwen/qwen3.8-27b',temperature:0,max_completion_tokens:6000,
+    body:JSON.stringify({model:process.env.GROQ_VISION_MODEL?.trim() || 'qwen/qwen3.8-27b',temperature:0,max_completion_tokens:6000,
       response_format:{type:'json_object'},messages:[{role:'user',content:[
         {type:'text',text:prompt},{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.toString('base64')}}
       ]}]})
