@@ -3,6 +3,7 @@ import re
 from extract import normalized,source,money,basis_at
 
 patterns={
+    'Schneider':r'(?:[A-Z]{1,5}[0-9][A-Z0-9-]{4,}|[0-9]{5})',
     'ABB':r'[12][A-Z]{2,5}[A-Z0-9]{5,}(?:-\w+)*',
 }
 
@@ -10,6 +11,10 @@ patterns={
 def pairs(page,make,words=None):
     words=words or page.get_text('words')
     codes=[w for w in words if re.fullmatch(patterns[make],w[4])]
+    if make=='Schneider':
+        # Bare references are only candidates under an aligned reference heading.
+        headers=[w for w in words if w[4].lower().startswith('reference')]
+        codes=[w for w in codes if not w[4].isdigit() or any(h[1]<w[1] and abs(w[0]-h[0])<30 for h in headers)]
     result=[]
     for code in codes:
         x,y,end,_,display,*_=code
@@ -31,6 +36,13 @@ def pairs(page,make,words=None):
             types=[w[4] for w in words if 0<x-w[0]<75 and abs(w[1]-y)<3 and w[4].startswith(('ESB','EN'))]
             if len(types)==1:
                 attrs['type']=types[0]
+        if make=='Schneider':
+            stock=True if any(w[4]==';' and 0<=w[0]-end<8 and abs(w[1]-y)<3 for w in words) else None
+            if display.startswith('LV') and any(w[4]=='Breakers' for w in words):
+                category='MCCB'
+                currents=[w[4] for w in words if w[0]<x and abs(w[1]-y)<3 and re.fullmatch(r'[0-9]+A',w[4])]
+                if len(currents)==1:
+                    attrs['rating']=int(currents[0][:-1])
         result.append(dict(display=display,code=normalized(display),category=category,attributes=attrs,
                            price=dict(type=kind,paise=value,basis=basis),pack=None,stock=stock,
                            source=source(page,[code,price]),flags=['verify block and specifications']))
