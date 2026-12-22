@@ -1,3 +1,4 @@
+import { invalidateSession } from '../api/sessionCache.js';
 import WorkspaceSkeleton from './WorkspaceSkeleton.jsx';
 import { WorkspaceContext, VerifiedPlant } from '../context/WorkspaceContext.jsx';
 import { isNationalCode } from "../lib/plantCodes.js";
@@ -16,12 +17,23 @@ export default function PlantWorkspaceGate({children,choose=false}){
    request.then(({ data }) => {
      if (!live) return;
      workspace?.consume();
+     // First entry has no previous plant data to tear down. Use only the
+     // server-confirmed sole assignment, before mounting any operational view.
+     // Actual switches and invalid remembered IDs still require a clean reload.
+     if (!choose && !getWorkingPlant() && !data?.selectedIgnored &&
+         data?.allPlants === false && data.plants?.length === 1 && data.plants[0]?._id) {
+       const id = String(data.plants[0]._id);
+       setWorkingPlant(id);
+       invalidateSession();
+       setAccess({ ...data, selected: id });
+       return;
+     }
      setAccess(data);
    }).catch(e => {
      if (live) setError(e?.message || 'Unable to verify your plant access.');
    });
    return () => { live = false; };
- }, [workspace, reload]);
+ }, [workspace, reload, choose]);
  const current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());
  function select(p){setWorkingPlant(String(p._id));window.location.assign(choose?'/':window.location.pathname+window.location.search);}
  useEffect(()=>{if(!choose&&access&&!current&&access.plants?.length===1)select(access.plants[0]);},[access,current,choose]);

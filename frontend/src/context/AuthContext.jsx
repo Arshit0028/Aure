@@ -1,6 +1,6 @@
 import { prepareWorkspace, WorkspaceContext } from './WorkspaceContext.jsx';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
+import { post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
 import push from '../lib/pushNotifications.js';
 import { startRealtime } from '../api/realtime.js';

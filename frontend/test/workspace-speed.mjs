@@ -13,9 +13,13 @@ const plant = '100000000000000000000000';
 const user = '200000000000000000000000';
 const header = ['/auth/me', '/sales/whoami', '/hr/me/onboarding', '/plant-access/me'];
 try {
-  for (const path of ['/','/projects','/inventory/ledger','/login']) {
+  for (const scenario of ['desk', 'newAssignment', 'admin', 'deskOverride', 'unassigned', 'projects', 'ledger', 'login']) {
+    const path = ({ projects:'/projects', ledger:'/inventory/ledger', login:'/login', deskOverride:'/?view=desk' })[scenario] || '/';
+    const first = scenario === 'newAssignment';
+    const management = scenario === 'admin' || scenario === 'deskOverride';
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const requests = [], errors = [];
+    const requests = [], errors = [], assets = [], scoped = [];
+    let documents = 0;
     const national = path === '/projects';
     const gate = Promise.withResolvers();
     const observed = Promise.withResolvers();
@@ -23,12 +27,14 @@ try {
     page.on('pageerror', e => errors.push(e.message));
     if (path !== '/login') await page.addInitScript(id => {
       localStorage.setItem('ferp.access', 'local-fixture');
-      localStorage.setItem('ferp.plant', id);
-    }, plant);
+      if (id) localStorage.setItem('ferp.plant', id);
+    }, first ? null : plant);
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin || url.pathname.startsWith('/socket.io')) return route.abort();
       if (!url.pathname.startsWith('/api/')) {
+        if (route.request().isNavigationRequest()) documents++;
+        assets.push(url.pathname);
         const file = extname(url.pathname) ? url.pathname.slice(1) : 'index.html';
         const target = resolve(dist, file);
         assert.ok(target.startsWith(dist + sep));
@@ -36,11 +42,12 @@ try {
       }
       const p = url.pathname.slice(4);
       requests.push(p + url.search);
+      if (!header.includes(p) && p !== '/meta/direct') scoped.push(route.request().headers()['x-plant']);
       if (header.every(key => requests.includes(key))) observed.resolve();
       if (header.includes(p)) await gate.promise;
       const records = {
-        '/auth/me': { id:user, name:'Demo User', permissions:national ? ['projects.read'] : ['inventory.read'], roleCodes:['STORE'] },
-        '/plant-access/me': { plants:[{ _id:plant, name:'Demo', code:national?'NILS002':'NEMR001' }] },
+        '/auth/me': { id:user, name:'Demo User', permissions:national ? ['projects.read'] : management ? ['inventory.read','admin.read'] : ['inventory.read'], roleCodes:['STORE'] },
+        '/plant-access/me': { allPlants:false, plants:scenario === 'unassigned' ? [] : [{ _id:plant, name:'Demo', code:national?'NILS002':'NEMR001' }] },
         '/sales/whoami': { salesPermissions:[] },
         '/hr/me/onboarding': { status:'COMPLETED' },
         '/projects': { rows:[], count:0, page:1, limit:30 },
@@ -63,14 +70,30 @@ try {
         assert.equal(await page.locator('nav a').count(), 0);
         assert.ok(requests.every(p => header.includes(p)), requests.join(','));
       } finally { clearTimeout(timer); gate.resolve(); }
+      if (scenario === 'unassigned') {
+        await page.getByText(/no active plant assignment/).waitFor();
+        assert.equal(await page.locator('nav a').count(), 0);
+        assert.deepEqual(scoped, []);
+        assert.deepEqual(errors, []);
+        await page.close();
+        continue;
+      }
       await page.locator('.ms-shell').waitFor();
       assert.equal(requests.filter(p => p === '/plant-access/me').length, 1);
     }
-    if (path === '/') {
+    if (scenario === 'admin') {
+      await page.locator('.mgd').first().waitFor();
+      await page.waitForTimeout(500);
+      assert.ok(requests.includes('/dashboard/overview'));
+      assert.ok(!requests.includes('/dashboard/kpis'));
+      assert.ok(assets.some(p => p.includes('/AdminDashboard-')));
+    } else if (path.startsWith('/?') || path === '/') {
       await page.getByText(/Good (morning|afternoon|evening)/).first().waitFor();
       await page.waitForTimeout(1500);
       assert.equal(requests.filter(p => p === '/plant-access/me').length,1);
       assert.ok(requests.includes('/dashboard/kpis'));
+      assert.ok(!assets.some(p => p.includes('/AdminDashboard-') || p.includes('/charts-')));
+      assert.ok(scoped.length > 0 && scoped.every(id => id === plant), JSON.stringify(scoped));
     } else if (national) {
       await page.getByText('No projects found').waitFor();
       const search = page.getByPlaceholder('Search project, client or award');
@@ -106,7 +129,8 @@ try {
       assert.deepEqual(requests,['/auth/google/config']);
     }
     assert.deepEqual(errors, []);
-    console.log(path,requests.length,requests.join(' '));
+    assert.equal(documents, 1, scenario + ' reloaded the document');
+    console.log(scenario,requests.length,requests.join(' '));
     await page.close();
   }
 } finally { await browser.close(); }

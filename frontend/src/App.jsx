@@ -61,6 +61,7 @@ import "./lib/secureDownloads.js";
 const DesignSurface = lazyPage(() => import("./pages/design/DesignSurface.jsx"));
 const Login = lazyPage(() => import("./pages/Login.jsx"));
 const GoogleDone = lazyPage(() => import("./pages/GoogleDone.jsx"));
+const AdminDashboard = lazyPage(() => import("./pages/dashboard/AdminDashboard.jsx"));
 const Dashboard = lazyPage(() => import("./pages/Dashboard.jsx"));
 const Approvals = lazyPage(() => import("./pages/Approvals.jsx"));
 const ResourcePage = lazyPage(() => import("./pages/ResourcePage.jsx"));
@@ -327,6 +328,7 @@ function JoiningGate({ userId, children }) {
  */
 const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.read", "accounts.read", "quality.read", "dispatch.read", "maintenance.read", "costing.read"];
 function HomeGate() {
+  const { search } = useLocation();
   const { can } = useAuth();
   const me = usePlantAccess();
   const national = me?.plants?.some(p => isNationalCode(p.code) && String(p._id) === getWorkingPlant());
@@ -336,6 +338,9 @@ function HomeGate() {
   /* Gate security has no ERP module: straight to the gate desk. */
   if (can("gate.read") && !ERP_READ.some((k) => can(k)) && !can("hr.read")) return <Navigate to="/gate" replace />;
   if (can("hr.read") && !ERP_READ.some((k) => can(k))) return <Navigate to="/hr" replace />;
+  if (can("admin.read", "approvals.approve") && new URLSearchParams(search).get("view") !== "desk") {
+    return <AdminDashboard />;
+  }
   return <Dashboard />;
 }
 
@@ -924,7 +929,8 @@ function PrefetchScreens() {
     if (hasSession()) {
       // Overlap the requested module's code with verification, never fetch protected records here.
       preloadPath(window.location.pathname);
-      if (window.location.pathname === "/" && !SCOPE_HOME) Dashboard.preload().catch(() => {});
+      // HomeGate chooses the desk, management charts or a plant redirect.
+      // Avoid downloading any of them before the assignment is known.
     }
   }, []);
   usePrefetchOnIntent();
