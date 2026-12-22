@@ -21,3 +21,23 @@ test('server pricing, stale master, mismatch and null handling',()=>{
  assert.throws(()=>calc([a,b]));
  assert.deepEqual(calc([a,{...b,override:true}]).map(c=>c.total),[131760,null]);
 });
+
+test('manual evidence and conservative equality',()=>{
+ const manual={make:'ABB',display:'HT-part',category:'Transformer',price:item.price};
+ const cells=[{manual,bps:0}];
+ const quote=()=>snapshot([{panel:'P',feeder:'F',qty:1,cells}],new Map());
+ assert.throws(quote);
+ manual.note='Vendor offer Q123, line 4';
+ assert.equal(quote()[0].cells[0].source.note,manual.note);
+ manual.display='HT..';
+ assert.throws(quote);
+});
+
+test('half-up rounding is per unit and duplicated makes cannot double count',()=>{
+ const row={...item,price:{...item.price,paise:101}};
+ const a={id:'a',revision:'v',bps:5000};
+ const calc=cells=>snapshot([{panel:'P',feeder:'F',qty:3,cells}],new Map([['a',row]]));
+ assert.equal(calc([a])[0].cells[0].total,153);
+ assert.throws(()=>calc([a,a]));
+ assert.throws(()=>calc([{...a,bps:10001}]));
+});
