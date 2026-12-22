@@ -61,7 +61,7 @@ export default function StockOnHand() {
   const qp = { ...query, filter, warehouse: warehouse || undefined, group: group || undefined, scope, sort };
   const { data, meta, loading, refreshing, error, reload } = useResource(view === "items" ? "/inventory/stock-on-hand" : null, qp,
     { skip: view !== "items", live: ["StockLedgerEntry", "Grn", "MaterialIssue", "StoreRequisition", "inventory"] });
-  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 });
+  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 }, { skip: view !== "items" });
   const counts = meta?.counts || {};
   const totals = meta?.totals || {};
 

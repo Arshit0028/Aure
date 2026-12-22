@@ -77,31 +77,22 @@ export function StockLedger() {
 export function StockBalances({ embedded = false } = {}) {
   const [warehouse, setWarehouse] = useState('');
   const [group, setGroup] = useState('');
-  const { data, loading, reload } = useResource('/inventory/balances', { warehouse: warehouse || undefined, group: group || undefined }, { live: ['StockLedgerEntry', 'Grn', 'MaterialIssue', 'StoreRequisition', 'inventory'] });
-  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
-
-  const totalValue = (data || []).reduce((s, r) => s + (r.valuation || 0), 0);
-  /* 2,000+ rows at once (each animated) left the table blank: show 100 a page, searchable. */
-  const [q, setQ] = useState({ page: 1, q: '' });
-  const term = String(q.q || '').trim().toLowerCase();
-  /* An item's batches sit together, in the order issues draw them (FIFO): the first is the one in use. */
-  const ordered = [...(data || [])].sort((a, b) => String(a.item?.name || '').localeCompare(String(b.item?.name || '')) || String(a.warehouse?.code || '').localeCompare(String(b.warehouse?.code || '')) || (a.fifo?.rank || 99) - (b.fifo?.rank || 99));
+  const [q, setQ] = useState({ page: 1, limit: 100 });
   const [inUseOnly, setInUseOnly] = useState(false);
-  const base = inUseOnly ? ordered.filter((r) => r.fifo?.issuingNow) : ordered;
-  const filtered = term ? base.filter((r) => `${r.item?.sku} ${r.item?.name} ${r.warehouse?.code} ${r.batchNo || ''}`.toLowerCase().includes(term)) : base;
-  const PER = 100;
-  const pages = Math.max(1, Math.ceil(filtered.length / PER));
-  const page = Math.min(q.page || 1, pages);
-  const shown = filtered.slice((page - 1) * PER, page * PER);
+  const { data, meta, loading, refreshing, error, reload } = useResource('/inventory/balances', {
+    ...q, warehouse: warehouse || undefined, group: group || undefined, inUse: inUseOnly || undefined,
+  }, { live: ['StockLedgerEntry', 'Grn', 'MaterialIssue', 'StoreRequisition', 'inventory'] });
+  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
+  const totalValue = meta?.totalValue ?? 0;
 
   return (
     <>
       {embedded
-        ? <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>{`${data?.length || 0} batch balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}</p>
+        ? <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>{`${meta?.batchCount || 0} batch balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}</p>
         : <PageHeader
           eyebrow="Store"
           title="Stock by batch"
-          subtitle={`${data?.length || 0} item-warehouse balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}
+          subtitle={`${meta?.batchCount || 0} item-warehouse balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}
         />}
       <GroupTabs value={group} onChange={(g) => { setGroup(g || ''); setQ((x) => ({ ...x, page: 1 })); }} />
       <DataTable
@@ -125,16 +116,16 @@ export function StockBalances({ embedded = false } = {}) {
           { key: 'valuation', header: 'Value', align: 'right', mono: true, render: (r) => fmtMoney(r.valuation) },
           { key: 'lastMovementAt', header: 'Last moved', mono: true, render: (r) => fmtDate(r.lastMovementAt) }
         ]}
-        rows={shown}
-        meta={{ page, pages, total: filtered.length }}
+        rows={data || []}
+        meta={meta} refreshing={refreshing} error={error}
         query={q}
-        onQueryChange={(next) => setQ({ page: next.page || 1, q: next.q ?? q.q })}
+        onQueryChange={setQ}
         loading={loading}
         onReload={reload}
         emptyTitle="No stock on hand"
         emptyBody="Post an opening balance or a goods receipt to build the picture."
         toolbar={<>
-          <select className="select" style={{ width: 'auto', height: 32 }} value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+          <select className="select" style={{ width: 'auto', height: 32 }} value={warehouse} onChange={(e) => { setWarehouse(e.target.value); setQ(x => ({ ...x, page: 1 })); }}>
             <option value="">All warehouses</option>
             {(warehouses || []).map((w) => <option key={w._id} value={w._id}>{w.code} — {w.name}</option>)}
           </select>

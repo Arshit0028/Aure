@@ -1,4 +1,5 @@
 import { listWindow, listMeta } from '../../utils/listWindow.js';
+import { batchPage } from '../../services/batchPage.js';
 import { thresholdStock } from '../../services/thresholdStock.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
@@ -139,8 +140,14 @@ router.get('/ledger', authenticate, requirePermission('inventory.read'), asyncHa
 
 router.get('/balances', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
   const group = req.query.group && (req.query.group === 'none' || /^[a-f\d]{24}$/i.test(String(req.query.group))) ? String(req.query.group) : undefined;
-  const rows = await stockSnapshot({ warehouse: req.query.warehouse, itemType: req.query.itemType, materialGroup: group });
-  ok(res, rows, { count: rows.length });
+  const window = listWindow(req.query);
+  const snapshot = await stockSnapshot({
+    warehouse: req.query.warehouse, itemType: req.query.itemType, materialGroup: group, compact: !!window,
+  });
+  if (!window) return ok(res, snapshot, { count: snapshot.length });
+  const { rows, meta } = batchPage(snapshot, req.query, window);
+  await Item.populate(rows.map(row => row.item), { path: 'materialGroup', select: 'code name', options: { lean: true } });
+  ok(res, rows, meta);
 }));
 
 /* ---------------------------- Stock on Hand ---------------------------- */
