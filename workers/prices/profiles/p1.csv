@@ -9,7 +9,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 8,595,842,78,0,other,1,0,Please contact the nearest branch office for Prices of the following products : Note: Prod
 9,595,842,0,0,other,0,0,
 10,595,842,311,0,table,2,0,"03 MI Contactors 6-150A, AC-3 Rating Understanding customer requirements, we make sure tha"
-11,595,842,814,0,table,2,10,Cat. No. M.R.P. (`) Per Unit 1 NO 1 NC 1 NO 1 NC 1 NO 1 NC 1 NO 1 NC # # # # # # 2 NO + 2 
+11,595,842,814,0,table,2,10,Cat. No. M.R.P. (`) Per Unit 1 NO 1 NC 1 NO 1 NC 1 NO 1 NC 1 NO 1 NC # # # # # # 2 NO + 2
 12,595,842,941,0,table,4,8,"For DC control (Std. Coil Voltage - 24, 110, 220V) 20A 20A 20A 20A 20A 20A CS94021 CS94022"
 13,595,842,802,0,table,5,4,4 Pole Power Contactors - Type MCX Features › Conforms to IS / IEC 60947-4-1 & IEC 60947-4
 14,595,842,599,0,table,4,3,"M.R.P. (`) Per Unit Type kVAr Rating @ 440V, 3Ph, 50Hz Cat. No. Std. Pkg. (Nos.) Built-in "
@@ -17,7 +17,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 16,595,842,614,0,table,5,5,Note: Ordering Suffix for Add-on aux. contact blocks : OOOO Side Mounting Add-on aux. Cont
 17,595,842,246,0,table,3,2,Star Delta Starter - Link DOL Starter - Link Contactor MMS Link Accessories - Connecting L
 18,595,842,728,0,table,7,9,MNX Spare Coils MCX Spare Kits Spare Contact Kit and Spare Coil Spares [8538] Spare Contac
-19,595,842,659,0,table,2,7,Thermal Overload Relays [8536] Type MN - Suitable for MNX Contactor Features Available in 
+19,595,842,659,0,table,2,7,Thermal Overload Relays [8536] Type MN - Suitable for MNX Contactor Features Available in
 20,595,842,616,0,table,7,2,Accessories for Thermal Overload Relays [8538] Type RX Thermal Overload Relays [8536] Feat
 21,595,842,322,0,table,4,3,"Type REO - Electronic Overload Relay Features › Protections: » Overload » Single Phasing, "
 22,595,842,0,0,other,0,0,
@@ -50,7 +50,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 49,595,842,412,0,table,2,2,"› Conforms to IS/IEC 60947-2 16A to 800A, 3P & 4P › 36kA, 50kA, 80kA,120kA & 200kA breakin"
 50,595,842,374,0,table,2,2,Overload Release Range (A) 3 Pole 4 Pole Cat No Cat No DZ4F0160NXD1AOOOO DZ4T0200NXD1AOOOO
 51,595,842,321,0,table,2,2,DZ MCCB with Microprocessor Release DZ MCCB with Microprocessor Release iTRP1 dsine-DZ iTR
-52,595,842,367,0,table,2,3,DZ MCCB with Microprocessor Release iTRP1 80kA 50kA DZ4-250N DZ6-400N DZ7-800N/ DZ7-1000N 
+52,595,842,367,0,table,2,3,DZ MCCB with Microprocessor Release iTRP1 80kA 50kA DZ4-250N DZ6-400N DZ7-800N/ DZ7-1000N
 53,595,842,415,0,table,2,3,# DZ1-160D / DZ1-200D # DZ2-160D DZ4-250D DZ6-400D Type 4 Pole Cat No 3 Pole Cat No Breaki
 54,595,842,291,0,check,0,0,36/50/80/120 36/50/80/120/200 36/50/80/120/200 40 63 100 160 200 250 400 630 800 1000 $ DZ
 55,595,842,222,0,table,1,2,"Range: 16A to 800A, 50kA › Suitable for isolation › Wide Range of snap fit Internal and Ex"
@@ -60,7 +60,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 59,595,842,370,0,table,2,2,Internal Accessories Cat No 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 EM90518BOOO EM90031POOO EM90031B
 60,595,842,548,0,table,3,2,External Accessories Description DZ0 Direct ROM DZ1 Direct ROM DZ2 Direct ROM DZ4 Direct R
 61,595,842,530,0,table,6,2,Plug-in Draw-out Accessories for DZ MCCBs [8538] DZ1 DZ2 DZ4 DZ6 DZ7 Plug-in Draw-out Full
-62,595,842,487,0,table,3,2,Accessories for DZ MCCBs [8538] Front Slider Cable Base Plate Rear Base Plate DZ1 DZ2 DZ4 
+62,595,842,487,0,table,3,2,Accessories for DZ MCCBs [8538] Front Slider Cable Base Plate Rear Base Plate DZ1 DZ2 DZ4
 63,595,842,313,0,table,2,2,"1 1 1 1 1 1 1 1 1 25 › Conforms to IS/IEC 60947-2 › 20A to 630A, 3P & 4P › 25kA, 36kA, 50k"
 64,595,842,311,0,table,3,2,DN MCCB with Thermal - Magnetic Release * Price on request General Information › Use of ph
 65,595,842,335,0,table,2,2,"DN MCCB with Microprocessor Release MTX1.0 Breaking Capacity Icu at 415V AC, 50Hz. (kA) Re"
@@ -77,7 +77,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 76,595,842,237,0,table,3,3,"SMDB Accessories [8537] Metering, Bottom Cabling & Corner Box Side Cabling Box Note: Ammet"
 77,595,842,98,0,other,0,0,"Avail Exclusive Benefits Under ""FIRST SERVE"" Program for Our Air Circuit Breakers in India"
 78,595,842,0,0,other,0,0,
-79,595,842,395,0,other,0,0,Range of Air Circuit Breakers › Complete range conforms to IS/IEC 60947-2 & IEC 60947-2 › 
+79,595,842,395,0,other,0,0,Range of Air Circuit Breakers › Complete range conforms to IS/IEC 60947-2 & IEC 60947-2 ›
 80,595,842,623,0,other,0,0,ACB ordering information: Air Circuit Breakers Version Draw-out D Fixed F Cradle/Fixed Par
 81,595,842,453,0,table,10,4,ACBs upto 690V AC with UW-MTX1G (LSING - BCD Switches) and UW-MTX1.5G (LSING + Current Met
 82,595,842,363,0,check,5,0,UW108HXF01800 UW110HXF01800 UW112HXF01800 UW116HXF01800 UW120HXF01800 UW225HXF01800 UW232H
@@ -90,17 +90,17 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 89,595,842,612,0,table,12,5,Version Rating Breaking Capacity Icu=Ics=Icw (1 sec) 630A 800A 1000A 1250A 1600A 50kA 50kA
 90,595,842,571,0,table,11,5,C-POWER Air Circuit Breakers [8536] 4 Pole Cat. No. 3 Pole SL95311 SL95321 SL95312 SL95322
 91,595,842,531,0,table,4,4,"Note: a. The Numerical in brackets, against various accessories indicate the SICs required"
-92,595,842,276,0,table,2,4,Protection Releases CT M.R.P. (`) Per Unit Cat. No. Description CTs for SR18G / SR18G+D / 
+92,595,842,276,0,table,2,4,Protection Releases CT M.R.P. (`) Per Unit Cat. No. Description CTs for SR18G / SR18G+D /
 93,595,842,0,0,other,0,0,
 94,595,842,0,0,other,0,0,
 95,595,842,505,0,table,3,6,88 Power Quality Solutions Power Factor Correction Capacitors [8532] Parameters Standard D
 96,595,842,617,0,table,3,16,Power Quality Solutions APP Capacitors Features High over current withstand capacity 2.5 x
 97,595,842,614,0,table,5,6,"Power Quality Solutions Detuned Reactors, 440 V, 50 Hz [8504] Features › Copper & Aluminiu"
 98,595,842,366,0,table,3,2,Features › Conforms to IS / IEC 60947-4-1 & IEC 60947-4-1 › Delatching type early make con
-99,595,842,412,0,table,3,7,Features › 3 Phase Current and Voltage measurement › PF display - 3 Digit after decimal › 
+99,595,842,412,0,table,3,7,Features › 3 Phase Current and Voltage measurement › PF display - 3 Digit after decimal ›
 100,595,842,143,0,check,0,1,"ASVG Features › Dynamic Stepless PF correction, Load balancing & Harmonic Mitigation › Sui"
 101,595,842,329,0,table,4,2,Power Quality Solutions Active Harmonic Filter (AHF) [8543] AHF ACTIVE HARMONIC FILTER - M
-102,595,842,639,0,check,0,3,Panel Rating (kVAr) Physical Step Size (kVAr) No. of Physical Steps Electrical Steps (All 
+102,595,842,639,0,check,0,3,Panel Rating (kVAr) Physical Step Size (kVAr) No. of Physical Steps Electrical Steps (All
 103,595,842,0,0,other,0,0,
 104,595,842,0,0,other,0,0,
 105,595,842,276,0,other,0,0,* REF11 is meant for Generator Differential Protection Correlation between ANSI/IEEE devic
@@ -124,11 +124,11 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 123,595,842,481,0,table,2,1,› Suitable for machine applications › o Rated for -10 to 50 C ambient temperature › Inbuil
 124,595,842,0,0,other,0,0,
 125,595,842,581,0,table,2,0,Range : 0.37kW HD to 315kW ND › Detachable 8 line Graphical LCD keypad with battery for RT
-126,595,842,283,0,check,2,0,Accessories for AC Drives [8504] Cat. No. Description M.R.P. (`) Per Unit Drive Model * * 
+126,595,842,283,0,check,2,0,Accessories for AC Drives [8504] Cat. No. Description M.R.P. (`) Per Unit Drive Model * *
 127,595,842,448,0,table,4,1,xS1000 Soft Starters : For Standard Applications Inbuilt Bypass Contactor › Soft Start / S
 128,595,842,538,0,table,4,1,Digital Soft Starters [8504] Note: For prices please contact nearest branch office * Price
 129,595,842,205,0,check,2,0,Digital Soft Starters [8504] Optional Modules/Cards for xS Series Description xS1000 & xS2
-130,595,842,486,0,check,0,0,Main CPU › 8 Digital Inputs › 24 V DC Power Supply › 8 Digital Outputs (Relay Output) 5 A 
+130,595,842,486,0,check,0,0,Main CPU › 8 Digital Inputs › 24 V DC Power Supply › 8 Digital Outputs (Relay Output) 5 A
 131,595,842,673,0,table,3,0,"› AC / DC power supply › Supports Upto 196 IOs, Relay and transistor outputs › Flexible I/"
 132,595,842,322,0,check,2,0,› Wide Range upto 15” in size › Application Memory: FLASH EPROM / Screen area: 64MB/User f
 133,595,842,0,0,other,0,0,
@@ -142,10 +142,10 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 141,595,842,487,0,table,5,4,SPDs (Surge Protection Devices) [8536] 800V Solar Application ACCL (Automatic Changeover w
 142,595,842,468,0,table,5,6,"Changeover Switches [8536] Auxiliary Contact - 6A , 240V AC, (1NO+1NC), 0.5 Mod Shunt Rele"
 143,595,842,490,0,table,4,2,"16A, 2P+E 32A, 2P+E 16A, 3P+E 32A, 3P+E 16A, 3P+N+E 32A, 3P+N+E 700 1105 895 1305 945 1260"
-144,595,842,242,0,check,2,0,137 Distribution Board suitable for Aluminum shuttering (Mivan) Construction DBs suitable 
+144,595,842,242,0,check,2,0,137 Distribution Board suitable for Aluminum shuttering (Mivan) Construction DBs suitable
 145,595,842,0,0,other,0,0,
 146,595,842,596,0,table,2,3,"139 Highlights › Conforms to IEC 61439-1 & 3 › IK 08-for single door DBs, IK 09-for double"
-147,595,842,510,0,table,4,2,140 PPI DB [8537] TPN Phase Segregated DB [8537] Highlights › Conforms to IEC 61439-1 & 3 
+147,595,842,510,0,table,4,2,140 PPI DB [8537] TPN Phase Segregated DB [8537] Highlights › Conforms to IEC 61439-1 & 3
 148,595,842,600,0,table,4,3,141 Highlights › Conforms to IEC 61439-1 & 3 › IK 09-for double door Dbs › Available in CR
 149,595,842,636,0,table,6,4,142 Plug & Socket DB [8537] Highlights › Conforms to IEC 61439-1 & 3 › Suitable for Surfac
 150,595,842,554,0,table,5,3,143 Cable End Boxes [8537] Highlights › Distribution Boards equipped with provisions to mo

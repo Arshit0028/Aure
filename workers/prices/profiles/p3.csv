@@ -9,8 +9,8 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 8,595,842,379,0,table,2,6,"ACB Ordering Code Logic 1, 2, 3 4 5 6 7 8, 9 10 11, 12 13 Product Pole Breaking Capacity M"
 9,595,842,134,0,table,2,2,400 A – 3200 A Breaking Capacity @ 415 V E Frame S Frame H Frame 400 A - 2000 A 400 A - 20
 10,595,842,405,0,table,9,5,Current Rating Rated Ultimate Short-circuit Breaking Capacity Ics = 100 % Icu at MANUAL EL
-11,595,842,402,0,table,12,6,* Please refer table A to Product price list To replace $ Please refer table 1 at page-12 
-12,595,842,671,0,table,12,13,* Please refer table A to Product price list To replace $ Please refer table 1 at page-12 
+11,595,842,402,0,table,12,6,* Please refer table A to Product price list To replace $ Please refer table 1 at page-12
+12,595,842,671,0,table,12,13,* Please refer table A to Product price list To replace $ Please refer table 1 at page-12
 13,595,842,253,0,check,2,0,(Conforms to IS/IEC:60947-2) Air Circuit Breaker Ref. Description Ref. Description 1 Rotar
 14,595,842,366,0,check,2,0,New Range of Intelligent Protection Release (IPR)+ S. No. Features IPR E+ IPR 1+ IPR 3+ IP
 15,595,842,360,0,table,5,2,Protection Release for Titania+ Model Name N Type A Type P Type H Type LN LA LP LH Frequen
@@ -22,7 +22,7 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 21,595,842,345,0,table,3,2,"Accessories Description Cat. No Per Unit LP (`) Shunt Trip - QT160, QT250 & QT630 24 Vdc I"
 22,595,842,117,0,table,2,0,Range : 16 A – 160 A No. of Poles : 3 Pole & 4 Pole Breaking Capacity Ics = Icu = 100% upt
 23,595,842,488,0,table,6,5,Rated Ultimate Shortcircuit Breaking Capacity Icu at 415 V (kA rms) Rated Service short ci
-24,595,842,244,0,table,3,3,Note: Phase barriers are supplied along with MCCBs Spreader terminals are available as an 
+24,595,842,244,0,table,3,3,Note: Phase barriers are supplied along with MCCBs Spreader terminals are available as an
 25,595,842,373,0,table,6,5,Moulded Case Circuit Breakers (Conforms to IS/IEC:60947-2) Rated Ultimate Shortcircuit Bre
 26,595,842,428,0,table,6,6,Adjustable thermal (70%-100%) in TP & FP for A frame Adjustable thermal (80%-100%) in TP &
 27,595,842,327,0,table,6,3,L Frame Moulded Case Circuit Breakers (Conforms to IS/IEC:60947-2) Adjustable Thermal & Ad
@@ -31,14 +31,14 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 30,595,842,290,0,table,4,4,Moulded Case Circuit Breakers (Conforms to IS/IEC:60947-2) Description HIM 800 Frame Per U
 31,595,842,20,0,check,2,0,"31 Effective from 1st April, 2026 List Price (LP) are in Indian ` & as per Standard Terms "
 32,595,842,29,0,check,2,0,"Circuit Breakers for High Voltage & Renewable Energy Application Effective from 1st April,"
-33,595,842,399,0,table,4,3,• Range : 40 A - 630 A • No. of Poles : 3 Pole & 4 Pole • Breaking capacity : Ics = Icu = 
+33,595,842,399,0,table,4,3,• Range : 40 A - 630 A • No. of Poles : 3 Pole & 4 Pole • Breaking capacity : Ics = Icu =
 34,595,842,367,0,table,4,8,Green Energy Solutions Green Energy Solutions G G • Range : 40 A - 800 A - DC 750 V for 3P
 35,595,842,326,0,table,8,3,"250 A Panel Board, OG TP A’Tron MCCB’s 250 A Panel Board, OG FP A’Tron MCCB’s Current Rati"
 36,595,842,324,0,table,8,2,"‘G’ Frame Panel Boards, O/G TP MCCBs G-Frame (10 kA) * The outgoings number of ways is the"
 37,595,842,463,0,table,7,4,Incomer** Outgoing* (No. of Ways) Double Door Item Code Per Unit LP (`) 250 A “AA” Frame M
 38,595,842,444,0,table,12,7,Description Item Code Per Unit LP (`) 250 A Incoming change Over switch-F1 ISSBOU0708 1686
 39,595,842,403,0,table,7,6,Open Enclosure Frame Rating (A) Catalogue Code Per Unit LP (`) IS00 p 40 A IHCCFO0040 7880
-40,595,842,294,0,table,7,7,MTSE to RTSE Conversion Kit Code Item Description Per Unit LP (`) ISSCNX0214 MOTOR MODULE 
+40,595,842,294,0,table,7,7,MTSE to RTSE Conversion Kit Code Item Description Per Unit LP (`) ISSCNX0214 MOTOR MODULE
 41,595,842,240,0,table,7,1,HSN Code: 85389000 HSN Code: 85389000 HSN Code: 85389000 HSN Code: 85389000 Code Item Desc
 42,595,842,198,0,table,7,4,"Four Pole, AC-31A, 50 Hz, 415 V Automatic/Manual with complete protection Rating A Item Co"
 43,595,842,368,0,table,7,6,"Conforms to IS:13947 (Part-3); IEC:60947-3 By Pass Switch Four Pole, 415 V Frame Size Curr"
@@ -53,10 +53,10 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 52,595,842,117,0,check,2,0,"9 A, 12 A, 18 A, 22 A • 3 Pole Power Contactors • Wide band Operating Coils • Finger proof"
 53,595,842,59,0,check,2,0,• Overload Relays • Trip Class - 10 A • Automatic Reset / Manual Reset • Test Button for e
 54,595,842,702,0,table,3,7,"Magnetic Contactor 3 Pole Power Contactors Frame Size AC-3 Duty Rating at 415 V, 50 Hz AC-"
-55,595,842,519,0,table,6,4,Frame Size AC 1 Duty Power Poles Item Code Per Unit LP (`) Power Poles Item Code Per Unit 
+55,595,842,519,0,table,6,4,Frame Size AC 1 Duty Power Poles Item Code Per Unit LP (`) Power Poles Item Code Per Unit
 56,595,842,521,0,table,3,5,"Frame Size AC-3 Duty Rating at 415 V, 50 Hz AC-1 Duty Rating at 415 V, 50 Hz Power Poles I"
 57,595,842,115,0,table,2,0,Accessories 1 2 1 3 4 9 - 100 AF • Auxiliary Contact Block (Front Side) HGS TB • Auxiliary
-58,595,842,478,0,table,4,5,Suitable for Coil Type Voltage Item Code Per Unit LP (`) “For all Frame-1 Contactors (HGS 
+58,595,842,478,0,table,4,5,Suitable for Coil Type Voltage Item Code Per Unit LP (`) “For all Frame-1 Contactors (HGS
 59,595,842,643,0,table,5,7,Thermal Over Load Relay (Auto/ Manual Reset) - HGST Series Features: • Range : 0.12 A – 80
 60,595,842,356,0,table,3,1,Features: • Range : 3 kVAr to 66 kVAr • De-latching Type design of Resistor Switching Bloc
 61,595,842,359,0,table,2,1,Range & Switching Capabilities Motor Protection Circuit Brekers Type Oper- ating Method Ve
@@ -70,19 +70,19 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 69,595,842,390,0,table,4,2,HP kW Full load Line Current Full Load phase current Contactor Size Overload Relay Range (
 70,595,842,117,0,table,3,1,Spares for Industrial Motor Starter - HGS Series Type Item Code Per Unit LP (`) Start Push
 71,595,842,23,0,check,2,0,"Agricultural Motor Starter 71 Effective from 1st April, 2026 List Price (LP) are in Indian"
-72,595,842,154,0,check,2,0,1 f & 3 f Urja DOL Starters Ratings - 0.55 kW to 11 kW (0.75 HP to 15 HP) - 3 f Ratings - 
+72,595,842,154,0,check,2,0,1 f & 3 f Urja DOL Starters Ratings - 0.55 kW to 11 kW (0.75 HP to 15 HP) - 3 f Ratings -
 73,595,842,525,0,table,5,2,Urja Lite DOL Starters DOL Starters 3 Phase - Agri Series Features: • Range: upto 10 HP DO
-74,595,842,438,0,table,4,2,Automatic Star Delta Submersible Pump Controller (Standard) HP Max Operating Current 135% 
+74,595,842,438,0,table,4,2,Automatic Star Delta Submersible Pump Controller (Standard) HP Max Operating Current 135%
 75,595,842,801,0,table,4,6,HP Rating kW Overlaod Relay (A) Contactor (A) Start Capacitor mF (MFD) Run Capacitor mF (M
 76,595,842,580,0,table,6,2,Relay Range (A) Suitable for Poles Type Item Code Item Description Per Unit LP (`) 3.8 A -
 77,595,842,193,0,table,3,1,HSN Code: 85389000 Spare Agri Contactor 2P / 4P Type Rating Item Code Per Unit LP (`) Hous
-78,595,842,163,0,table,4,3,Single Phase Sub. Starter - Spares DOL Starter - Spares Type Item Code Per Unit LP (`) NO 
+78,595,842,163,0,table,4,3,Single Phase Sub. Starter - Spares DOL Starter - Spares Type Item Code Per Unit LP (`) NO
 79,595,842,121,0,table,3,2,Spares - Motor Starters & Controllers Type Item Code Per Unit LP (`) Start Push Button - G
 80,595,842,208,0,table,4,2,Features: • Range : 6 kW to 12 kW • Conforms to IS/IEC 61439 & 60529 • Provided with Prote
 81,595,842,23,0,check,2,0,"Power Quality Solutions 81 Effective from 1st April, 2026 List Price (LP) are in Indian ` "
 82,595,842,438,0,table,2,1,Power Capacitors Parameters Splendid Duty Heavy Duty Plus / Heavy Duty Super Heavy Duty (d
 83,595,842,633,0,table,2,0,Calculation of Required kVAr Operating load kW and its average power factor (PF) as per th
-84,595,842,793,0,table,5,6,Rating kVAr Item Code Description Standard Pack No of unit/s Master Pack No of unit/s Per 
+84,595,842,793,0,table,5,6,Rating kVAr Item Code Description Standard Pack No of unit/s Master Pack No of unit/s Per
 85,595,842,751,0,table,3,4,Warrior - Super Heavy Duty Cylindrical Capacitors (IS: 13340 / IEC: 60831) Rating kVAr Ite
 86,595,842,387,0,table,3,3,(IS: 13340 / IEC: 60831) Other Ratings on request Other Ratings on request Mini / Master -
 87,595,842,715,0,table,3,4,Champ - Heavy Duty Plus Square Capacitors (IS: 13340 / IEC: 60831) **Higher Rating above 5
@@ -97,5 +97,5 @@ page,width,height,words,replacement chars,candidate type,price headers,number co
 96,595,842,271,0,table,4,0,IEEE 519-2014 Guidelines for Harmonics Limits AHF Technical Table 2 - Current distortion l
 97,595,842,212,0,table,4,3,Rating in (A) Cat No. Description Per Unit MRP (`) 30 A On Request 30 A / 415 AHF Module O
 98,595,842,119,0,check,2,0,Power Quality Audit Scope • Capturing load profile of all relevant sections (with non line
-99,595,842,298,0,table,3,2,Agri Boost Cylindrical Capacitors for Agriculture Applications Agriculture Duty Capacitor 
+99,595,842,298,0,table,3,2,Agri Boost Cylindrical Capacitors for Agriculture Applications Agriculture Duty Capacitor
 100,595,842,420,0,table,8,1,"Havells India Ltd. Corp Office: QRG Towers, 2D, Sector-126, Expressway, Noida-201304 (U.P."
