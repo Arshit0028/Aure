@@ -23,9 +23,10 @@ import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
 import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
-import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+import { PoFulfilment } from "../components/ProcurementPanels.jsx";
 import OrderCopy from "../components/purchase/OrderCopy.jsx";
 import ChangePoTerms, { SavedPoTerms } from "../components/purchase/ChangePoTerms.jsx";
+import PoTermsRevision from "../components/purchase/PoTermsRevision.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
 import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
 import ItemCell from "../components/ItemCell.jsx";
@@ -64,7 +65,7 @@ export default function PurchaseOrderDetail() {
   const toast = useToast();
   const { can } = useAuth();
 
-  if (!po) return <Skeleton height={300} />;
+  if (!po || po._id !== id) return <Skeleton height={300} />;
   /* A service PO: completed on this page, never received at the gate. */
   const service = po.poType === "SERVICE";
 
@@ -74,6 +75,8 @@ export default function PurchaseOrderDetail() {
   const isApproved =
     ["APPROVED", "PARTIAL", "COMPLETED"].includes(po.status) ||
     Boolean(po.approvedAt);
+
+  const hasAmendments = ["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status);
 
   const printPdf = async (inline) => {
     setPrinting(true);
@@ -239,14 +242,18 @@ export default function PurchaseOrderDetail() {
         }
       />
 
+      {hasAmendments && <PoTermsRevision
+        key={[id, po.revision, po.receiptStatus, po.billingStatus, po.status].join("-")}
+        po={po} onChanged={reload} />}
+
       {/* Two columns on a desk, one on a phone (styles/procurement.css). */}
       <div className="grid po-detail-grid">
         <div className="stack">
           {po.nationalProject&&<Panel title="National project"><Link to={`/projects/${po.nationalProject}`}>{po.projectNumber||"Open project"}</Link>{po.projectPointCode&&<p>BOQ point {po.projectPointCode}</p>}</Panel>}
-          <Panel title="Order lines" padded={false}>
+          <Panel title={"Order lines · " + (po.lines?.length || 0)} padded={false}>
             {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
             {po.lines?.some(l=>l.uomDisplay&&l.uomDisplay.source!=="ORDER")&&<div role="alert" className="s-nudge s-nudge--warn" style={{margin:10}}>Some historical order units are missing or unresolved. An asterisk (*) means the current Item Master unit, not a verified historical PO unit. Confirm the original unit before sharing the PDF.</div>}
-            <div className="table-wrap">
+            <div className="table-wrap po-order-lines">
               <table className="grid-table">
                 <thead>
                   <tr>
@@ -447,14 +454,11 @@ export default function PurchaseOrderDetail() {
         <div className="stack po-detail-wide">
           {/* Service PO: the work recorded as completed (what the bill is built from) and the terms it carries. */}
           {service && <ServiceCompletionPanel po={po} onChanged={reload} />}
-          {/* Where every unit is (gate, QC, received, short-closed) and the money check. */}
-          <PoReceiptPosition poId={id} onChanged={reload} />
-          {/* Supplier invoice matched against this PO and its posted GRNs. */}
-          <PoInvoiceMatching poId={id} onChanged={reload} />
+          <PoFulfilment key={id} poId={id} onChanged={reload} />
           {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
-          {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
+          {hasAmendments && <div id="amendments"><PoAmendmentPanel key={id + "-" + (po.revision || 0)} poId={id} onChanged={reload} /></div>}
 
-          {service ? <ServiceTermsPanel po={po} /> : <Panel title="Terms and conditions"><SavedPoTerms po={po} /></Panel>}
+          {!hasAmendments && (service ? <ServiceTermsPanel po={po} /> : <Panel title="Terms and conditions"><SavedPoTerms po={po} /></Panel>)}
 
           <Panel title="Attachments">
             <FileUpload

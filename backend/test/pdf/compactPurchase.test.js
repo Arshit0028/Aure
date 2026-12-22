@@ -29,3 +29,33 @@ test('both plants share PO columns but use their own buyer and saved terms', asy
   assert.equal(b.terms,null);
   assert.doesNotMatch(JSON.stringify(b),/NEMR001|inspection|30 days/);
 });
+
+test('PO copies repeat the issued T&C revision and exclude proposed terms', async () => {
+  const { purchaseOrderSpec } = await import('../../src/services/pdf/purchaseOrderPdf.js');
+  const { termsOnlyPatch } = await import('../../src/services/poTermsRevisionPolicy.js');
+  const { lh } = fixture();
+  const po = {
+    number: 'PO/TEST/19', grandTotal: 2832, revision: 2,
+    terms: [{ heading: 'Delivery', body: 'Original clause' }],
+    termsRevisionProposal: { proposed: { clauses: [{ body: 'Unissued proposal' }] } },
+  };
+  const initial = purchaseOrderSpec(po, lh);
+  assert.equal(initial.copyLabel, undefined);
+  assert.equal(initial.terms.clauses[0].text, 'Original clause');
+  const approved = termsOnlyPatch({
+    title: 'Order-specific terms', version: 0,
+    clauses: Array.from({ length: 22 }, (_, i) => ({ heading: 'Delivery', body: 'Approved clause ' + (i + 1) + '. ' + 'Delivery by agreement. '.repeat(10) })),
+  }, { name: 'Reviewer' }, new Date('2026-12-01T10:00:00Z'), 3);
+  for (const poType of ['MATERIAL', 'SERVICE']) {
+    const spec = purchaseOrderSpec({ ...po, ...approved, poType }, lh);
+    assert.equal(spec.copyLabel, 'T&C revision T3');
+    assert.equal(spec.terms.title, 'Terms and Conditions — T&C revision T3');
+    assert.match(spec.terms.clauses.at(-1).text, /^Approved clause 22/);
+    assert.match(spec.meta.find(([key]) => key === 'T&C revision')[1], /T3.*Reviewer/);
+    assert.equal(spec.number, po.number);
+    assert.equal(spec.grandTotal, po.grandTotal);
+    assert.doesNotMatch(JSON.stringify(spec), /Unissued proposal|Original clause/);
+    const layout = await renderCommercialDocument(lh, spec);
+    assert.ok(layout.pageCount > 1);
+  }
+});

@@ -1,0 +1,101 @@
+/* Local to the order. Native modal focus and Escape keep the PO behind the editor inert. */
+.pot-bar, .po-receipts {
+  --po-blue: #1462cf;
+  --po-tint: color-mix(in srgb, var(--po-blue) 9%, var(--surface));
+  --po-red: #bb3433;
+}
+[data-theme="dark"] :is(.pot-bar, .po-receipts) { --po-blue: #87bcff; --po-red: #ff9691; }
+.pot-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  margin-bottom: 16px; padding: 14px 18px; border: 1px solid var(--line);
+  border-radius: 18px; background: var(--surface); color: var(--text-1);
+  box-shadow: 0 2px 6px #1d355007; font-size: 14px;
+}
+.pot-icon { display:grid; place-items:center; width:40px; height:40px; border-radius:12px; color:var(--po-blue); background:var(--po-tint); }
+.pot-summary { flex:1 1 200px; min-width:0; display:grid; gap:3px; overflow-wrap:anywhere; }
+.pot-bar small, .pot-fixed, .pot-body > p { color:var(--text-2); font-size:12px; font-weight:450; }
+.pot-controls, .pot-dialog > header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.pot-bar button, .po-receipt-toggle {
+  background:var(--surface-3); color:var(--text-1); border:0; border-radius:11px; font-size:13px;
+  font-weight:600; display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  padding:8px 12px; min-height:36px; cursor:pointer; transition:background .15s;
+}
+.pot-bar button svg { width:16px; height:16px; }
+.pot-bar button:hover:enabled, .po-receipt-toggle:hover { background:var(--po-tint); color:var(--po-blue); }
+.pot-bar button.pot-primary { color:white; background:#1264d4; }
+.pot-bar button.pot-primary:hover:enabled { color:white; background:#0a50af; }
+.pot-bar button:disabled { opacity:.46; cursor:default; }
+.pot-bar .pot-danger { color:var(--po-red); }
+.pot-status { padding:5px 10px; font-size:12px; font-weight:600; color:#864500; border-radius:16px; background:#fff1d1; }
+.pot-dialog {
+  position:fixed; inset:0; margin:auto; width:min(990px, 96vw); max-width:none;
+  max-height:92dvh; padding:0; overflow:hidden; border:1px solid var(--line);
+  background:var(--surface); color:var(--text-1); border-radius:22px;
+  box-shadow:0 18px 70px #08172d38; font-size:14px; line-height:1.5;
+}
+.pot-dialog[open] { display:flex; flex-direction:column; }
+.pot-dialog::backdrop { background:#0a162753; backdrop-filter:blur(6px); }
+body:has(.pot-dialog[open]) { overflow:hidden; }
+.pot-dialog > header, .pot-dialog > footer { flex:none; padding:16px 22px; }
+.pot-dialog > header { border-bottom:1px solid var(--line); justify-content:space-between; }
+.pot-dialog > header button { padding:8px; border-radius:50%; }
+.pot-dialog h2 { font-size:20px; font-weight:650; letter-spacing:-.025em; }
+.pot-body { padding:18px 22px; display:grid; grid-template-columns:minmax(0,1fr); gap:15px; overflow:auto; overscroll-behavior:contain; }
+.pot-body p, .pot-dialog h2, .pot-dialog h3 { margin:0; }
+.pot-controls > small, .pot-controls > select { margin-left:auto; }
+.pot-dialog :is(input,textarea,select) {
+  box-sizing:border-box; width:100%; min-width:0; padding:10px 12px; font:inherit;
+  font-size:14px; font-weight:400; line-height:1.55; border:1px solid var(--line-strong);
+  border-radius:11px; color:var(--text-1); background:var(--surface); text-overflow:ellipsis;
+}
+.pot-dialog textarea { resize:vertical; min-height:64px; max-height:42dvh; }
+.pot-dialog .pot-controls select { width:min(100%,310px); padding:7px 10px; font-size:13px; }
+.pot-dialog label { display:grid; gap:6px; font-size:13px; font-weight:600; }
+.pot-bar :is(input,textarea,select,button):focus-visible, .po-receipt-toggle:focus-visible { outline:2px solid var(--po-blue); outline-offset:2px; }
+.pot-split { display:grid; grid-template-columns:minmax(185px, 27%) minmax(0,1fr); gap:22px; }
+.pot-split nav { background:var(--surface-2); padding:6px; border-radius:14px; overflow:auto; max-height:340px; }
+.pot-split nav button { justify-content:flex-start; width:100%; background:transparent; padding:10px; gap:10px; text-align:left; }
+.pot-split nav button span:first-child { flex:none; width:22px; text-align:center; font-weight:450; font-variant-numeric:tabular-nums; }
+.pot-split nav button span + span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pot-split nav button[aria-current=true] { background:var(--po-tint); color:var(--po-blue); }
+.pot-fields { display:grid; gap:14px; align-content:start; min-width:0; }
+.pot-picker { display:none; }
+.pot-note, .pot-fixed { display:grid; gap:4px; padding:12px 14px; background:var(--surface-2); border-radius:12px; overflow-wrap:anywhere; }
+.pot-compare { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.pot-reading { min-width:0; overflow-wrap:anywhere; }
+.pot-reading .pot-controls { justify-content:space-between; }
+.pot-pair { margin:10px 0; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+.pot-pair h3 { padding:7px 12px; font-size:13px; font-weight:600; background:var(--surface-2); }
+.pot-pair[data-changed=true] h3 { background:var(--po-tint); color:var(--po-blue); }
+.pot-reading article { padding:12px; min-width:0; }
+.pot-reading article small { display:block; margin-bottom:6px; font-weight:600; }
+.pot-reading p { margin-top:5px; white-space:pre-wrap; }
+.pot-dialog > footer { display:grid; gap:12px; border-top:1px solid var(--line); background:var(--surface-2); max-height:45dvh; overflow:auto; }
+.pot-dialog > footer .pot-controls { justify-content:flex-end; }
+.pot-dialog > footer small { margin:0 auto 0 0; }
+.po-receipt-toggle { margin-left:auto; color:var(--po-blue); background:var(--po-tint); }
+.po-receipt-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.po-detail-grid .po-receipt-totals { grid-template-columns:repeat(4,minmax(0,1fr)); margin:0 0 8px; gap:8px; font-variant-numeric:tabular-nums; }
+.po-receipt-totals dd { overflow-wrap:anywhere; }
+.po-detail-grid .po-receipts .p2p-scroll, .po-detail-grid .po-order-lines { max-height:min(52dvh,500px); overflow:auto; }
+.po-detail-grid :is(.po-receipts .p2p-scroll,.po-order-lines) thead th { position:sticky; top:0; background:var(--surface-2); z-index:1; }
+@media(max-width:740px) {
+  .pot-bar { padding:12px; gap:10px; }
+  .pot-dialog { width:100vw; max-height:96dvh; margin:auto 0 0; border-radius:20px 20px 0 0; }
+  .pot-dialog > header, .pot-dialog > footer, .pot-body { padding:14px; }
+  .pot-dialog > footer { padding-bottom:max(14px,env(safe-area-inset-bottom)); }
+  .pot-dialog :is(input,textarea,select) { font-size:16px; }
+  .pot-split, .pot-compare { grid-template-columns:minmax(0,1fr); }
+  .pot-split nav { display:none; }
+  .pot-picker { display:block; }
+  .pot-dialog .pot-controls select { width:100%; }
+  .pot-controls { gap:6px; }
+  .pot-bar button { padding:8px 10px; font-size:12px; }
+  .pot-compare { gap:0; }
+  .pot-compare article + article { border-top:1px solid var(--line); }
+  .po-detail-grid .po-receipt-totals { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .po-receipt-toggle { margin-left:0; }
+}
+@media print {
+  .po-detail-grid .po-receipts .p2p-scroll, .po-detail-grid .po-order-lines { max-height:none; overflow:visible; }
+}
