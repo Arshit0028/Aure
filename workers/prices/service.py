@@ -1,7 +1,8 @@
-import asyncio,base64,hashlib,hmac,json,os,re,tempfile
+import asyncio,hashlib,hmac,os,re,tempfile
 from collections import Counter
 from contextlib import asynccontextmanager
-import boto3,fitz,httpx
+import boto3,fitz
+from vision import read_page
 from botocore.config import Config
 from bullmq import Queue,Worker
 from fastapi import FastAPI,HTTPException,Header
@@ -18,20 +19,6 @@ s3=boto3.client('s3',endpoint_url=env.get('S3_ENDPOINT'),config=Config(signature
 db=MongoClient(env['MONGODB_URI']).get_default_database()
 opts={'connection':env['REDIS_URL']}
 queue=Queue('priceBooks',opts)
-
-
-def vision(png):
-    if not env.get('VISION_URL'):
-        return []
-    prompt="""Read this electrical price list independently. Return JSON {"rows":[{"display":"printed catalogue number","category":"MCB or RCCB or SPD or MCCB or Other","attributes":{"poles":1,"rating":1,"curve":"C","kA":7.5},"price":{"type":"LIST","paise":12300,"basis":"MRP"},"stock":true,"pack":"1/12"}]} using actual values only. Include each row, observe group headings, footnotes, LP vs MRP, orange square stock (null if no mark), null paise for PRICE_ON_REQUEST, REFER_OTHER_PRICELIST or NOT_PRICED. Return {"cannot_read":true} when uncertain."""
-    try:
-        response=httpx.post(env['VISION_URL'],headers={'Authorization':'Bearer '+env['VISION_KEY']},
-            json=dict(model=env['VISION_MODEL'],temperature=0,messages=[dict(role='user',content=[
-                dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(png).decode()))])]),timeout=120)
-        data=json.loads(response.raise_for_status().json()['choices'][0]['message']['content'])
-        return [] if data.get('cannot_read') or not isinstance(data.get('rows'),list) else data['rows']
-    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError,AttributeError):
-        return []
 
 
 def effective_date(cover):
@@ -80,9 +67,10 @@ def process(book):
                 s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
                 rows=[]
                 seen=[]
+                vision_status='skipped'
                 if kind in ('table','check'):
                     rows=siemens(p) if book['make']=='Siemens' else pairs(p,book['make'])
-                    seen=vision(png)
+                    seen,vision_status=read_page(png)
                 # A vision-only result is a review hint, never an importable record.
                 remaining=Counter(r['display'] for r in rows)
                 hints=[]
@@ -100,7 +88,7 @@ def process(book):
                 if rows:
                     db.priceRows.insert_many(rows)
                 db.pricePages.insert_one(dict(key,page=p.number+1,path=path,kind=kind,
-                    count=len(rows),visionCount=len(seen),hints=hints,checked=False,
+                    count=len(rows),visionStatus=vision_status,visionCount=len(seen),hints=hints,checked=False,
                     size=list(p.rect)[2:],words=[list(w[:5]) for w in p.get_text('words',sort=True)]))
             db.priceRows.update_many(dict(key,code={'$in':[c for c,n in counts.items() if n>1]}),
                 {'$set':{'status':'review','confidence':'uncertain'},'$addToSet':{'flags':'duplicate'}})

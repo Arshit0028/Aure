@@ -57,6 +57,10 @@ def exercise(page,folder):
     expect(ui.locator('footer')).to_contain_text('732.00')
     expect(ui.locator('footer')).to_contain_text('5,030.00')
     page.screenshot(path='comparison.png',full_page=True)
+    ui.get_by_label('Qty',exact=True).fill('2')
+    ui.get_by_label('Discount %',exact=True).first.fill('10')
+    expect(ui.locator('footer')).to_contain_text('1,317.60')
+    expect(ui.locator('footer')).to_contain_text('10,060.00')
     click('PDF')
     link=ui.get_by_text('Open export')
     expect(link).to_be_visible(timeout=150000)
@@ -64,7 +68,29 @@ def exercise(page,folder):
     assert response.ok
     pdf=fitz.open(stream=response.body(),filetype='pdf')
     text=''.join(p.get_text() for p in pdf)
-    assert all(v in text for v in ['5SL61017RC','732.00','1SBE111111R0120','5030.00','NOT identical'])
+    text=' '.join(text.split())
+    assert all(v in text for v in ['5SL61017RC','732.00','1SBE111111R0120','5030.00','NOT identical',
+                                   '658.80','1317.60','10060.00','Siemens.pdf, p.2','ABB.pdf, p.2']), text
+    ui.locator('footer select').select_option('Siemens')
+    expect(link).to_have_count(0)
+    click('PDF')
+    expect(link).to_be_visible(timeout=150000)
+    boq=page.request.get(link.get_attribute('href'))
+    assert boq.ok
+    with fitz.open(stream=boq.body(),filetype='pdf') as doc:
+        body=' '.join(p.get_text() for p in doc)
+        assert '1317.60' in body and '5SL61017RC' in body and '1SBE111111R0120' not in body,body
+    ui.locator('footer select').select_option('')
+    expect(link).to_have_count(0)
+    click('Excel')
+    expect(link).to_be_visible(timeout=150000)
+    from io import BytesIO
+    from openpyxl import load_workbook
+    workbook=load_workbook(BytesIO(page.request.get(link.get_attribute('href')).body()))
+    sheet=workbook.active
+    assert sheet['H3'].value=='1317.60' and sheet['M3'].value=='10060.00'
+    assert sheet['H2'].fill.fgColor.rgb.endswith('BBF7D0')
+    assert not sheet['M2'].fill.patternType
 
 
 if __name__=='__main__':

@@ -61,7 +61,7 @@ def export(job):
         out=BytesIO()
         book.save(out)
         return out.getvalue()
-    html='<style>body{font:12px sans-serif}table{border-collapse:collapse;width:100%}td{padding:6px;border:1px solid #ddd}thead{background:#dbeafe}tr{break-inside:avoid}.best{background:#bbf7d0}</style><h2>'+escape(title)+'</h2><table><thead>'
+    html='<style>body{font:12px sans-serif}table{border-collapse:collapse;width:100%}td{white-space:nowrap;padding:6px;border:1px solid #ddd}thead{background:#dbeafe}tr{break-inside:avoid}.best{background:#bbf7d0}</style><h2>'+escape(title)+'</h2><table><thead>'
     for i,(row,marks) in enumerate(rows):
         html+='<tr>'+''.join('<td colspan="%d" class="%s">%s</td>'%(len(rows[0][0]) if len(row)==1 else 1,'best' if j in marks else '',escape(str(v))) for j,v in enumerate(row))+'</tr>'
         if not i:

@@ -65,3 +65,22 @@ jobs:
           name: pricing-screenshots
           path: workers/prices/*.png
           retention-days: 7
+  vision:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VISION_URL: http://127.0.0.1:11434/v1/chat/completions
+      VISION_MODEL: qwen2.5vl:3b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read a generated price table with a local vision model
+        working-directory: workers/prices
+        run: |
+          pip install pymupdf==1.25.5 'httpx>=0.28,<1'
+          docker run -d --name vision -p 127.0.0.1:11434:11434 ollama/ollama:0.12.3
+          for i in {1..30}; do curl -fsS http://127.0.0.1:11434/ && break; sleep 1; done
+          docker exec vision ollama pull "$VISION_MODEL" >/tmp/vision-pull.log 2>&1 || { tail -c 500 /tmp/vision-pull.log; exit 1; }
+          python live_vision.py

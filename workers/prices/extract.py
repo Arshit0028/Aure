@@ -113,13 +113,15 @@ def siemens(page):
 
 
 def reconcile(rows, vision, duplicates):
+    identities=Counter(v.get('display') for v in vision if isinstance(v,dict))
+    expected=Counter(r['display'] for r in rows)
     for r in rows:
-        if len(rows)!=len(vision):
+        if len(rows)!=len(vision) or identities!=expected:
             r['flags'].append('independent row count differs')
         if r['code'] in duplicates:
             r['flags'].append('duplicate')
         matches=[v for v in vision if isinstance(v,dict) and v.get('display')==r['display']]
-        if len(matches)!=1 or any(matches[0].get(k)!=r[k] for k in ('price','category','attributes','stock','pack')):
+        if len(matches)!=1 or any(k not in matches[0] or matches[0][k]!=r[k] for k in ('price','category','attributes','stock','pack')):
             r['flags'].append('no independent agreement')
         r['status']='review' if r['flags'] else 'approved'
         r['confidence']='dual' if not r['flags'] else 'uncertain'

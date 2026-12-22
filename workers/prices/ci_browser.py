@@ -48,6 +48,11 @@ if __name__=='__main__':
             page.evaluate("id=>localStorage.setItem('ferp.plant',id)",plant)
             exercise(page,folder)
             assert db.priceItems.count_documents({'plant':plant,'active':True})==2
+            master={r['make']:r['price']['paise'] for r in db.priceItems.find({'plant':plant,'active':True})}
+            assert master=={'ABB':503000,'Siemens':73200}
+            for quote in db.priceQuotes.find({'plant':plant}):
+                for cell in quote['lines'][0]['cells']:
+                    assert cell['price']['paise']==master[cell['make']]
             print('Pricing import and export passed')
         except Exception:
             print(page.url,page.locator('body').inner_text()[-1400:])
