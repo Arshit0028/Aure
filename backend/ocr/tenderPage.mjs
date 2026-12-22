@@ -60,7 +60,10 @@ async function readPage({number,preview}) {
       const table = /\b(?:quantity|qty|unit|uom|मात्रा)\b|मात्रा/i.test(body) && /amount|rate|राशि|दर/i.test(body);
       const lost = (table && !lines.some(l => /\d.*\s{2,}.*\d.*\s{2,}.*\d/.test(l.text))) ||
         lines.filter(l => /\d[\d,.]* +\d[\d,.]* +\d[\d,.]*$/.test(l.text) && !/\s{2,}/.test(l.text)).length>=2;
-      const broken = /[\uFFFD\u0000-\u0008\uE000-\uF8FF]/u.test(body) || !/[\p{L}\d]/u.test(body);
+      // A pre-base matra at a word boundary signals visual-order glyphs,
+      // not Unicode reading order. Preserve the pixels instead of guessing.
+      const invalidHindi = /(?:^|[\s:।(])[\u093a-\u094d]/u.test(body);
+      const broken = invalidHindi || /[\uFFFD\u0000-\u0008\uE000-\uF8FF]/u.test(body) || !/[\p{L}\d]/u.test(body);
       if (!embedded && !lost && !broken && !vertical && body.trim().length>=5) {
         if (Buffer.byteLength(body)>256000 || lines.length>3000) return {error:'dense'};
         return {lines};
