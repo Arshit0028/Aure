@@ -127,6 +127,8 @@ try {
       await page.locator('input[type="password"]').waitFor();
       await page.waitForTimeout(500);
       assert.deepEqual(requests,['/auth/google/config']);
+      assert.ok(!assets.some(path => /\/(workspace-icons|modules|ModuleShell|RequirePermission)-/.test(path)),
+        'Login should not load the protected navigation catalogue');
     }
     assert.deepEqual(errors, []);
     assert.equal(documents, 1, scenario + ' reloaded the document');

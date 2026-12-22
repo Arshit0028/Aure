@@ -2,7 +2,39 @@
 
 See [baseline.md](baseline.md) for the source revision, build inputs and ranked findings. Performance targets below are acceptance criteria. No production traffic was replayed and no production documents or indexes were changed.
 
-## Production bundles and request order
+## Register and startup follow-up
+
+The original measurements below are for the workspace change at `62d32691`. The follow-up uses the same browser targets. Terser runs on production web builds only, with two workers. It adds build time. The packaged sales app retains esbuild.
+
+| Local production JS | Main at 9c989531 | Workspace at 62d32691 | Register follow-up |
+| --- | ---: | ---: | ---: |
+| Initial bytes | 717,247 | 614,119 | 539,968 |
+| Initial gzip bytes | 231,557 | 198,943 | 174,899 |
+| Gzip bytes over all chunks | 1,115,417 | 1,155,555 | 1,142,936 |
+
+The initial graph is the HTML entry plus module preloads. Login skips the protected navigation catalogue. Signed-in routes still fetch it. The combined size of all deferred and initial chunks remains above main. Test deep links as well as login. The current initial budget is 190 KiB gzip.
+
+### Reproducing list reads
+
+Run `node backend/scripts/benchmark-workspace.mjs --local-fixture --registers` from the repository root with a disposable MongoDB 7 replica set named `rs0` on loopback port 27017. This creates a fresh fixture database. It also checks that a page of stock matches the corresponding slice of the full export, including labels and totals.
+
+| Synthetic page | Ordinary JSON bytes | Compact JSON bytes |
+| --- | ---: | ---: |
+| Purchase orders | 96,525 | 7,125 |
+| Goods receipts | 96,275 | 4,525 |
+| Vendor bills | 96,450 | 5,975 |
+| Shipments | 96,400 | 4,650 |
+| Bills of material | 96,525 | 4,200 |
+
+These are uncompressed envelopes for 25 recent records with 40 repeated lines per record. The fixture uses two plants and 1,200 records per collection, 800 in the queried plant. The six first-page reads, including the design sales-order list, each examined 25 documents after indexing compared with 800 before. They no longer required a blocking sort. The separate exact count, offset pages and text searches can have different costs.
+
+### Operational checks
+
+The six register indexes are optional. Starting the server does not install them. With the intended database selected, `node scripts/create-indexes.ts --registers` only previews the plan. Compare the real scoped queries using execution statistics. Check existing index definitions, write load and storage before running the same command with `--apply`. The workspace migration without `--registers` retains its original scope. Repeating the register migration against the fixture found all six indexes already present.
+
+Deploy the API and frontend from compatible revisions. Only the named register views request projections. Existing list clients, form detail loads and exports retain their ordinary contracts. Verify the service-order links, supplier search, receipt and billing statuses, BOM component count and stock totals in each plant. An application rollback can leave these non-unique indexes in place pending a usage review.
+
+## Original workspace bundles and request order
 
 | Measure | Main | Branch |
 | --- | ---: | ---: |
@@ -19,7 +51,7 @@ The repeat production build transformed 2,505 modules. Initial JS fell by 32,614
 
 Chromium ran the production graph against a browser-intercepted synthetic API. It verified that four outstanding reads expose no private navigation, project search coalesces typing, 20 of 300 ledger rows initially mount and row 300 is reachable. A deliberately oversized copy failed the budget. The single-assignment scenario used one navigation and sent X-Plant on every operational read. An unassigned employee never reached a private module. Management opened its overview. The desk override skipped the management chunk. For the regression test, set AURE_BROWSER_TOOLS to the directory with Playwright 1.51.1 installed and run `npm run test:workspace-speed` after the build. No production sign-in is needed.
 
-After building, run `node frontend/scripts/checkBundle.mjs` to reproduce the entry count. The build fails over 256000 bytes or on missing entries. This is the HTML entry graph only. Subsequent module downloads are real costs. The visualizer showed 36,588 rendered bytes for ModuleShell, 31,164 for AdminDashboard and 18,886 for Login in the previous entry. Its vendor chunk also contained 17,241 rendered bytes of fflate (frontend/src/lib/termsImport.js:67). These are module diagnostics before final minification. Moving route-only code out of the entry can increase requests on a first deep link. Across all routes JavaScript increased from 1,115,417 to 1,155,555 gzip bytes. TanStack Query and Virtual are split into their own deferred chunks. The unused Speed Insights package was removed (frontend/package.json:26–44).
+After building, run `node frontend/scripts/checkBundle.mjs` to reproduce the entry count. The original budget was 256,000 bytes. The current build fails above 194,560 bytes or on missing entries. This is the HTML entry graph only. Subsequent module downloads are real costs. The visualizer showed 36,588 rendered bytes for ModuleShell, 31,164 for AdminDashboard and 18,886 for Login in the previous entry. Its vendor chunk also contained 17,241 rendered bytes of fflate (frontend/src/lib/termsImport.js:67). These are module diagnostics before final minification. Moving route-only code out of the entry can increase requests on a first deep link. Across all routes JavaScript increased from 1,115,417 to 1,155,555 gzip bytes. TanStack Query and Virtual are split into their own deferred chunks. The unused Speed Insights package was removed (frontend/package.json:26–44).
 
 Chromium, cold production build, same controlled user as baseline. The first wave is **auth/me + plant-access/me + sales/whoami + hr/me/onboarding**. Once identity resolves the realtime channel can request meta/direct. After verification the shell and desk request notifications/unread-count, access/me, hr/holidays/upcoming, dashboard/kpis, workflow/work-orders, workflow/orders and workflow/requisitions. Parallel order can vary. A deployment that advertises a direct origin can add a second reachability probe. Login requests auth/google/config. No speculative requests to unrelated ERP modules are required.
 
@@ -75,7 +107,7 @@ Install root, frontend and backend lockfiles with npm ci in each package. Use No
 
 - `npm run lint` runs the existing JSX binding check and syntax diagnostics on server and tool modules. `npm run typecheck` compiles the TypeScript migration with strict checks and no emit. The app itself is JavaScript/JSX.
 - `npm run build` includes workspace checks, credential checks and the bundle budget. `npm run test:frontend` ran 161 JS tests. `npm run test:workspace-speed` ran eight production Chromium scenarios (frontend/test/workspace-speed.mjs:16–137), including token renewal during search.
-- `npm test` covers 894 backend cases, eight of which require services. All 17 infrastructure tests including those eight passed against local MongoDB and Redis. A run under concurrent build load exceeded the Redis startup test's 7 s threshold (backend/test/perf/cache.test.js:252–256). The integration run passed the original assertion. No timing limit was changed.
+- The workspace run of `npm test` covered 894 backend cases, eight of which require services. All 17 infrastructure tests including those eight passed against local MongoDB and Redis. A run under concurrent build load exceeded the Redis startup test's 7 s threshold (backend/test/perf/cache.test.js:252–256). The integration run passed the original assertion. No timing limit was changed.
 - A conditional GET returned 304 after 200 on /api/meta/direct. An unauthenticated /api/auth/me returned 401 with no-store. A client explicitly requesting no-cache can force a full 200 response. Use the release integration commands in .github/workflows/erp-release-verification.yml:49–88 for authenticated checks with synthetic accounts. See the PR for run-specific results.
 
 ## Deployment

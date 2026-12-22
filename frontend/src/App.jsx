@@ -6,30 +6,33 @@ import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
 import RouteBoundary from "./components/RouteBoundary.jsx";
 
-// Share imports between intent prefetch and navigation. A failed prefetch is retryable.
-const once = (loader) => {
-  let p = null;
-  return () => {
-    if (!p) p = loader().catch((err) => { p = null; throw err; });
-    return p;
+// A resolved prefetch can render synchronously. React.lazy alone suspends on
+// its first render even when the import has already completed. Pin the chosen
+// component per mount so finishing a download never remounts an edited form.
+function lazyNamed(loader, name) {
+  let pending;
+  let resolved;
+  const load = () => {
+    if (!pending) {
+      pending = loader().then(module => {
+        resolved = module[name];
+        return { default: resolved };
+      }).catch(error => {
+        pending = null;
+        throw error;
+      });
+    }
+    return pending;
   };
-};
-const lazyPage = (loader) => {
-  const load = once(loader);
-  const C = lazy(load);
-  C.preload = load;
-  return C;
-};
-/* The same, for a screen that is one of several named exports of a shared file. Without this
-   those files could only be imported eagerly, which put four of them — the stock screens, the
-   finance screens, the generic resource screen behind them and the joining form — into the
-   bundle every visitor downloads and runs before the first screen appears. */
-const lazyNamed = (loader, name) => {
-  const load = once(loader);
-  const C = lazy(() => load().then((m) => ({ default: m[name] })));
-  C.preload = load;
-  return C;
-};
+  const Deferred = lazy(load);
+  function Screen(props) {
+    const [Component] = useState(() => resolved || Deferred);
+    return <Component {...props} />;
+  }
+  Screen.preload = load;
+  return Screen;
+}
+const lazyPage = loader => lazyNamed(loader, "default");
 import {
   BrowserRouter,
   Routes,
@@ -52,7 +55,9 @@ const ModuleShell = lazyPage(() => import("./components/ModuleShell.jsx"));
 import PlantWorkspaceGate from "./components/PlantWorkspaceGate.jsx";
 import { usePlantAccess } from "./components/PlantSwitcher.jsx";
 import { getWorkingPlant, hasSession } from "./api/client.js";
-import RequirePermission from "./auth/RequirePermission.jsx";
+// Load the navigation catalogue with the protected shell. The existing
+// boundary waits for the guard before mounting any protected children.
+const RequirePermission = lazyPage(() => import("./auth/RequirePermission.jsx"));
 import "./styles/sales.css";
 /* Authenticated downloads app-wide: links and window.open to /api/… are fetched
    with the signed-in token instead of navigating (which cannot carry it). */

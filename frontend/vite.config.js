@@ -24,6 +24,14 @@ const PUSH_CONFIGURED = existsSync(
   fileURLToPath(new URL("./android/app/google-services.json", import.meta.url)),
 );
 
+// Keep the public form and shared controls independent of the full module
+// icon collection. Shared Lucide helpers stay in the small base chunk.
+const entryIcons = new Set([
+  "activity", "alert-triangle", "arrow-right", "arrow-up-right", "boxes",
+  "check", "check-circle-2", "circle-check-big", "factory", "inbox", "info",
+  "lock-keyhole", "mail", "search", "shield-check", "triangle-alert", "x",
+]);
+
 export default defineConfig(({ mode }) => {
   /*
    * An APK with a relative API address is a broken APK, and it fails silently.
@@ -84,6 +92,10 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     outDir: "dist",
+    // Compress the production web chunks at build time. Bound parallelism
+    // on CI and preserve the existing minifier for packaged sales builds.
+    minify: mode === "sales" ? "esbuild" : "terser",
+    terserOptions: { maxWorkers: 2, format: { comments: "some" } },
     sourcemap: false,
     /*
      * Vendor code in its own bundles, separated from ours.
@@ -118,7 +130,10 @@ export default defineConfig(({ mode }) => {
           if (pkg.startsWith("fflate/")) return "docx";
           if (/^(react|react-dom|scheduler|react-router|react-router-dom|use-sync-external-store)\//.test(pkg)) return "react";
           if (/^(framer-motion|motion-dom|motion-utils)\//.test(pkg)) return "motion";
-          if (/^lucide-react\//.test(pkg)) return "icons";
+          if (pkg.startsWith("lucide-react/")) {
+            const name = pkg.match(/\/icons\/([^/]+)\.js$/)?.[1];
+            return name && !entryIcons.has(name) ? "workspace-icons" : "icons";
+          }
           if (/^axios\//.test(pkg)) return "net";
           /* The live channel is imported on demand after sign-in (api/realtime.js), so it gets a
              chunk of its own instead of riding in one every page loads first. */

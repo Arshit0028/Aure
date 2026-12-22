@@ -643,8 +643,8 @@ export const Td = ({ className, num, children, ...rest }) => (
   </td>
 );
 
-/** Animated body: rows cascade in at 18ms steps and animate out on filter
- *  change, which is what makes server-side search feel instant. */
+/** Paint rows together. Measuring and staggering every cell delayed the last
+ *  row by almost a second on a 50-row page. Keep row identities and semantics. */
 export function TableBody({
   items = [],
   rowKey = (r, i) => r?._id ?? r?.id ?? i,
@@ -652,38 +652,13 @@ export function TableBody({
   className,
 }) {
   return (
-    <motion.tbody
-      className={className}
-      initial="initial"
-      animate="animate"
-      variants={{
-        animate: {
-          transition: { staggerChildren: 0.018, delayChildren: 0.02 },
-        },
-      }}
-    >
-      <AnimatePresence initial={false}>
-        {items.map((item, i) => (
-          <motion.tr
-            key={rowKey(item, i)}
-            layout="position"
-            variants={{
-              initial: { opacity: 0, y: 6 },
-              animate: {
-                opacity: 1,
-                y: 0,
-                transition: { duration: 0.14, ease: EASE },
-              },
-            }}
-            exit={{ opacity: 0, transition: { duration: 0.09 } }}
-            transition={springLayout}
-            className="transition-colors hover:bg-iris-50"
-          >
-            {children(item, i)}
-          </motion.tr>
-        ))}
-      </AnimatePresence>
-    </motion.tbody>
+    <tbody className={className}>
+      {items.map((item, i) => (
+        <tr key={rowKey(item, i)} className="transition-colors hover:bg-iris-50">
+          {children(item, i)}
+        </tr>
+      ))}
+    </tbody>
   );
 }
 

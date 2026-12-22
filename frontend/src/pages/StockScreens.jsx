@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
-import { GroupTabs } from './ResourcePage.jsx';
+import { GroupTabs } from '../components/GroupTabs.jsx';
 import { DataTable } from '../components/DataTable.jsx';
 import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState, TableSkeleton } from '../components/primitives.jsx';
 import ItemCell from '../components/ItemCell.jsx';
