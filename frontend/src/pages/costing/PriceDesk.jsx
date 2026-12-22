@@ -63,6 +63,7 @@ function Review({book,refresh,run}){
  <div className="triage">{pages.map(p=><button key={p.page} aria-pressed={p.page===page} onClick={()=>select(p.page)}>{p.checked?'✓ ':''}{p.page} {p.kind} · {p.count}/{p.visionCount}</button>)}</div>
  <div className="split"><div>{url&&<div className="paper" style={{cursor:recover?'crosshair':'auto',touchAction:recover?'none':'auto'}} onPointerDown={e=>{if(recover){drag.current=point(e);e.currentTarget.setPointerCapture(e.pointerId)}}} onPointerUp={finish}><img draggable={false} src={url} alt={'Price list page '+page}/>{s&&<mark style={{left:100*x/s.size[0]+'%',top:100*y/s.size[1]+'%',width:100*(w-x)/s.size[0]+'%',height:100*(h-y)/s.size[1]+'%'}}/>}</div>}</div>
  <div><h3>Page {page} · {rows.length} candidates</h3>
+ {!!pages[page-1]?.hints?.length&&<p role="alert">Unmatched vision readings · verify on page before recovering any missing rows — {pages[page-1].hints.join(', ')}</p>}
  <p>Check every row against the page. Leave incomplete pages open. Prices in paise.</p>
  <button onClick={()=>toggle(!recover)}>{recover?'Drag over code and price on the page':'Recover missed row'}</button>
  <div className="reviewRows">{rows.map((r,i)=><fieldset key={r._id} onFocus={()=>highlight(i)} onClick={()=>highlight(i)}>

@@ -1,7 +1,6 @@
 import asyncio,base64,hashlib,hmac,json,os,re,tempfile
 from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime
 import boto3,fitz,httpx
 from botocore.config import Config
 from bullmq import Queue,Worker
@@ -12,6 +11,8 @@ from render import export
 from vendors import pairs
 
 env=os.environ
+if not env.get('PRICE_SECRET'):
+    raise RuntimeError('Set a nonempty shared secret')
 bucket=env['PRICE_BUCKET']
 s3=boto3.client('s3',endpoint_url=env.get('S3_ENDPOINT'),config=Config(signature_version='s3v4',request_checksum_calculation='when_required'))
 db=MongoClient(env['MONGODB_URI']).get_default_database()
@@ -33,6 +34,21 @@ def vision(png):
         return []
 
 
+def effective_date(cover):
+    compact=re.sub(r'\s+', '', cover.upper())
+    found=re.search(r'(?:WITHEFFECTFROM|W\.?E\.?F\.?)(?:([0-9]{1,2})(?:ST|ND|RD|TH)?([A-Z]+)|([A-Z]+)([0-9]{1,2})(?:ST|ND|RD|TH)?),?([0-9]{4})',compact)
+    if not found:
+        return None
+    day,month=found[1] or found[4],found[2] or found[3]
+    from datetime import datetime
+    for fmt in ('%d%B%Y','%d%b%Y'):
+        try:
+            return datetime.strptime(day+month+found[5],fmt).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
 def process(book):
     key={'plant':book['plant'],'book':book['_id']}
     with tempfile.NamedTemporaryFile() as f:
@@ -43,28 +59,23 @@ def process(book):
             raise ValueError('Upload checksum mismatch')
         with fitz.open(f.name,filetype='pdf') as doc:
             cover=doc[0].get_text()
-            date=None
-            match=re.search(r'5th November 2026',cover)
-            if match and book['make']=='Siemens':
-                date='2026-11-05'
-            compact=re.sub(r'\s+','',cover.upper())
-            if book['make']=='ABB' and 'WITHEFFECTFROM11THMAY2026' in compact:
-                date='2026-05-11'
-            if book['make']=='Schneider' and 'WITHEFFECTFROMJUNE10TH,2026' in compact:
-                date='2026-06-10'
-            if book['make']=='Havells' and 'W.E.F.1STAPRIL,2026' in compact:
-                date='2026-04-01'
+            date=effective_date(cover)
             counts=Counter()
+            if not 0<len(doc)<=2000:
+                raise ValueError('Review document page count')
             for p in doc:
                 text=p.get_text()
                 kind='cover' if not p.number else 'index' if re.search(r'(?im)^\s*(index|contents)\s*$',text) else 'table' if re.search(r'\d+\.-|\bPOR\b|\b3VJ\d|\bMRP|\bLP\b',text,re.I) else 'check'
-                if book['make']=='L&K' and 'Lauritz Knudsen, 15.08.2026' in text:
-                    date='2026-08-15'
+                if book['make']=='L&K':
+                    match=re.search(r'Lauritz Knudsen, (\d{2})\.(\d{2})\.(\d{4})',text)
+                    if match and not date:
+                        date=f'{match[3]}-{match[2]}-{match[1]}'
                 if kind=='check' and not re.search(r'\d{3,}|[A-Z]{2}\d|[0-9]\.[-]',text) and text.strip():
                     kind='marketing'
                 if kind=='check' and re.search(r'(?i)(corporate office|contact us)',text) and not re.search(r'\bMRP|\bLP|\d+\.-',text):
                     kind='contact'
-                png=p.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
+                scale=min(2,3000/max(p.rect.width,p.rect.height))
+                png=p.get_pixmap(matrix=fitz.Matrix(scale,scale)).tobytes()
                 path=book['path']+'.'+str(p.number+1)+'.png'
                 s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
                 rows=[]
@@ -72,6 +83,15 @@ def process(book):
                 if kind in ('table','check'):
                     rows=siemens(p) if book['make']=='Siemens' else pairs(p,book['make'])
                     seen=vision(png)
+                # A vision-only result is a review hint, never an importable record.
+                remaining=Counter(r['display'] for r in rows)
+                hints=[]
+                for v in seen:
+                    if isinstance(v,dict) and isinstance(v.get('display'),str):
+                        if remaining[v['display']]>0:
+                            remaining[v['display']]-=1
+                        else:
+                            hints.append(v['display'][:100])
                 counts.update(r['code'] for r in rows)
                 reconcile(rows,seen,set())
                 for r in rows:
@@ -80,7 +100,7 @@ def process(book):
                 if rows:
                     db.priceRows.insert_many(rows)
                 db.pricePages.insert_one(dict(key,page=p.number+1,path=path,kind=kind,
-                    count=len(rows),visionCount=len(seen),checked=False,
+                    count=len(rows),visionCount=len(seen),hints=hints,checked=False,
                     size=list(p.rect)[2:],words=[list(w[:5]) for w in p.get_text('words',sort=True)]))
             db.priceRows.update_many(dict(key,code={'$in':[c for c,n in counts.items() if n>1]}),
                 {'$set':{'status':'review','confidence':'uncertain'},'$addToSet':{'flags':'duplicate'}})
