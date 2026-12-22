@@ -1,3 +1,4 @@
+import { books } from './books.js';
 import express, { Router } from 'express';
 import multer from 'multer';
 import * as svc from '../../services/costingRequests.js';
@@ -47,6 +48,7 @@ export function createCostingRouter({ authenticate, requirePermission, service =
   const send = (res, data, status = 200) => res.status(status).json({ data, meta: null, error: null });
   const can = (...p) => requirePermission(...p);
   r.use(authenticate);
+  r.use('/pricing', books(can));
 
   /* Sales sees the recommended and floor price; cost, markup and margin are for
      the costing desk and, for margins, admin and finance (profit.read). */
