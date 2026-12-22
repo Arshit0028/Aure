@@ -65,7 +65,7 @@ function deliverTo(lh) {
   };
 }
 
-function termsOf(po) {
+function termsOf(po, revision) {
   const own = (po.terms || [])
     .map((t) => (typeof t === 'string' ? { text: t } : { heading: t.heading || t.title, text: t.text ?? t.body }))
     .filter((c) => hasText(c.text));
@@ -75,7 +75,8 @@ function termsOf(po) {
   else if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
   if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
   clauses.push(...own);
-  return clauses.length ? { title: 'Terms and Conditions', clauses } : null;
+  const title = revision ? `Terms and Conditions — ${revision}` : 'Terms and Conditions';
+  return clauses.length ? { title, clauses } : null;
 }
 
 async function prepareOrder(po, draft) {
@@ -108,6 +109,9 @@ export function purchaseOrderSpec(po, lh, { draft = false } = {}) {
   const so = obj(po.salesOrder);
   const sq = obj(po.supplierQuotation);
 
+  // Only a decided revision is part of the issued copy. The reference repeats
+  // on continued pages, even when the terms span more than one sheet.
+  const revision = po.termsRevisionNo > 0 ? 'T&C revision T' + po.termsRevisionNo : undefined;
   const meta = [
     ['Currency', po.currency || 'INR'],
     /* An amended order says so: the supplier works to the latest revision (history in the ERP). */
@@ -176,7 +180,8 @@ export function purchaseOrderSpec(po, lh, { draft = false } = {}) {
     grandTotal: po.grandTotal,
     currency: po.currency || 'INR',
     notes,
-    terms: termsOf(po),
+    copyLabel: revision,
+    terms: termsOf(po, revision),
     bank: null,
     signatory: { designation: lh.company.signatoryDesignation || 'Authorised signatory — Purchase' },
     watermark: draft ? 'NOT APPROVED' : null,
