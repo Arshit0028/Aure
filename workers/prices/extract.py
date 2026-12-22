@@ -40,7 +40,13 @@ def siemens(page):
     stock = [s['bbox'] for b in page.get_text('dict',flags=0)['blocks']
              for l in b['lines'] for s in l['spans']
              if 'Wingdings' in s['font'] and s['text'].strip()=='n' and s['color']==15953697]
-    codes = [w for w in words if re.fullmatch(r'[357][A-Z]{2}[A-Z0-9.\-^]{4,}(?:@|\d\))?', w[4])]
+    # Spaced Siemens fuse numbers share a baseline. Keep both printed tokens.
+    for index,w in enumerate(words):
+        if w[4]=='3NA7':
+            suffix=[t for t in words if 0<=t[0]-w[2]<8 and abs(t[1]-w[1])<2 and re.fullmatch(r'\d{3}-0RC',t[4])]
+            if len(suffix)==1:
+                words[index]=(*w[:2],*suffix[0][2:4],w[4]+' '+suffix[0][4],*w[5:])
+    codes = [w for w in words if w[4].startswith('3NA7 ') or re.fullmatch(r'[357][A-Z]{2}[A-Z0-9.\-^]{4,}(?:@|\d\))?', w[4])]
     results = []
     for code in codes:
         x,y,_,_,cat,*_ = code
@@ -52,7 +58,7 @@ def siemens(page):
             continue
         price = prices[0] if len(prices)==1 else None
         kind,paise = money(price[4]) if price else ('NOT_PRICED',None)
-        if not prices and re.search('Power Distribution|other price list',text,re.I):
+        if paise is None and kind=='NOT_PRICED' and re.search('refer latest Power Distribution|other price list',text,re.I):
             kind = 'REFER_OTHER_PRICELIST'
         basis = basis_at(words,price[0],y) if price else None
         flags = []
@@ -89,6 +95,10 @@ def siemens(page):
         if not basis or len(prices)!=1 or not paise:
             flags.append('verify price')
         pack = [w[4] for w in tail if price and w[0]>price[0] and re.fullmatch(r'\d+(?:/\d+)?',w[4])]
+        if cat.startswith('3NA7 '):
+            row=[w for w in row if not (x<w[0]<code[2])]
+        if any(w[4]=='+' for w in row):
+            flags.append('verify complete kit')
         results.append(dict(display=cat,code=normalized(cat),category=category,attributes=attrs,
                             price=dict(type=kind,paise=paise,basis=basis),pack=pack[-1] if pack else None,
                             stock=True if any(0<x-a<23 and abs(y-b)<3 for a,b,*_ in stock) else None,
@@ -104,6 +114,8 @@ def siemens(page):
 
 def reconcile(rows, vision, duplicates):
     for r in rows:
+        if len(rows)!=len(vision):
+            r['flags'].append('independent row count differs')
         if r['code'] in duplicates:
             r['flags'].append('duplicate')
         matches=[v for v in vision if isinstance(v,dict) and v.get('display')==r['display']]

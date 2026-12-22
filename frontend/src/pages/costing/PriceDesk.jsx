@@ -106,14 +106,15 @@ function Builder({run}){
  const [voltage,setV]=useState('LT'),[panel,setPanel]=useState('Panel 1'),[feeder,setF]=useState('Incomer');
  const [q,search]=useState(''),[items,set]=useState([]),[lines,update]=useState([]),[target,compare]=useState(null);
  const [make,filter]=useState(''),[offset,skip]=useState(0),[discount,rate]=useState({}),[single,select]=useState(''),[url,link]=useState('');
+ const anchor=lines[target]?.cells[0];
  const input=useRef();
  useEffect(()=>{function key(e){if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();input.current.focus()}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[]);
  useEffect(()=>{
    let live=true;
-   const timer=setTimeout(()=>run(async()=>{const data=await get('/items?'+new URLSearchParams({q,make,offset}));if(live)set(data)}),180);
+   const timer=setTimeout(()=>run(async()=>{const data=await get('/items?'+new URLSearchParams({q,make,offset,anchor:!q&&anchor?.id||''}));if(live)set(data)}),180);
    return()=>{live=false;clearTimeout(timer)};
- },[q,make,offset]);
- const anchor=lines[target]?.cells[0];
+ },[q,make,offset,anchor?.id]);
+
  const identical=r=>anchor?.equivalence_key && anchor.equivalence_key===r.equivalence_key;
  function add(r){
    const cell={...r,id:r._id,bps:discount[r.make]||0,override:!!anchor&&!identical(r)};
@@ -124,6 +125,7 @@ function Builder({run}){
    }else update([...lines,{panel,feeder,qty:1,cells:[cell]}]);
  }
  function patch(i,data){update(lines.map((l,k)=>i===k?{...l,...data}:l))}
+ useEffect(()=>{link('');if(single&&!lines.some(l=>l.cells.some(c=>c.make===single)))select('')},[lines,voltage,single]);
  const active=makes.filter(m=>lines.some(l=>l.cells.some(c=>c.make===m)));
  function generate(format){run(async()=>{
    link('');
@@ -148,13 +150,13 @@ function Builder({run}){
  <select value={make} onChange={e=>{filter(e.target.value);skip(0)}}><option value="">All makes</option>{options(makes)}</select>
  <button disabled={!offset} onClick={()=>skip(offset-100)}>Previous</button><button disabled={items.length<100} onClick={()=>skip(offset+100)}>Next</button>
  <Virtual items={items} render={r=><label className="entry" key={r._id}><input type="checkbox" checked={false} onChange={()=>run(()=>add(r))}/>
- <strong>{r.make} · {r.display}</strong> {r.category} · {Object.entries(r.attributes).map(([k,v])=>k+' '+v).join(' · ')} {anchor&&(identical(r)?'Identical':'NOT identical')} <b>{price(r)}</b></label>}/>
+ <strong>{r.make} · {r.display}</strong> {r.category} · {Object.entries(r.attributes).map(([k,v])=>k+' '+v).join(' · ')} {anchor&&(identical(r)?'Identical':r.matchScore>0?'Closest match · NOT identical':'NOT identical')} <b>{price(r)}</b></label>}/>
  <details><summary>Manual component</summary><form onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));const manual={...data,price:{type:'LIST',basis:data.basis,paise:Number(data.paise)}};run(()=>add({...manual,manual,source:{note:data.note}}))}}>
  <select name="make">{options(makes)}</select>{['category','display','note','paise'].map(k=><input required name={k} key={k} placeholder={k} type={k==='paise'?'number':'text'}/>)}<select name="basis">{options(['LP','MRP'])}</select><button>Add manual</button></form></details>
  </section>
  {lines.map((l,i)=><section key={i}><strong>{l.panel} / {l.feeder} · {l.cells[0].category}</strong>
  <label> Qty <input type="number" min="1" value={l.qty} onChange={e=>patch(i,{qty:Number(e.target.value)})}/></label>
- <button onClick={()=>{compare(i);search(l.cells[0].category);skip(0);filter('');input.current.focus()}}>+ Compare make</button>
+ <button onClick={()=>{compare(i);search('');skip(0);filter('');input.current.focus()}}>+ Compare make</button>
  <button onClick={()=>{compare(null);update(lines.filter((_,k)=>k!==i))}}>Remove</button>
  {l.cells.map((c,j)=><div className="entry" key={c.make}>{c.make} · {c.display} {c.override&&'NOT identical'} {price(c)}
  <label>Discount % <input type="number" min="0" max="100" step=".01" value={c.bps/100} onChange={e=>patch(i,{cells:l.cells.map((v,k)=>j===k?{...v,bps:Math.round(Number(e.target.value)*100)}:v)})}/></label>

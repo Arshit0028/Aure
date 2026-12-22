@@ -4,7 +4,7 @@ export function check(value, message='Invalid price book data') {
 }
 
 export function validate(r) {
-  check(typeof r.display==='string' && r.display.trim() && !r.display.trim().endsWith('..'), 'Select an orderable variant');
+  check(typeof r.display==='string' && r.display.trim(), 'Enter catalogue number');
   check(r.source?.note?.trim() || (r.source?.book && r.source.raw && r.source.page && r.source.bbox?.length===4), 'Missing evidence');
   const {type,paise,basis}=r.price;
   check(type==='LIST' ? Number.isSafeInteger(paise) && paise>0 && ['LP','MRP'].includes(basis)
@@ -47,7 +47,7 @@ export function snapshot(lines,items) {
     const selected=cells.map(({id,bps,override,manual,revision},index)=>{
       const r=manual?validate({display:manual.display,category:manual.category,attributes:{},price:manual.price,
         source:{note:manual.note},make:manual.make}):items.get(id);
-      check(r && (manual || revision===r.revision),'Master changed. Select the item again.');
+      check(r && !r.display.trim().endsWith('..') && !r.template && (manual || revision===r.revision),'Master changed. Select the item again.');
       check(makes.includes(r.make) && !used.has(r.make) && Number.isInteger(bps) && bps>=0 && bps<=10000);
       used.add(r.make);
       const current=equivalence(r);

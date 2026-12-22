@@ -32,6 +32,12 @@ const GRANTS = {
 async function main() {
   await connectDb();
   const { Role, NumberSeries } = mongoose.models;
+  for (const code of ['COSTING_ADMIN','COSTING_USER']) {
+    await Role.updateOne({code}, {
+      $setOnInsert:{code,name:code==='COSTING_ADMIN'?'Price list administrator':'Panel estimator',isSystem:true},
+      $addToSet:{permissions:{$each:ROLE_TEMPLATES[code]}},
+    },{upsert:true});
+  }
   const r = await Role.updateOne(
     { code: 'COSTING' },
     { $setOnInsert: { code: 'COSTING', name: 'Costing & pricing', description: 'Costing desk: cost sheets and prices for sales requests', isSystem: true }, $addToSet: { permissions: { $each: ROLE_TEMPLATES.COSTING } } },

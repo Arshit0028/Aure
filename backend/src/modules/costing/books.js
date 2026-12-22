@@ -16,7 +16,7 @@ export function books(can){
   const router=Router();
   router.use(json({limit:'2mb'}));
   function route(method,path,admin,fn){
-    router[method](path,can(...(admin?['costing.import']:['costing.update','costing.import'])),async(req,res,next)=>{
+    router[method](path,can(...(admin?['costing.import']:['costing.post','costing.import'])),async(req,res,next)=>{
       try {
         const scope=await currentPlantScope();
         const plant=String(req.headers['x-plant']||scope?.default||'');
@@ -151,6 +151,7 @@ export function books(can){
       const keep=d.action==='retain'||(d.action==='conflict' && b.decisions?.[d.code]==='keep');
       if(d.action==='conflict') check(keep||b.decisions?.[d.code]==='replace','Resolve price conflicts');
       const item={...(keep?prev:r),_id,active:true,revision:randomUUID(),equivalence_key:equivalence(keep?prev:r),
+        template:(keep?prev:r).display.trim().endsWith('..'),kit:(keep?prev:r).display.includes('+'),
         effective:keep?prev.effective:b.effective,status:'published',sources:[...(prev?.sources||[]),r.source]};
       writes.push({replaceOne:{filter:{_id},replacement:item,upsert:true}});
     }
@@ -164,9 +165,21 @@ export function books(can){
   route('get','/items',false,async({col,plant,q})=>{
     const term=String(q.q||'').slice(0,64).replace(/[^a-z0-9]/gi,'');
     const regex=new RegExp(term,'i');
-    const filter={plant,active:true,$or:[{code:regex},{category:regex}]};
+    const filter={plant,active:true,template:{$ne:true},$or:[{code:regex},{category:regex}]};
     if(q.make) filter.make=String(q.make);
     if(q.key) filter.equivalence_key=String(q.key);
+    if(q.anchor){
+      const anchor=await col('Items').findOne({plant,active:true,_id:String(q.anchor)});
+      check(anchor);
+      filter.category=anchor.category;
+      filter.make=q.make?String(q.make):{$ne:anchor.make};
+      const fields=Object.entries(anchor.attributes);
+      const score=fields.map(([k,v])=>({$cond:[{$eq:['$attributes.'+k,{$literal:v}]},1,0]}));
+      return col('Items').aggregate([{$match:filter},{$addFields:{
+        matchScore:score.length?{$sum:score}:0,
+        exact:anchor.equivalence_key?{$eq:['$equivalence_key',{$literal:anchor.equivalence_key}]}:false
+      }},{$sort:{exact:-1,matchScore:-1,_id:1}},{$skip:Math.max(0,Number(q.offset)||0)},{$limit:100}]).toArray();
+    }
     return col('Items').find(filter).sort({_id:1}).skip(Math.max(0,Number(q.offset)||0)).limit(100).toArray();
   });
   route('post','/quotes',false,async({col,plant,actor,b,audit})=>{
