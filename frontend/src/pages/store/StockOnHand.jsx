@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes, CircleCheck, CircleSlash, TriangleAlert, ArrowDownToLine, ShieldCheck, Plus, Layers, ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { api, get } from "../../api/client.js";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { DataTable } from "../../components/DataTable.jsx";
-import { GroupTabs } from "../ResourcePage.jsx";
+import { GroupTabs } from "../../components/GroupTabs.jsx";
 import { PageHeader, Drawer, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState } from "../../components/primitives.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import { StockBalances } from "../StockScreens.jsx";
@@ -83,7 +83,8 @@ export default function StockOnHand() {
     } finally { setExporting(false); }
   };
 
-  const columns = [
+  const openRow = useCallback(row => setOpenItem(row._id), []);
+  const columns = useMemo(() => [
     { key: "name", header: "Item", render: (r) => (
       <div className="soh-item">
         <ItemCell sku={r.sku} name={r.name} />
@@ -107,7 +108,7 @@ export default function StockOnHand() {
       ? <span className="soh-stores">{r.stores.slice(0, 3).map((s) => <span key={s.warehouse?._id} className={`soh-store${s.quantity < 0 ? " is-neg" : ""}`} title={s.warehouse?.name}>{s.warehouse?.code} {fmtNum(s.quantity, 3)}</span>)}{r.stores.length > 3 && <span className="muted">+{r.stores.length - 3}</span>}</span>
       : <span className="muted">—</span>) },
     { key: "lastMovementAt", header: "Last moved", mono: true, render: (r) => (r.lastMovementAt ? fmtDate(r.lastMovementAt) : <span className="muted">never</span>) },
-  ];
+  ], []);
 
   return (
     <>
@@ -158,7 +159,7 @@ export default function StockOnHand() {
             query={query}
             onQueryChange={(n) => setQuery({ ...query, ...n })}
             onReload={reload}
-            onRowClick={(r) => setOpenItem(r._id)}
+            onRowClick={openRow}
             searchPlaceholder="Item code or name"
             emptyTitle={filter === "negative" ? "No negative stock" : filter === "low" ? "Nothing is below its reorder level" : filter === "zero" ? "No item is at zero" : "No items"}
             emptyBody={filter === "negative" ? "Every balance is zero or more and nothing is reserved beyond stock." : "Change the filter or the search."}

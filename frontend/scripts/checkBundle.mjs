@@ -19,6 +19,6 @@ for (const name of entries) {
   console.log(name, bytes, 'gzip bytes');
 }
 const count = (await readdir(resolve(dist, 'assets'))).filter(name => name.endsWith('.js')).length;
-const budget = 250 * 1024;
+const budget = 190 * 1024;
 console.log('Initial JS', gzip, 'of', budget, 'gzip bytes across', entries.size, 'initial chunks and', count, 'total JS chunks');
-if (gzip > budget) throw Error('Initial JavaScript exceeds 250 KiB gzip');
+if (gzip > budget) throw Error(`Initial JavaScript exceeds ${budget / 1024} KiB gzip`);

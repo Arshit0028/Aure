@@ -347,6 +347,7 @@ export const RESOURCES = {
   },
 
   purchaseOrders: {
+    defaultQuery: { register: "purchaseOrders" },
     title: "Purchase orders",
     eyebrow: "Purchase",
     url: "/purchase/orders",
@@ -391,7 +392,7 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/purchase/orders",
     module: "purchase",
-    defaultQuery: { poType: "SERVICE" },
+    defaultQuery: { poType: "SERVICE", register: "servicePurchaseOrders" },
     subtitle: "Orders for work, not goods. They carry the Service PO terms from Setup, are completed on the order (no gate, no stock), then billed and paid as usual.",
     createPath: "/purchase/service-orders/new",
     createLabel: "New service PO",
@@ -414,6 +415,7 @@ export const RESOURCES = {
   },
 
   grns: {
+    defaultQuery: { register: "grns" },
     title: "Goods receipts (GRN)",
     eyebrow: "Store",
     url: "/purchase/grns",
@@ -444,6 +446,7 @@ export const RESOURCES = {
   },
 
   vendorBills: {
+    defaultQuery: { register: "vendorBills" },
     title: "Vendor bills",
     eyebrow: "Purchase",
     url: "/purchase/bills",
@@ -648,6 +651,7 @@ export const RESOURCES = {
 
   /* ------------------------------- Production ------------------------------ */
   boms: {
+    defaultQuery: { register: "boms" },
     title: "Bills of material",
     eyebrow: "Production",
     url: "/production/boms",
@@ -680,7 +684,7 @@ export const RESOURCES = {
         header: "Components",
         align: "right",
         mono: true,
-        render: (r) => r.components?.length || 0,
+        render: (r) => r.componentCount ?? r.components?.length ?? 0,
       },
       status(),
     ],
@@ -913,6 +917,7 @@ export const RESOURCES = {
   },
 
   shipments: {
+    defaultQuery: { register: "shipments" },
     title: "Shipments",
     eyebrow: "Dispatch",
     url: "/dispatch/shipments",

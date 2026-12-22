@@ -5,6 +5,10 @@ const fromApi = createRequire(require('node:path').resolve(__dirname, '../backen
 const { MongoClient } = fromApi('mongoose').mongo;
 const { workspaceIndexes } = fromApi('./src/models/workspaceIndexes.js');
 
+const { registerIndexes } = fromApi('./src/models/registerIndexes.js');
+// Keep the workspace migration independent. Preview a register rollout with --registers.
+const plan = process.argv.includes('--registers') ? registerIndexes : workspaceIndexes;
+
 type Keys = Record<string, 1 | -1>;
 type Index = { name: string, key: Keys, sparse?: boolean, partialFilterExpression?: object,
   hidden?: boolean, collation?: object };
@@ -20,9 +24,9 @@ async function run() {
     await client.connect();
     const db = client.db(database);
     const pending: [string, string, Keys][] = [];
-    for (const collection of Object.keys(workspaceIndexes)) {
+    for (const collection of Object.keys(plan)) {
       const existing: Index[] = await db.collection(collection).listIndexes().toArray();
-      for (const [name, key] of workspaceIndexes[collection]) {
+      for (const [name, key] of plan[collection]) {
         const match = existing.find(i => JSON.stringify(i.key) === JSON.stringify(key));
         if (match && !match.hidden && !match.sparse && !match.partialFilterExpression && !match.collation) {
           console.log('present', collection, match.name);

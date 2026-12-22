@@ -160,6 +160,10 @@ try {
   }
   measure('batches.full', raw, { count: raw.length });
   measure('batches.page', rows, meta);
+  if (process.argv.includes('--registers')) {
+    const { benchmarkRegisters } = await import('./benchmark-registers.mjs');
+    await benchmarkRegisters({ plant, item: items[0]._id, migration, measure });
+  }
 } finally {
   await mongoose.disconnect();
 }
