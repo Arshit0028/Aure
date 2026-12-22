@@ -31,10 +31,26 @@ function Review({book,refresh,run}){
   image('');setRows([]);highlight(0);
   run(async()=>{
    const [all,items,src]=await Promise.all([get('/pages'+path),get('/page'+path+'/'+page),get('/source'+path+'/'+page)]);
-   if(live){setPages(all);setRows(items.map(r=>({...r,reject:r.status==='rejected',specs:JSON.stringify(r.attributes)})));image(src.url)}
+   if(live){setPages(all);highlight(Math.max(0,items.findIndex(r=>!r.display)));setRows(items.map(r=>({...r,reject:r.status==='rejected',specs:JSON.stringify(r.attributes)})));image(src.url)}
   });
   return ()=>{live=false};
  },[page,book.version]);
+ const drag=useRef(null);
+ const [recover,toggle]=useState(false);
+ function point(e){
+   const rect=e.currentTarget.getBoundingClientRect(),size=pages.find(p=>p.page===page).size;
+   return [(e.clientX-rect.left)*size[0]/rect.width,(e.clientY-rect.top)*size[1]/rect.height];
+ }
+ function finish(e){
+   if(!recover||!drag.current)return;
+   const [x,y]=drag.current,[a,b]=point(e);
+   drag.current=null;
+   toggle(false);
+   run(async()=>{
+     await post('/recover'+path+'/'+page,{version:book.version,rect:[Math.min(x,a),Math.min(y,b),Math.max(x,a),Math.max(y,b)]});
+     await refresh();
+   });
+ }
  const s=rows[focus]?.source;
  const [x,y,w,h]=s?.bbox||[];
  function edit(i,data){setRows(old=>old.map((r,k)=>k===i?{...r,...data}:r))}
@@ -45,11 +61,12 @@ function Review({book,refresh,run}){
   <button className="primary" onClick={()=>run(async()=>{await post('/publish'+path,{token:plan.token,effective,decisions});await refresh()})}>Publish</button></section>;
  return <section><h3>{book.name} · {pages.filter(p=>p.checked).length}/{pages.length} checked</h3>
  <div className="triage">{pages.map(p=><button key={p.page} aria-pressed={p.page===page} onClick={()=>select(p.page)}>{p.checked?'✓ ':''}{p.page} {p.kind} · {p.count}/{p.visionCount}</button>)}</div>
- <div className="split"><div>{url&&<div className="paper"><img src={url} alt={'Price list page '+page}/>{s&&<mark style={{left:100*x/s.size[0]+'%',top:100*y/s.size[1]+'%',width:100*(w-x)/s.size[0]+'%',height:100*(h-y)/s.size[1]+'%'}}/>}</div>}</div>
+ <div className="split"><div>{url&&<div className="paper" style={{cursor:recover?'crosshair':'auto',touchAction:recover?'none':'auto'}} onPointerDown={e=>{if(recover){drag.current=point(e);e.currentTarget.setPointerCapture(e.pointerId)}}} onPointerUp={finish}><img draggable={false} src={url} alt={'Price list page '+page}/>{s&&<mark style={{left:100*x/s.size[0]+'%',top:100*y/s.size[1]+'%',width:100*(w-x)/s.size[0]+'%',height:100*(h-y)/s.size[1]+'%'}}/>}</div>}</div>
  <div><h3>Page {page} · {rows.length} candidates</h3>
  <p>Check every row against the page. Leave incomplete pages open. Prices in paise.</p>
+ <button onClick={()=>toggle(!recover)}>{recover?'Drag over code and price on the page':'Recover missed row'}</button>
  <div className="reviewRows">{rows.map((r,i)=><fieldset key={r._id} onFocus={()=>highlight(i)} onClick={()=>highlight(i)}>
- <legend>{r.display} · {r.flags.join(', ')||r.confidence}</legend>
+ <legend>{r.display} · {r.flags.join(', ')||r.confidence}</legend><small>{r.source.raw}</small><br/>
  {['display','category','specs','pack','reason'].map(k=><label key={k}>{k} <input value={r[k]??''} onChange={e=>edit(i,{[k]:e.target.value})}/></label>)}
  <select aria-label="Stock" value={String(r.stock)} onChange={e=>edit(i,{stock:e.target.value==='null'?null:e.target.value==='true'})}><option value="null">Stock unknown</option><option value="true">Stock</option><option value="false">Non-stock</option></select>
  <select value={r.price.type} onChange={e=>edit(i,{price:{...r.price,type:e.target.value,paise:null}})}>{options(['LIST',...Object.keys(labels)])}</select>

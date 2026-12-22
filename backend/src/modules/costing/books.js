@@ -23,6 +23,7 @@ export function books(can){
         check(/^[a-f0-9]{24}$/i.test(plant) && (!scope||scope.ids.map(String).includes(plant)),'Select an authorised plant');
         const db=mongoose.connection.db;
         const col=name=>db.collection('price'+name);
+        check(req.user._id||req.user.id);
         const actor=String(req.user._id||req.user.id);
         const audit=(action,detail,session)=>col('Audit').insertOne({plant,actor,action,detail,at:new Date()},{session});
         const data=await fn({plant,actor,col,audit,b:req.body||{},q:req.query,p:req.params});
@@ -56,14 +57,36 @@ export function books(can){
       throw e;
     }
   });
-  route('get','/pages/:book',true,({col,plant,p})=>col('Pages').find({plant,book:p.book}).sort({page:1}).toArray());
+  route('get','/pages/:book',true,({col,plant,p})=>col('Pages').find({plant,book:p.book},{projection:{words:0}}).sort({page:1}).toArray());
   route('get','/page/:book/:page',true,({col,plant,p})=>col('Rows').find({plant,book:p.book,'source.page':Number(p.page)}).toArray());
   route('get','/source/:book/:page',false,async({col,plant,p})=>{
     const page=await col('Pages').findOne({plant,book:p.book,page:Number(p.page)});
     check(page);
     return worker({type:'get',path:page.path});
   });
+
+  route('post','/recover/:book/:page',true,async({col,plant,p,b,audit})=>{
+    check(Number.isSafeInteger(b.version));
+    const filter={plant,book:p.book,page:Number(p.page)};
+    return mongoose.connection.transaction(async session=>{
+      const book=await col('Books').findOne({plant,_id:p.book,status:'review',version:b.version},{session});
+      const page=await col('Pages').findOne(filter,{session});
+      check(book && page && Array.isArray(b.rect) && b.rect.length===4 && b.rect.every(Number.isFinite));
+      const [left,top,right,bottom]=b.rect;
+      const words=page.words.filter(([x,y,x1,y1])=>left<=(x+x1)/2 && (x+x1)/2<=right && top<=(y+y1)/2 && (y+y1)/2<=bottom);
+      check(words.length>0 && words.length<100,'Draw a tighter box around the printed row');
+      const bbox=[0,1,2,3].map(i=>(i<2?Math.min:Math.max)(...words.map(w=>w[i])));
+      const source={file:book.name,book:p.book,page:filter.page,size:page.size,bbox,raw:words.map(w=>w[4]).join(' ')};
+      const result=await col('Rows').insertOne({plant,book:p.book,make:book.make,display:'',code:'',category:'',attributes:{},
+        stock:null,pack:null,price:{type:'NOT_PRICED',paise:null,basis:null},source,flags:['Recovered span'],confidence:'uncertain',status:'review'},{session});
+      await col('Pages').updateOne(filter,{$inc:{count:1},$set:{checked:false}},{session});
+      await col('Books').updateOne({_id:p.book},{$inc:{version:1}},{session});
+      await audit('recover',source,session);
+      return result.insertedId;
+    });
+  });
   route('post','/review/:book/:page',true,async({plant,col,p,b,audit})=>{
+    check(Number.isSafeInteger(b.version));
     const filter={plant,book:p.book,page:Number(p.page)};
     return mongoose.connection.transaction(async session=>{
       check((await col('Books').updateOne({plant,_id:p.book,status:'review',version:b.version},
@@ -77,7 +100,8 @@ export function books(can){
         const code=display.trim().replace(/(?:\d\)|@|¹⁾)$/,'').replace(/[\s.^-]/g,'').toUpperCase();
         const update=edit.reject?{status:'rejected'}:{display,code,price,attributes,category,stock,pack,status:'verified'};
         if(!edit.reject){
-          check(code && (row.source.raw.includes(display) || edit.reason?.trim()),'Explain catalogue correction');
+          check(code && row.source.raw.replace(/[\s.^-]/g,'').toUpperCase().includes(code),'Catalogue number must appear in source span');
+          if (row.price.paise!==price.paise || row.display!==display) check(edit.reason?.trim(),'Explain catalogue or price correction');
           validate({...row,...update});
         }
         await col('Rows').updateOne({_id:row._id},{$set:update},{session});

@@ -28,7 +28,7 @@ def vision(png):
             json=dict(model=env['VISION_MODEL'],temperature=0,messages=[dict(role='user',content=[
                 dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(png).decode()))])]),timeout=120)
         data=json.loads(response.raise_for_status().json()['choices'][0]['message']['content'])
-        return [] if data.get('cannot_read') else data['rows']
+        return [] if data.get('cannot_read') or not isinstance(data.get('rows'),list) else data['rows']
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError,AttributeError):
         return []
 
@@ -60,6 +60,10 @@ def process(book):
                 kind='cover' if not p.number else 'index' if re.search(r'(?im)^\s*(index|contents)\s*$',text) else 'table' if re.search(r'\d+\.-|\bPOR\b|\b3VJ\d|\bMRP|\bLP\b',text,re.I) else 'check'
                 if book['make']=='L&K' and 'Lauritz Knudsen, 15.08.2026' in text:
                     date='2026-08-15'
+                if kind=='check' and not re.search(r'\d{3,}|[A-Z]{2}\d|[0-9]\.[-]',text) and text.strip():
+                    kind='marketing'
+                if kind=='check' and re.search(r'(?i)(corporate office|contact us)',text) and not re.search(r'\bMRP|\bLP|\d+\.-',text):
+                    kind='contact'
                 png=p.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
                 path=book['path']+'.'+str(p.number+1)+'.png'
                 s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
@@ -76,7 +80,8 @@ def process(book):
                 if rows:
                     db.priceRows.insert_many(rows)
                 db.pricePages.insert_one(dict(key,page=p.number+1,path=path,kind=kind,
-                    count=len(rows),visionCount=len(seen),checked=False))
+                    count=len(rows),visionCount=len(seen),checked=False,
+                    size=list(p.rect)[2:],words=[list(w[:5]) for w in p.get_text('words',sort=True)]))
             db.priceRows.update_many(dict(key,code={'$in':[c for c,n in counts.items() if n>1]}),
                 {'$set':{'status':'review','confidence':'uncertain'},'$addToSet':{'flags':'duplicate'}})
             db.priceBooks.update_one({'_id':book['_id']},{'$set':dict(status='review',effective=date,pages=len(doc))})
