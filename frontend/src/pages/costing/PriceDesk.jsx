@@ -11,7 +11,7 @@ const amount=n=>n==null?'—':(n/100).toLocaleString('en-IN',{style:'currency',c
 const labels={NOT_PRICED:'Not priced',PRICE_ON_REQUEST:'Price on request',REFER_OTHER_PRICELIST:'Refer other price list'};
 const price=r=>r.price.paise==null?labels[r.price.type]:amount(r.price.paise)+' '+r.price.basis;
 const options=list=>list.map(m=><option key={m}>{m}</option>);
-const net=c=>c.price.paise==null?null:Number((BigInt(c.price.paise)*BigInt(10000-c.bps)+5000n)/10000n);
+const net=c=>c.price.paise==null?null:Number((globalThis.BigInt(c.price.paise)*globalThis.BigInt(10000-c.bps)+5000n)/10000n);
 
 function Virtual({items,render}){
  const [start,set]=useState(0);
