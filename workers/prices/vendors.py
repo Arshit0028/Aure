@@ -3,6 +3,7 @@ import re
 from extract import normalized,source,money,basis_at
 
 patterns={
+    'L&K':r'[A-Z]{2,6}[0-9][A-Z0-9-]{3,}',
     'Schneider':r'(?:[A-Z]{1,5}[0-9][A-Z0-9-]{4,}|[0-9]{5})',
     'ABB':r'[12][A-Z]{2,5}[A-Z0-9]{5,}(?:-\w+)*',
 }
@@ -43,6 +44,17 @@ def pairs(page,make,words=None):
                 currents=[w[4] for w in words if w[0]<x and abs(w[1]-y)<3 and re.fullmatch(r'[0-9]+A',w[4])]
                 if len(currents)==1:
                     attrs['rating']=int(currents[0][:-1])
+        if make=='L&K' and re.fullmatch('DZ[0-9][TF][0-9]{4}[DNH][A-Z0-9]+',display):
+            category='MCCB'
+            line=' '.join(w[4] for w in words)
+            if 'Pole' in line:
+                attrs['poles']=3 if display[3]=='T' else 4
+            for token in ('36','50','80'):
+                if re.search(display[8]+r'\s*=\s*'+token+'kA',line):
+                    attrs['kA']=int(token)
+            ranges=[w[4] for w in words if abs(w[1]-y)<3 and re.fullmatch(r'[0-9]+-[0-9]+',w[4])]
+            if len(ranges)==1:
+                attrs['releaseRange']=ranges[0]
         result.append(dict(display=display,code=normalized(display),category=category,attributes=attrs,
                            price=dict(type=kind,paise=value,basis=basis),pack=None,stock=stock,
                            source=source(page,[code,price]),flags=['verify block and specifications']))
