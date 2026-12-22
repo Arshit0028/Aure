@@ -49,6 +49,7 @@
   },
   "description": "Factory ERP web client — React 19, React Router, Framer Motion.",
   "overrides": {
+    "plist@^3.1.0": "5.2.2",
     "ws": "8.23.2",
     "cross-spawn": "7.1.1",
     "tar": "8.1.9",
