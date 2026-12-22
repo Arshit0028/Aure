@@ -1,0 +1,67 @@
+name: Costing price books
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'workers/prices/**'
+      - 'frontend/src/pages/costing/**'
+      - 'backend/src/modules/costing/**'
+      - '.github/workflows/costing-prices.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pricing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MONGO_URI: mongodb://127.0.0.1:27017/aure_ci_pricing?replicaSet=rs0&directConnection=true
+      MONGODB_URI: mongodb://127.0.0.1:27017/aure_ci_pricing?replicaSet=rs0&directConnection=true
+      REDIS_URL: redis://127.0.0.1:6379
+      PRICE_WORKER: http://127.0.0.1:8000/
+      PRICE_SECRET: only-for-isolated-test-runner
+      PRICE_BUCKET: test-prices
+      S3_ENDPOINT: http://127.0.0.1:5010
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      CLIENT_ORIGIN: http://localhost:5174
+      COSTING_TEST_URL: http://localhost:5174/costing/workspace?view=pricing
+      VITE_API_BASE_URL: http://localhost:4001/api
+      PORT: '4001'
+      JWT_ACCESS_SECRET: isolated-ci-access-secret-never-production
+      JWT_REFRESH_SECRET: isolated-ci-refresh-secret-never-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated services and browser
+        run: |
+          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          docker run -d -p 127.0.0.1:6379:6379 redis:7
+          for i in {1..30}; do docker exec mongo mongosh --quiet --eval 'db.adminCommand({ping:1})' && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          pip install -r workers/prices/requirements.txt 'moto[server]>=5,<6'
+          python -m playwright install chromium
+          npm ci --prefix backend
+          npm ci --prefix frontend
+      - name: Import two books and check exported numbers
+        run: |
+          moto_server -H 127.0.0.1 -p 5010 >/tmp/storage.log 2>&1 &
+          (cd workers/prices && python -m uvicorn service:app --port 8000 --no-access-log) &
+          (cd frontend && npm run dev -- --host localhost --strictPort --port 5174) &
+          node workers/prices/seed-ci.mjs
+          (cd backend && NODE_ENV=test node src/index.js) >/tmp/price-erp.log 2>&1 &
+          cd workers/prices
+          python -m unittest discover -v
+          python ci_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pricing-screenshots
+          path: workers/prices/*.png
+          retention-days: 7
