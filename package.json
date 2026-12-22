@@ -14,9 +14,15 @@
     "migrate:serial-format": "npm --prefix backend run migrate:serial-format --",
     "backfill:wo-serials": "npm --prefix backend run backfill:wo-serials --",
     "test": "npm --prefix backend run test",
+    "lint": "npm --prefix frontend run check:bindings && node scripts/check-modules.mjs",
+    "typecheck": "tsc --noEmit --strict --target ES2022 --module NodeNext scripts/create-indexes.ts",
+    "test:frontend": "node --test \"frontend/test/*.test.js\"",
+    "test:workspace-speed": "node frontend/test/workspace-speed.mjs",
     "build": "npm --prefix frontend run build"
   },
   "devDependencies": {
-    "concurrently": "^9.1.0"
+    "@types/node": "22.20.8",
+    "concurrently": "^9.1.0",
+    "typescript": "5.9.3"
   }
 }

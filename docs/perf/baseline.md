@@ -1,10 +1,10 @@
 # ERP performance baseline
 
-Measured 21 December 2026 against main at `9c989531422a9085539175acdcd3fb859fc5a29d`. Line references in this document use that revision. Node 24.24.0, npm 11.21.3, locked installs, no production credentials in the build. The repository is JavaScript and JSX, with no prior TypeScript project or ESLint script (package.json:6, frontend/package.json:9, backend/package.json:9). Release checks use Babel bindings, Node syntax checks and tests (.github/workflows/erp-release-verification.yml:19,36).
+Measured 21 December 2026 and reproduced 22 December 2026 against main at `9c989531422a9085539175acdcd3fb859fc5a29d`. Line references in this document use that revision. Node 24.24.0, npm 11.21.3, locked installs, no production credentials in the build. The repository is JavaScript and JSX, with no prior TypeScript project or ESLint script (package.json:6, frontend/package.json:9, backend/package.json:9). Release checks use Babel bindings, Node syntax checks and tests (.github/workflows/erp-release-verification.yml:19,36).
 
 ## Cold build
 
-`npm run build` passed, including binding, workspace, credential and crawler checks. Vite 6.4.6 transformed 2,449 modules. The observed 144 s build shared CPU with setup and is not a page timing. Run `cd frontend && npx vite-bundle-visualizer --template raw-data --output /tmp/aure-bundle.json --open false` for module analysis. Count each generated index script and modulepreload once. Sum gzip at the Node default separately per file, excluding CSS, deferred chunks and response headers.
+`npm run build` passed, including binding, workspace, credential and crawler checks. Vite 6.4.6 transformed 2,449 modules. A repeat build took 59.02 s and produced byte-identical entry sizes. Build time depends on CPU contention. The visualizer also completed on the same graph. Run `cd frontend && npx vite-bundle-visualizer --template raw-data --output /tmp/aure-bundle.json --open false` for module analysis. Count each generated index script and modulepreload once. Sum gzip at the Node default separately per file, excluding CSS, deferred chunks and response headers.
 
 | Asset | Raw bytes | Gzip bytes |
 | --- | ---: | ---: |
@@ -56,6 +56,15 @@ The scoped columns use IXSCAN. A plan name alone misses waste. Repeat using the 
 | 11. Static and API caching | frontend/vercel.json:4–6,45–78, backend/src/app.js:89,149,272,293–296 | Immutable assets and HTML revalidation, compression already installed. Discovery is public but inherits no-store and has no ETag. | Low | S |
 | 12. Asset delivery | frontend/index.html:26–28, frontend/src/index.css:50–75, frontend/src/pages/Login.jsx:126,248 | Variable fonts self-hosted with swap. Login uses a 65,958-byte JPEG for small logos without intrinsic dimensions. | Low | S |
 | 13. Geography drift | render.yaml:14–16, frontend/vercel.json:3–23 | Blueprint says Singapore. Active erp-qhwk Render service and Atlas both report Oregon. No Vercel API function to relocate. | Low | S |
+
+## Follow-up observations on the same baseline
+
+| Issue | Location (file:line) | Evidence | Impact | Effort |
+| --- | --- | --- | --- | --- |
+| 5a. Stock by batch | frontend/src/pages/StockScreens.jsx:80–95, backend/src/services/stockService.js:342–357,387 | Every balance and nested group is sent before browser sorting. Each FIFO group is copied again for every additional row. In the 4,000-balance fixture the full envelope is 2,018,125 bytes. | High | M |
+| 4a. Management code on a non-management desk | frontend/src/pages/Dashboard.jsx:20,270–276, frontend/src/pages/dashboard/AdminDashboard.jsx:12 | The role condition controls rendering, but the chart implementation is statically imported. | Med | S |
+
+Repeat read-only executionStats on 22 December with the same six NEMR warehouses used 3,237 keys and 3,236 documents for each threshold query (8 and 7 ms), 4,654 and 4,654 for reorder grouping (37 ms), 2,791 and 2,791 for incoming ledger (190 ms), and 4,649 and 4,646 for dead stock (20 ms). Same cutoff as above. The plant predicate is from the enabled catalogue-isolation scenario. These are spot measurements, not a production percentile. See after.md for replay instructions.
 
 ## Existing protections and boundaries
 
