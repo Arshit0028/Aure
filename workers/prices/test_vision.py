@@ -84,3 +84,15 @@ class Vision(unittest.TestCase):
             self.assertNotEqual(status, 'read')
         self.assertEqual(self.read(json.dumps({'rows': [PRINTED]}), 'length'), ([], 'incomplete'))
         self.assertEqual(read_page(b'', {}), ([], 'unconfigured'))
+
+    def test_timeout_preserves_production_limit_and_requires_review(self):
+        def timeout_post(url, *, headers, json, timeout):
+            self.assertEqual(timeout, 180)
+            raise httpx.ReadTimeout('no response')
+
+        result = read_page(b'image', {'VISION_URL': 'http://localhost/test', 'VISION_MODEL': 'fixture'},
+                           post=timeout_post)
+        self.assertEqual(result, ([], 'unavailable'))
+        candidate = dict(deepcopy(ROW), flags=[], code=ROW['display'])
+        reconcile([candidate], result[0], set())
+        self.assertEqual(candidate['status'], 'review')

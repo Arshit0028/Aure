@@ -1,7 +1,31 @@
 """Run the image-only contract against a local vision model on a synthetic table."""
+from time import monotonic
+
 import fitz
+import httpx
+
 from vision import read_page
 from extract import siemens, reconcile
+
+
+def synthetic_post(url, *, headers, json, timeout):
+    # The CI runner cold-loads the local model on CPU. Allow extra read time
+    # only for this generated page, within the workflow's 15-minute limit.
+    budget = httpx.Timeout(timeout, connect=10, read=480)
+    start = monotonic()
+    try:
+        response = httpx.post(url, headers=headers, json=json, timeout=budget)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        print('Synthetic vision transport failure', type(exc).__name__,
+              getattr(getattr(exc, 'response', None), 'status_code', None))
+        raise
+    finally:
+        print('Synthetic vision elapsed seconds', round(monotonic() - start, 1))
+    # This diagnostic is confined to the generated fixture. Never log
+    # customer images, headers or model output in the production worker.
+    print('Synthetic output', repr(response.json()['choices'][0]['message']['content'])[:1000])
+    return response
 
 
 def run():
@@ -15,7 +39,7 @@ def run():
     page.draw_line((40,158),(545,158))
     png=page.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes()
     candidates=siemens(page)
-    readings,status=read_page(png)
+    readings,status=read_page(png, post=synthetic_post)
     print('Synthetic vision result',status,readings)
     assert len(candidates)==1 and status=='read' and len(readings)==1
     assert readings[0]['display']=='5SL61017RC'
