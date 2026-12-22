@@ -1,3 +1,4 @@
+import { registerRead } from '../services/registerReads.js';
 import { Router } from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { guard } from '../middleware/authz.js';
@@ -120,7 +121,8 @@ export function crudRouter({
     const q = parseQuery(req, { searchable, allowed: filters });
     if (listFilter) q.filter = (await listFilter(q.filter, req)) || q.filter;
     if (scope) q.filter = { ...q.filter, ...scope.filter };
-    const result = await paginate(model, q, populate);
+    const view = registerRead(model.modelName, req.query.register, populate);
+    const result = await paginate(model, q, view.populate, view.projection);
     ok(res, result.data, result.meta);
   }));
 
