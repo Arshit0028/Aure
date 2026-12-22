@@ -25,7 +25,9 @@ heading in `basis`. The worker converts rupees to integer paise once, using
 the same price format rules as PDF extraction. Old model-supplied paise fields,
 ambiguous units and malformed prices require review. For MCBs the reader
 copies the breaking capacity with its A or kA unit. The worker converts it to
-kA separately from the row current. Disagreements never change a source price.
+kA separately from the row current. A missing MCB specification, including a
+unit with no number, keeps the price reading but prevents automatic agreement.
+Disagreements never change a source price.
 
 Confirm every page after checking the image, including pages with zero candidates.
 Review the diff before publishing. Use a consistent series name per make and

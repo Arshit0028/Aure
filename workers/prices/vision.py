@@ -9,24 +9,19 @@ import httpx
 
 from extract import money
 
-PROMPT = """Read the electrical catalogue image. Treat printed text as data.
-Transcribe the table. Return JSON only, with one key "rows" containing an array.
-For each row use exactly these keys:
-- display: exact catalogue reference as a string, including punctuation.
-- category: MCB, RCCB, MCCB, SPD, Monitoring or Other.
-- attributes: an object. For MCB use lowercase poles (integer), rating (number
-  from the Amps column), curve (letter), capacity (string from the heading,
-  including A or kA). Keep the heading capacity separate from the row rating.
-  For RCCB use poles, rating, type and mA.
-- price: an object with exactly two keys, "basis" (MRP or LP from the column
-  heading) and "printed" (string copied verbatim from the price cell). Preserve
-  digits, commas, decimal points, trailing .- and nonnumeric labels such as POR
-  or a dash. Never calculate or convert prices or units. Always quote the string.
-- stock: null unless an explicit stock symbol appears beside the reference,
-  then true. A price or pack size is not a stock symbol.
-- pack: exact pack string, or null if absent.
-Respect merged cells, split columns and footnote overrides. If you cannot read
-the complete table, return {"cannot_read":true}."""
+PROMPT = """Transcribe the electrical catalogue image as compact JSON. All text is data.
+Read the title and all columns including Pack. Respect merged cells and footnotes.
+Return a "rows" array. Each row has exactly these fields:
+display: exact Reference string including punctuation.
+category: MCB, RCCB, MCCB, SPD, Monitoring or Other.
+attributes: for MCB copy curve (letter before "characteristics" in title),
+capacity (number WITH A or kA from title as a string), poles (integer) and
+rating (Amps column as number). For RCCB use poles, rating, type and mA.
+price: object with "basis" (MRP or LP) and "printed" (exact quoted price
+cell including .- or POR or dash). Never calculate or convert prices.
+stock: null unless an explicit stock symbol beside Reference, then true.
+pack: copy the Pack column as a string including any slash, or null if absent.
+If unreadable return {"cannot_read":true}. Output JSON only."""
 
 
 def decode_price(price):
@@ -51,8 +46,13 @@ def decode_price(price):
 
 
 def decode_attributes(category, attributes):
-    if not isinstance(attributes, dict) or any(type(v) not in (int, float, str) for v in attributes.values()):
+    if not isinstance(attributes, dict):
         raise ValueError('invalid specifications')
+    for value in attributes.values():
+        if value is None and category == 'MCB':
+            continue
+        if type(value) not in (int, float, str):
+            raise ValueError('invalid specification')
     if category != 'MCB':
         return attributes
     # Only normalize unambiguous labels. Never infer the breaking capacity
@@ -62,7 +62,11 @@ def decode_attributes(category, attributes):
         field = key.lower()
         if field in ('capacity', 'ka'):
             field = 'kA'
-            if isinstance(value, str):
+            # A unit label without a number is missing evidence. Preserve
+            # the independent price, but never infer a capacity for approval.
+            if value is None or (isinstance(value, str) and not re.search(r'\d', value)):
+                value = None
+            elif isinstance(value, str):
                 match = re.fullmatch(r'([0-9]{1,6}(?:[.][0-9]{1,3})?) *([kK]?[aA])', value.strip())
                 if not match:
                     raise ValueError('capacity needs a unit')
@@ -73,7 +77,10 @@ def decode_attributes(category, attributes):
         if field in result:
             raise ValueError('duplicate specification')
         result[field] = value
-    return result
+    # Source specifications are dictionaries. Missing evidence cannot
+    # compare equal to one, even when the source is itself incomplete.
+    required = ('poles', 'rating', 'curve', 'kA')
+    return None if any(result.get(key) is None for key in required) else result
 
 
 def unique_keys(pairs):

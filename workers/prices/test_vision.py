@@ -63,6 +63,20 @@ class Vision(unittest.TestCase):
                 reconcile([candidate], [observed], {ROW['display']})
                 self.assertEqual(candidate['status'], 'review')
 
+    def test_incomplete_specification_preserves_price_but_never_approves(self):
+        for capacity in ['Ampere', '', None]:
+            with self.subTest(capacity=capacity):
+                row = dict(PRINTED, attributes=dict(PRINTED['attributes'], capacity=capacity))
+                readings, status = self.read(json.dumps({'rows': [row, PRINTED]}))
+                self.assertEqual(status, 'read')
+                self.assertEqual(readings[0]['price'], ROW['price'])
+                self.assertIsNone(readings[0]['attributes'])
+                self.assertEqual(readings[1], ROW)
+                candidate = dict(deepcopy(ROW), flags=[], code=ROW['display'])
+                reconcile([candidate], readings[:1], set())
+                self.assertEqual(candidate['status'], 'review')
+                self.assertIn('no independent agreement', candidate['flags'])
+
     def test_invalid_amounts_and_old_units_are_rejected(self):
         bad = [dict(type='LIST', basis='MRP', paise=732), dict(type='LIST', basis='MRP', paise=73200.0),
                dict(basis='MRP', printed='732', paise=73200), dict(basis=None, printed='732.-')]
