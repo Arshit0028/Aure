@@ -339,7 +339,7 @@ export async function releaseReservation(referenceType, referenceId, session = n
   return rows.length;
 }
 
-export async function stockSnapshot({ warehouse, itemType, materialGroup } = {}) {
+export async function stockSnapshot({ warehouse, itemType, materialGroup, compact = false } = {}) {
   const match = {};
   if (warehouse) match.warehouse = warehouse;
   /* Group filter: "none" = items with no group yet; otherwise the group's items only. */
@@ -348,8 +348,15 @@ export async function stockSnapshot({ warehouse, itemType, materialGroup } = {})
     const f = materialGroup === 'none' ? { $or: [{ materialGroup: null }, { materialGroup: { $exists: false } }] } : { materialGroup };
     match.item = { $in: (await Item.find(f).select('_id').lean()).map((i) => i._id) };
   }
-  const rows = await StockBalance.find(match)
-    .populate({ path: 'item', select: 'sku name type reorderLevel minStock uom materialGroup', populate: { path: 'materialGroup', select: 'code name' } })
+  // The batch screen only needs group names for the visible page. Keep the
+  // original populated document shape for exports and other unpaged callers.
+  const balances = StockBalance.find(match);
+  if (compact) balances.select('item warehouse batchNo quantity reserved avgCost valuation lastMovementAt');
+  const rows = await balances
+    .populate(compact ? { path: 'item', select: 'sku name type materialGroup' } : {
+      path: 'item', select: 'sku name type reorderLevel minStock uom materialGroup',
+      populate: { path: 'materialGroup', select: 'code name' },
+    })
     .populate('warehouse', 'code name').lean();
   const out = rows.filter((r) => r.item && (!itemType || r.item.type === itemType));
   await addFifoPosition(out);
@@ -383,7 +390,8 @@ async function addFifoPosition(rows) {
     r.lastIssuedAt = d?.lastOut || null;
     if (!(Number(r.quantity) > 0)) continue;
     const g = `${r.item._id}|${r.warehouse?._id || r.warehouse}`;
-    groups.set(g, [...(groups.get(g) || []), r]);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(r);
   }
   for (const list of groups.values()) {
     list.sort((a, b) => fifoOrder({ receivedAt: a.receivedAt, batchNo: a.batchNo || '' }, { receivedAt: b.receivedAt, batchNo: b.batchNo || '' }));

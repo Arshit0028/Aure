@@ -1,3 +1,4 @@
+import {useProjectCards} from '../../api/projectCards.js';
 import { isNationalCode } from "../../lib/plantCodes.js";
 import {useEffect,useState} from 'react';
 import {Link} from 'react-router-dom';
@@ -7,14 +8,11 @@ import {useAuth} from '../../context/AuthContext.jsx';
 import {Field,Panel} from '../../components/primitives.jsx';
 
 export function useProjectPoLink(initial=''){
- const access=usePlantAccess(),{can}=useAuth();
+ const access=usePlantAccess(),{can,user}=useAuth();
  const national=isNationalCode(access?.plants?.find(p=>String(p._id)===getWorkingPlant())?.code);
- const [id,setId]=useState(initial),[point,setPoint]=useState(''),[project,setProject]=useState(null),[query,setQuery]=useState(''),[list,setList]=useState([]),[error,setError]=useState('');
- useEffect(()=>{
-  if(!national||!can('projects.read'))return;
-  let live=true;const timer=setTimeout(()=>get('/projects',{q:query},{silent:true}).then(({data})=>{if(live)setList((data.rows||[]).filter(p=>p.status!=='CLOSED'))}).catch(()=>{if(live)setList([])}),200);
-  return()=>{live=false;clearTimeout(timer)};
- },[national,query,can]);
+ const [id,setId]=useState(initial),[point,setPoint]=useState(''),[project,setProject]=useState(null),[query,setQuery]=useState(''),[error,setError]=useState('');
+ const {data}=useProjectCards(user?.id||user?._id,query,1,national&&can('projects.read'));
+ const list=(data?.rows||[]).filter(p=>p.status!=='CLOSED');
  useEffect(()=>{
   setProject(null);setError('');
   if(!id||!national||!can('projects.read'))return;

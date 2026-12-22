@@ -32,8 +32,7 @@ async function plantList() {
 /* What the signed-in user may use — drives plant pickers and the header badge. */
 router.get('/me', authenticate, asyncHandler(async (req, res) => {
   /* Assigned plants (not narrowed by the working plant), so the picker can offer each of them. */
-  const { scope, selected, selectedIgnored } = await assignedPlantScope();
-  const all = await plantList();
+  const [{ scope, selected, selectedIgnored }, all] = await Promise.all([assignedPlantScope(), plantList()]);
   const mine = scope ? all.filter((p) => scope.ids.some((id) => String(id) === String(p._id))) : all;
   ok(res, {
     allPlants: !scope,

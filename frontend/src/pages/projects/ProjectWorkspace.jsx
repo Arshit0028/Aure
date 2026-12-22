@@ -1,3 +1,4 @@
+import { useProjectCards } from '../../api/projectCards.js';
 import { isNationalCode } from "../../lib/plantCodes.js";
 import { useEffect,useMemo,useRef,useState } from 'react';
 import { Link,useNavigate,useParams } from 'react-router-dom';
@@ -67,7 +68,7 @@ function useList(path,params){
       }
     };
     // Only delay typed queries. A page open, cleared search or post-save refresh is immediate.
-    const timer=query.q ? setTimeout(load,250) : undefined;
+    const timer=query.q ? setTimeout(load,300) : undefined;
     if(!query.q)void load();
     return ()=>{clearTimeout(timer);controller.abort();};
   },[path,key,tick]);
@@ -83,7 +84,7 @@ function LineDetails({children}){
   </details>;
 }
 function Lookup({kind,label,value,onChange}){const [q,setQ]=useState(''),{data,error}=useList('/projects/lookup/'+kind,{q});return <Field label={label}><input value={q} onChange={e=>setQ(e.target.value)} placeholder={'Search '+label.toLowerCase()}/><select value={value||''} onChange={e=>onChange(e.target.value)}><option value="">Select…</option>{(data||[]).map(x=><option key={x._id} value={x._id}>{x.sku||x.number||x.code||''} {x.name||x.supplierBillNo||''} {x.uom?.code||''}</option>)}</select>{error&&<small>{error}</small>}</Field>;}
-function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{data,error,loading}=useList('/projects',{q,page});const {can}=useAuth();const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
+function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{can,user}=useAuth(),{data,error,loading}=useProjectCards(user?.id||user?._id,q,page);const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
   <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Contracts, execution, materials and money flow.</p></div>{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={18}/> New project</Link>}</div>
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="BOQ on this page" value={money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Expenses + material on this page" value={money(rows.reduce((s,p)=>s+p.totalExpense+p.totalMaterial,0))}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>

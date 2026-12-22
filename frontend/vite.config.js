@@ -113,6 +113,9 @@ export default defineConfig(({ mode }) => {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           const pkg = id.split("node_modules/").pop();
+          if (/^@tanstack\/(react-query|query-core)\//.test(pkg)) return "queries";
+          if (/^@tanstack\/(react-virtual|virtual-core)\//.test(pkg)) return "virtual";
+          if (pkg.startsWith("fflate/")) return "docx";
           if (/^(react|react-dom|scheduler|react-router|react-router-dom|use-sync-external-store)\//.test(pkg)) return "react";
           if (/^(framer-motion|motion-dom|motion-utils)\//.test(pkg)) return "motion";
           if (/^lucide-react\//.test(pkg)) return "icons";

@@ -1,4 +1,4 @@
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, TriangleAlert } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { toNumber } from "../lib/intl.js";
@@ -17,7 +17,6 @@ import {
 import { MODULES, HUE } from "../config/modules.jsx";
 import ProfileCard from "../components/ProfileCard.jsx";
 import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
-import AdminDashboard from "./dashboard/AdminDashboard.jsx";
 
 /**
  * The plant dashboard.
@@ -263,19 +262,7 @@ function ModuleGrid() {
  * Page
  * -------------------------------------------------------------------------- */
 
-/**
- * Administrators and approvers (the cross-desk roles) land on the management dashboard;
- * everyone else on their desk. ?view=desk shows the desk view to anyone.
- */
-export default function Dashboard() {
-  const { can } = useAuth();
-  const [sp] = useSearchParams();
-  if (can("admin.read", "approvals.approve") && sp.get("view") !== "desk")
-    return <AdminDashboard />;
-  return <DeskDashboard />;
-}
-
-function DeskDashboard() {
+export default function DeskDashboard() {
   const navigate = useNavigate();
   const { user, can } = useAuth();
 

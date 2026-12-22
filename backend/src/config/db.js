@@ -20,16 +20,46 @@ export function dbNameFor(uri, fallback = process.env.DB_NAME || 'factory_erp') 
 /* user:password never reaches a log line. */
 const hostsOf = (uri) => String(uri || '').replace(/^mongodb(?:\+srv)?:\/\//, '').replace(/^[^@/]*@/, '').replace(/[/?].*$/, '');
 
-export async function connectDb(uri = env.mongoUri) {
+// Share in-flight connects across module reloads, keyed by the actual Mongoose connection.
+const key = Symbol.for('aure.mongo.connections');
+const connections = globalThis[key] ??= new WeakMap();
+const intOption = (value, fallback, minimum) => {
+  const n = Number(value);
+  return value && Number.isSafeInteger(n) && n >= minimum ? n : fallback;
+};
+
+export function connectDb(uri = env.mongoUri) {
+  const conn = mongoose.connection;
+  const cached = connections.get(conn);
+  if (cached && (cached.pending || conn.readyState === 1)) {
+    if (cached.uri !== uri || cached.database !== dbNameFor(uri)) {
+      return Promise.reject(new Error('Disconnect before changing databases.'));
+    }
+    return cached.promise;
+  }
+  transactionsSupported = null;
+  const entry = { uri, database: dbNameFor(uri), pending: true };
+  entry.promise = openConnection(uri).then(result => {
+    entry.pending = false;
+    return result;
+  }, error => {
+    connections.delete(conn);
+    throw error;
+  });
+  connections.set(conn, entry);
+  return entry.promise;
+}
+
+async function openConnection(uri) {
   mongoose.set('strictQuery', true);
   const dbName = dbNameFor(uri);
+  const maxPoolSize = intOption(process.env.MONGO_POOL_SIZE, 30, 1);
   try {
     await mongoose.connect(uri, {
-      autoIndex: true, dbName, serverSelectionTimeoutMS: 20000,
-      /* Enough sockets for a plant's worth of simultaneous screens; a few kept warm so a burst
-         at shift start does not wait for new connections (MONGO_POOL_SIZE to tune). */
-      maxPoolSize: Number(process.env.MONGO_POOL_SIZE || 100),
-      minPoolSize: Number(process.env.MONGO_POOL_MIN || 5),
+      autoIndex: true, dbName, bufferCommands: false,
+      serverSelectionTimeoutMS: intOption(process.env.MONGO_SELECTION_MS, 10000, 1),
+      maxPoolSize,
+      minPoolSize: Math.min(maxPoolSize, intOption(process.env.MONGO_POOL_MIN, 0, 0)),
       maxIdleTimeMS: 60_000,
       /* The driver's command events: every request's database time and query count (services/perf.js). */
       monitorCommands: true,

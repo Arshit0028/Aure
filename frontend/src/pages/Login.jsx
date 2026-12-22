@@ -1,3 +1,4 @@
+import brandMark from "../assets/nemr.webp";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -124,7 +125,7 @@ export default function Login() {
         >
           <div className="flex size-[58px] items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/10 shadow-xl">
             <img
-              src="/nemr.jpg"
+              src={brandMark} width="192" height="192"
               alt="NEMR"
               className="size-full object-cover"
             />
@@ -246,7 +247,7 @@ export default function Login() {
           {/* Mobile logo */}
           <div className="mb-9 flex items-center justify-center gap-3 lg:hidden">
             <img
-              src="/nemr.jpg"
+              src={brandMark} width="192" height="192"
               alt="NEMR ERP"
               className="size-12 rounded-xl object-cover shadow-md"
             />

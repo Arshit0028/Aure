@@ -7,6 +7,7 @@ import { plantContext, scopedModels } from "./tenancy/plantScope.js";
 /* Second, for the same reason: every model gets the cache's write hooks as it compiles. */
 import "./services/cache.js";
 import express from "express";
+import { createHash } from "node:crypto";
 import { health, installProbes } from "./services/apiHealth.js";
 import helmet from "helmet";
 import compression from "compression";
@@ -291,8 +292,12 @@ export function createApp() {
   app.use("/api/biometric", createBiometricRouter());
 
   app.get("/api/meta/direct", (req, res) => {
-    res.set("Cache-Control", "no-store");
-    res.json({ data: { url: directAddress() }, meta: null, error: null });
+    // Only the public host address may be revalidated. User data retains no-store.
+    const body = { data: { url: directAddress() }, meta: null, error: null };
+    const etag = createHash("sha256").update(JSON.stringify(body)).digest("base64url");
+    res.removeHeader("Pragma");
+    res.set({ "Cache-Control": "private, max-age=60, must-revalidate", ETag: `W/"${etag}"` });
+    res.json(body);
   });
 
   /* ---------------------------------------------------------------------------

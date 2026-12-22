@@ -1,5 +1,6 @@
+import { prepareWorkspace, WorkspaceContext } from './WorkspaceContext.jsx';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
+import { post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
 import push from '../lib/pushNotifications.js';
 import { startRealtime } from '../api/realtime.js';
@@ -38,6 +39,7 @@ import { cachedGet } from '../api/sessionCache.js';
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const [workspace, setWorkspace] = useState(null);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(hasSession());
   /** Granular sales keys, resolved server-side. Empty until whoami answers. */
@@ -57,7 +59,11 @@ export function AuthProvider({ children }) {
     clearTimeout(retry.current);
     if (!hasSession()) { setLoading(false); setReconnecting(false); return; }
     try {
-      const { data } = await cachedGet('/auth/me', undefined, { silent: true });
+      const identity = cachedGet('/auth/me', undefined, { silent: true });
+      const pending = prepareWorkspace();
+      const { data } = await identity;
+      if (!hasSession()) return;
+      setWorkspace(pending);
       setUser(data);
       setReconnecting(false);
       setLoading(false);
@@ -90,15 +96,15 @@ export function AuthProvider({ children }) {
     if (!user) { setSalesKeys(null); return; }
     let cancelled = false;
 
-    cachedGet('/sales/whoami')
+    (workspace?.sales || cachedGet('/sales/whoami'))
       .then(({ data }) => { if (!cancelled) setSalesKeys(new Set(data?.salesPermissions || [])); })
       .catch(() => { if (!cancelled) setSalesKeys('unavailable'); });
 
     return () => { cancelled = true; };
-  }, [user]);
+  }, [user?.id, user?._id, workspace]);
 
   useEffect(() => {
-    const onSignedOut = () => { setUser(null); setSalesKeys(null); };
+    const onSignedOut = () => { setLoading(false); setWorkspace(null); setUser(null); setSalesKeys(null); };
     window.addEventListener('ferp:signed-out', onSignedOut);
     return () => window.removeEventListener('ferp:signed-out', onSignedOut);
   }, []);
@@ -107,6 +113,7 @@ export function AuthProvider({ children }) {
     /* Signing in is not "saving" anything: no success toast. The password goes sealed, never as itself (lib/passwordSeal.js). */
     const { data } = await sendSealed({ password }, 'login', (secret) => post('/auth/login', { email, ...secret }, { silent: true }), { base: baseURL });
     setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
+    setWorkspace(prepareWorkspace());
     setUser(data.user);
     /* Inside the app, file this phone against the person who just signed in.
        A no-op on the web, and it never blocks the sign-in that it follows. */
@@ -118,6 +125,7 @@ export function AuthProvider({ children }) {
   const signInWithGoogle = useCallback(async (ticket, client) => {
     const { data } = await post('/auth/google/finish', { ticket, client }, { silent: true });
     setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
+    setWorkspace(prepareWorkspace());
     setUser(data.user);
     push.start().catch(() => {});
     return data.user;
@@ -129,6 +137,7 @@ export function AuthProvider({ children }) {
     await push.stop().catch(() => {});
     try { await post('/auth/logout', undefined, { silent: true }); } catch { /* the token may already be gone */ }
     clearTokens();
+    setWorkspace(null);
     setUser(null);
     setSalesKeys(null);
   }, []);
@@ -169,7 +178,9 @@ export function AuthProvider({ children }) {
     };
   }, [user, loading, reconnecting, salesKeys, signIn, signInWithGoogle, signOut]);
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={value}>
+    <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>
+  </AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

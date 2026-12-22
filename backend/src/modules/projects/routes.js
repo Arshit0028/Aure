@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { annexureUpload } from '../../middleware/annexureUpload.js';
 import mongoose from 'mongoose';
-import XLSX from 'xlsx';
+import { encodeWorkbook } from './workbook.js';
 import PDFDocument from 'pdfkit';
 import { officialHeader } from '../../services/pdf/officialBrand.js';
 import { NATIONAL_NAME,NATIONAL_WEBSITE } from '../../services/nationalIdentity.js';
@@ -94,7 +94,7 @@ r.get('/:id/report.pdf',requirePermission('projects.export'),asyncHandler(async(
 r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,res)=>{
  const {project:p,moneyFlow,vendorCash}=await detail(req.nationalPlant._id,req.params.id,req.user);
  const events=await NationalProjectEvent.find({plant:req.nationalPlant._id,project:p._id}).sort({createdAt:1}).limit(10001).lean();if(events.length>10000)throw badRequest('Report exceeds 10,000 entries; ask the administrator for a date-bounded export.');
- const wb=XLSX.utils.book_new(),sheet=(name,rows)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),name);
+ const sheets=[],sheet=(name,rows)=>sheets.push([name,rows]);
  sheet('BOQ status',[['Point','Description','SKU','UOM','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source','Printed rounded rate INR','Rate basis','Executed INR','Budget remaining INR'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source,x.printedRate??null,x.rateBasis||'CONTRACT_RATE',extendedPaise(x.executed,x.rate)/100,(x.budget-x.materialCost-x.expenses)/100])]);
  sheet('Material plan',[['Point','Material','UOM','Planned','Issued','Approved limit','Remaining within limit'],...p.points.flatMap(x=>x.materials.map(m=>[x.code,m.sku,m.uom,m.planned,m.issued,Math.max(m.planned,m.approvedLimit||0),Number((Math.max(m.planned,m.approvedLimit||0)-m.issued).toFixed(6))]))]);
  sheet('Store issue register',[['Slip','Date','Point ID','Material','Qty','UOM','Actual cost INR','Ledger references'],...events.filter(e=>e.kind==='ISSUE').map(e=>[e.description,e.date,String(e.point),e.data.sku,e.data.quantity,e.data.uom,e.amount/100,(e.data.ledger||[]).map(l=>String(l.id)).join(', ')])]);
@@ -107,7 +107,7 @@ r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,
  }
  sheet('Money flow',[['Date','Reference','Direction','Amount INR','Source'],...events.filter(e=>e.kind==='PAYMENT').map(e=>[e.date,e.data.reference,e.data.direction,e.cash/100,'Tracked evidence']),...moneyFlow.map(m=>[m.date,m.payment,'OUT',m.amount/100,'Posted ERP supplier allocation'])]);
  sheet('Project summary',[['Company',NATIONAL_NAME],['Website',NATIONAL_WEBSITE],['Plant',req.nationalPlant.code],['Project',p.number],['BOQ INR',p.contractValue/100],['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],['Contract total INR',p.taxComplete?(p.contractValue+p.contractTax)/100:'Not fully provided'],['Billed gross INR',(p.totalBilled+p.totalDiscount)/100],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]]);
- const buf=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="national-project-report.xlsx"','Cache-Control':'private, no-store'}).send(buf);
+ const buf=await encodeWorkbook(sheets,res);res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="national-project-report.xlsx"','Cache-Control':'private, no-store'}).send(buf);
 }));
 export default r;
 
