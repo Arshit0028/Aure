@@ -129,8 +129,7 @@ async function unusableStores() {
  */
 export async function stockOnHand({ warehouse, group, scope, type, q, filter = 'all', sort = 'name', page = 1, limit = 50 } = {}) {
   const items = await Item.find(itemMatch({ scope, group, type, q }))
-    .select('sku name type uom materialGroup reorderLevel minStock maxStock reorderQty movingAverageCost isProduct')
-    .populate('uom', 'code name').populate('materialGroup', 'code name').lean();
+    .select('sku name type uom materialGroup reorderLevel minStock movingAverageCost').lean();
   const ids = items.map((i) => i._id);
   const balFilter = { item: { $in: ids } };
   if (warehouse && mongoose.isValidObjectId(warehouse)) balFilter.warehouse = oid(warehouse);
@@ -147,7 +146,7 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
     const f = itemFigures(i, byItem.get(S(i._id)) || [], { unusable });
     const m = moved.get(S(i._id));
     return {
-      _id: i._id, sku: i.sku, name: i.name, type: i.type, uom: i.uom?.code || '', materialGroup: i.materialGroup ? { _id: i.materialGroup._id, code: i.materialGroup.code, name: i.materialGroup.name } : null,
+      _id: i._id, sku: i.sku, name: i.name, type: i.type, uom: i.uom, materialGroup: i.materialGroup,
       ...f,
       issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0,
       onOrder: 0,
@@ -175,11 +174,20 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
   const pageIds = visible.map(r => r._id);
   // History and on-order quantities are display-only for non-history sorts.
   // Every balance-derived filter, count and total still uses the full matching dataset.
+  // Neither label affects sorting, filtering or totals. Resolve the references
+  // once for the requested page alongside movement data. CSV uses every row.
   const [pageMoved, onOrder] = await Promise.all([
     historyAll ? moved : movedByItem({ warehouse: movementWarehouse, itemIds: pageIds }),
     onOrderByItem(pageIds),
+    visible.length ? Item.populate(visible, [
+      { path: 'uom', select: 'code', options: { lean: true } },
+      { path: 'materialGroup', select: 'code name', options: { lean: true } },
+    ]) : null,
   ]);
   for (const row of visible) {
+    row.uom = row.uom?.code || '';
+    const group = row.materialGroup;
+    row.materialGroup = group ? { _id: group._id, code: group.code, name: group.name } : null;
     const m = pageMoved.get(S(row._id));
     Object.assign(row, { issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0, onOrder: onOrder.get(S(row._id)) || 0 });
   }

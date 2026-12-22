@@ -59,7 +59,7 @@ try{
  {_id:noPlantPR,number:'CI-NO-PLANT-DENIED',status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()}
  ]);
  // Legacy single-PR PO without allocation array and an RFQ whose source was removed.
- await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',supplier:registeredSupplier,plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
+ await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',grandTotal:250,supplier:registeredSupplier,plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
  await db.collection('rfqs').insertOne({_id:missingParentRfq,number:'CI-HISTORICAL-RFQ',plant,division:'TRANSFORMER',owner:buyer,status:'COMPLETED',materialRequest:new mongoose.Types.ObjectId(),lines:[]});
 
  // Release-specific synthetic documents. Never use production data or a production database.
@@ -220,7 +220,29 @@ try{
  assert.equal(Object.hasOwn(designData,'profitability'),false);
  console.log('Design regression: authenticated home loads and the primary Sales Order action opens the work desk.');
 
+ // The shell must use one fresh plant check even if this tab has a session cache.
+ const plantReads=[];
+ const watchPlant=req=>{if(new URL(req.url()).pathname==='/api/plant-access/me' && req.method()==='GET')plantReads.push(req);};
+ manager.p.on('request',watchPlant);
+ const poPage=manager.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/purchase/orders' && r.request().method()==='GET');
  await manager.p.goto(web+'/purchase/orders');
+ const poResponse=await poPage;
+ assert.equal(poResponse.status(),200);
+ assert.equal(new URL(poResponse.url()).searchParams.get('register'),'purchaseOrders');
+ const compactPo=(await poResponse.json()).data.find(p=>p.number==='CI-LEGACY-PO');
+ assert.equal(compactPo.supplier.name,'CI Approved supplier');
+ assert.equal(Object.hasOwn(compactPo,'lines'),false);
+ await manager.p.getByText('CI-LEGACY-PO',{exact:true}).waitFor();
+ manager.p.off('request',watchPlant);
+ assert.equal(plantReads.length,1);
+ const fullPage=await manager.c.request.get(api+'/api/purchase/orders',{headers:{...manager.h,'X-Plant':String(plant)}});
+ assert.equal(fullPage.status(),200);
+ const fullPo=(await fullPage.json()).data.find(p=>p.number==='CI-LEGACY-PO');
+ assert.ok(fullPo.lines.length);
+ assert.equal(fullPo.number,compactPo.number);
+ assert.equal(fullPo.status,compactPo.status);
+ assert.equal(fullPo.grandTotal,compactPo.grandTotal);
+ console.log('Single workspace check and compact PO register matched original order data.');
  const supplierSearch=manager.p.getByPlaceholder('PO no., supplier name or code');
  await supplierSearch.fill('approved supplier');
  await checkSearch('/purchase/orders','approved supplier',()=>supplierSearch.press('Enter'),'CI-LEGACY-PO');

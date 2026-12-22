@@ -35,8 +35,9 @@ export function parseQuery(req, { searchable = [], allowed = [] } = {}) {
   return { page, limit, skip: (page - 1) * limit, sort, filter };
 }
 
-export async function paginate(Model, { filter, sort, skip, limit, page }, populate = []) {
+export async function paginate(Model, { filter, sort, skip, limit, page }, populate = [], projection) {
   let q = Model.find(filter).sort(sort).skip(skip).limit(limit);
+  if (projection) q = q.select(projection);
   for (const p of populate) q = q.populate(p);
   const [items, total] = await Promise.all([q.lean(), Model.countDocuments(filter)]);
   return { data: items, meta: { page, limit, total, pages: Math.ceil(total / limit) || 1 } };

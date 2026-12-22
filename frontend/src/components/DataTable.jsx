@@ -1,5 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, RotateCw } from 'lucide-react';
 import { EmptyState, TableSkeleton } from './primitives.jsx';
 
@@ -25,57 +24,8 @@ export function DataTable({
   onReload,
   searchPlaceholder = 'Search…'
 }) {
-  const [term, setTerm] = useState(query.q || '');
-  const scroll = useRef(null);
-  const timer = useRef();
-  const latest = useRef();
-  const large = rows.length > 100;
-  useEffect(() => { latest.current = { query, onQueryChange }; }, [query, onQueryChange]);
-  useEffect(() => {
-    setTerm(query.q || '');
-    return () => clearTimeout(timer.current);
-  }, [query.q]);
   const page = meta?.page || 1;
   const pages = meta?.pages || 1;
-
-  /* A phone cannot show eight columns. Where the columns have plain-text headers
-     we hand every cell its own label and the stylesheet stacks the row into a
-     labelled card (.grid-table--stack). A table whose headers are elements — an
-     icon, a checkbox — keeps its columns and scrolls sideways instead, which
-     reads better than a stack of unlabelled values. One unlabelled column is
-     tolerated: it is almost always the row's actions. */
-  const labels = columns.map((c) =>
-    typeof c.header === 'string' || typeof c.header === 'number' ? String(c.header) : ''
-  );
-  const stackable = labels.filter(Boolean).length >= columns.length - 1;
-
-  const submitSearch = (e) => {
-    e.preventDefault();
-    clearTimeout(timer.current);
-    onQueryChange?.({ ...query, q: term || undefined, page: 1 });
-  };
-
-  const renderRow = (row, i, measure) => (
-    <motion.tr
-      ref={measure} data-index={i} aria-rowindex={i + 2}
-      key={row._id || row.id || i}
-      className={onRowClick ? 'clickable' : ''}
-      onClick={() => onRowClick?.(row)}
-      initial={large ? false : { opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.18, delay: Math.min(i * 0.012, 0.2) }}
-    >
-      {columns.map((c, ci) => (
-        <td
-          key={c.key}
-          data-label={stackable ? labels[ci] || undefined : undefined}
-          className={`${c.align === 'right' ? 'right' : ''} ${c.mono ? 'cell-num' : ''}`}
-        >
-          {c.render ? c.render(row) : pick(row, c.key) ?? <span className="muted">—</span>}
-        </td>
-      ))}
-    </motion.tr>
-  );
 
   return (
     <section className="panel" aria-busy={loading || refreshing}>
@@ -83,28 +33,7 @@ export function DataTable({
       {refreshing && !loading && <div className="table-refresh" role="progressbar" aria-label="Updating" />}
       <div className="table-toolbar">
         {onQueryChange && (
-          <form onSubmit={submitSearch} className="row" style={{ gap: 6 }}>
-            <div className="row" style={{ gap: 6, border: '1px solid var(--line-strong)', borderRadius: 'var(--radius-sm)', padding: '0 8px', height: 32 }}>
-              <Search size={14} className="muted" />
-              <input
-                value={term}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setTerm(next);
-                  clearTimeout(timer.current);
-                  timer.current = setTimeout(() => {
-                    const current = latest.current;
-                    if ((current.query.q || '') !== next) {
-                      current.onQueryChange?.({ ...current.query, q: next || undefined, page: 1 });
-                    }
-                  }, 300);
-                }}
-                placeholder={searchPlaceholder}
-                style={{ border: 0, outline: 'none', height: 30, width: 200, background: 'transparent' }}
-              />
-            </div>
-            <button className="btn btn-sm" type="submit">Search</button>
-          </form>
+          <TableSearch query={query} onQueryChange={onQueryChange} searchPlaceholder={searchPlaceholder} />
         )}
         {toolbar}
         {onReload && (
@@ -123,26 +52,7 @@ export function DataTable({
       {!loading && !error && rows.length === 0 && <EmptyState title={emptyTitle} body={emptyBody} />}
 
       {!loading && !error && rows.length > 0 && (
-        <div ref={scroll} className="table-wrap" style={large ? { maxHeight: 'min(70vh, 800px)' } : undefined}>
-          <table aria-rowcount={rows.length + 1} className={`grid-table${stackable ? ' grid-table--stack' : ''}`}>
-            <thead>
-              <tr>
-                {columns.map((c) => (
-                  <th key={c.key} className={c.align === 'right' ? 'right' : ''} style={c.width ? { width: c.width } : undefined}>
-                    {c.header}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {large ? (
-                <Suspense fallback={<tr><td colSpan={columns.length}>Preparing rows…</td></tr>}>
-                  <VirtualRows rows={rows} columns={columns} scroll={scroll} renderRow={renderRow} />
-                </Suspense>
-              ) : rows.map((row, i) => renderRow(row, i))}
-            </tbody>
-          </table>
-        </div>
+        <Results rows={rows} columns={columns} onRowClick={onRowClick} />
       )}
 
       {meta && pages > 1 && (
@@ -162,6 +72,107 @@ export function DataTable({
         </div>
       )}
     </section>
+  );
+}
+
+// Refresh indicators and drawer changes can reuse the current page.
+const Results = memo(function Results({ rows, columns, onRowClick }) {
+  const scroll = useRef(null);
+  const large = rows.length > 100;
+  /* A phone cannot show eight columns. Where the columns have plain-text headers
+     we hand every cell its own label and the stylesheet stacks the row into a
+     labelled card (.grid-table--stack). A table whose headers are elements — an
+     icon, a checkbox — keeps its columns and scrolls sideways instead, which
+     reads better than a stack of unlabelled values. One unlabelled column is
+     tolerated: it is almost always the row's actions. */
+  const labels = columns.map((c) =>
+    typeof c.header === 'string' || typeof c.header === 'number' ? String(c.header) : ''
+  );
+  const stackable = labels.filter(Boolean).length >= columns.length - 1;
+
+  const renderRow = (row, i, measure) => (
+    <tr
+      ref={measure} data-index={i} aria-rowindex={i + 2}
+      key={row._id || row.id || i}
+      className={onRowClick ? 'clickable' : ''}
+      onClick={() => onRowClick?.(row)}
+    >
+      {columns.map((c, ci) => (
+        <td
+          key={c.key}
+          data-label={stackable ? labels[ci] || undefined : undefined}
+          className={`${c.align === 'right' ? 'right' : ''} ${c.mono ? 'cell-num' : ''}`}
+        >
+          {c.render ? c.render(row) : pick(row, c.key) ?? <span className="muted">—</span>}
+        </td>
+      ))}
+    </tr>
+  );
+
+  return (
+    <div ref={scroll} className="table-wrap" style={large ? { maxHeight: 'min(70vh, 800px)' } : undefined}>
+      <table aria-rowcount={rows.length + 1} className={`grid-table${stackable ? ' grid-table--stack' : ''}`}>
+        <thead>
+          <tr>
+            {columns.map((c) => (
+              <th key={c.key} className={c.align === 'right' ? 'right' : ''} style={c.width ? { width: c.width } : undefined}>
+                {c.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {large ? (
+            <Suspense fallback={<tr><td colSpan={columns.length}>Preparing rows…</td></tr>}>
+              <VirtualRows rows={rows} columns={columns} scroll={scroll} renderRow={renderRow} />
+            </Suspense>
+          ) : rows.map((row, i) => renderRow(row, i))}
+        </tbody>
+      </table>
+    </div>
+  );
+});
+
+// Keep keystrokes local. Only committing a query should re-render the results.
+function TableSearch({ query, onQueryChange, searchPlaceholder }) {
+  const [term, setTerm] = useState(query.q || '');
+  const timer = useRef();
+  const latest = useRef();
+  useEffect(() => { latest.current = { query, onQueryChange }; }, [query, onQueryChange]);
+  useEffect(() => {
+    setTerm(query.q || '');
+    return () => clearTimeout(timer.current);
+  }, [query.q]);
+
+  const submitSearch = (e) => {
+    e.preventDefault();
+    clearTimeout(timer.current);
+    onQueryChange?.({ ...query, q: term || undefined, page: 1 });
+  };
+
+  return (
+    <form onSubmit={submitSearch} className="row" style={{ gap: 6 }}>
+      <div className="row" style={{ gap: 6, border: '1px solid var(--line-strong)', borderRadius: 'var(--radius-sm)', padding: '0 8px', height: 32 }}>
+        <Search size={14} className="muted" />
+        <input
+          value={term}
+          onChange={(e) => {
+            const next = e.target.value;
+            setTerm(next);
+            clearTimeout(timer.current);
+            timer.current = setTimeout(() => {
+              const current = latest.current;
+              if ((current.query.q || '') !== next) {
+                current.onQueryChange?.({ ...current.query, q: next || undefined, page: 1 });
+              }
+            }, 300);
+          }}
+          placeholder={searchPlaceholder}
+          style={{ border: 0, outline: 'none', height: 30, width: 200, background: 'transparent' }}
+        />
+      </div>
+      <button className="btn btn-sm" type="submit">Search</button>
+    </form>
   );
 }
 
