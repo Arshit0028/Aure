@@ -1,0 +1,97 @@
+.tr-reader {
+  display:grid;
+  gap:20px;
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
+  --reader-soft:color-mix(in srgb,var(--np-accent) 8%,var(--np-surface));
+}
+.tr-form,.tr-results,.tr-progress {
+  background:var(--np-surface);
+  border:1px solid var(--np-border);
+  border-radius:20px;
+  padding:clamp(14px,2.1vw,26px);
+  box-shadow:0 4px 20px #172c4c06;
+}
+.tr-controls { display:grid; grid-template-columns:minmax(200px,2fr) 140px minmax(150px,1fr) auto; align-items:end; gap:16px }
+.tr-controls label { font-weight:600;font-size:13px;display:grid;gap:8px;min-width:0 }
+.tr-controls :is(input,select),.tr-controls .np-btn {
+  min-width:0;max-width:100%;width:100%;height:42px;display:flex;align-items:center;
+  border-radius:11px;padding:8px 12px;font:inherit
+}
+.tr-controls :is(input,select) { background:transparent;color:inherit;border:1px solid var(--np-border) }
+.tr-controls select option { background:var(--np-surface) }
+.tr-reader p,.tr-source p { font-size:13px;line-height:1.6;color:var(--np-muted);margin:8px 0;overflow-wrap:anywhere }
+.tr-consent { display:flex;align-items:start;gap:10px;margin:20px 0 6px;font-size:14px }
+.tr-consent input { width:17px;height:17px;flex-shrink:0;margin:2px 0;accent-color:var(--np-accent) }
+.tr-progress,.tr-source header,.tr-stats { display:flex;gap:14px;justify-content:space-between;align-items:center;flex-wrap:wrap }
+.tr-progress { font-size:14px;font-variant-numeric:tabular-nums }
+.tr-reader progress { accent-color:var(--np-accent);flex:1;max-width:100%;margin:0 10px }
+.tr-reader button:not(.np-btn),.tr-source button { color:var(--np-accent);font-weight:600;font-size:13px;cursor:pointer }
+.tr-reader button:disabled,.tr-source button:disabled { opacity:.5;cursor:default }
+.tr-reader [role=alert] { padding:12px 14px;border-radius:12px;background:#e099141c;color:inherit }
+.tr-stats { margin:0 0 20px }
+.tr-stats div { display:grid;gap:4px;overflow-wrap:anywhere;min-width:120px;max-width:100% }
+.tr-stats span,.tr-reader small { color:var(--np-muted);font-size:12px;display:block }
+.tr-stats strong { font-variant-numeric:tabular-nums;font-size:clamp(18px,2vw,24px);letter-spacing:-.025em }
+.tr-results nav { background:var(--reader-soft);display:flex;gap:4px;padding:5px;border-radius:13px;overflow-x:auto }
+.tr-results nav button:not(.np-btn) { color:inherit;flex:1;border-radius:9px;min-height:36px;padding:6px 14px;white-space:nowrap }
+.tr-results nav button[aria-pressed=true] { background:var(--np-surface);box-shadow:0 1px 4px #24334e21 }
+.tr-table { overflow:auto;max-height:65vh;min-width:0;scrollbar-gutter:stable }
+.tr-reader .tr-table table { width:100%;min-width:870px;table-layout:fixed }
+.tr-reader .tr-table :is(th,td) { padding:12px 8px;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;font-size:13px;max-width:none;min-width:0 }
+.tr-reader .tr-table th { position:sticky;top:0;z-index:1;background:var(--np-surface) }
+.tr-reader .tr-table th:nth-child(1) { width:20% }
+.tr-reader .tr-table th:nth-child(2) { width:17% }
+.tr-reader .tr-table :is(th:nth-child(3),th:nth-child(4)) { width:7% }
+.tr-reader .tr-table th:nth-child(5) { width:26% }
+.tr-link { cursor:pointer }
+.tr-link:hover { background:var(--reader-soft) }
+.tr-link button { text-align:left }
+.tr-source {
+  margin:auto;color:inherit;background:var(--np-surface);width:min(920px,97vw);max-width:97vw;
+  border:1px solid var(--np-border);border-radius:18px;padding:18px;box-shadow:0 20px 80px #14254442
+}
+.tr-source::backdrop { background:#08132599;backdrop-filter:blur(4px) }
+.tr-source header { gap:8px;position:sticky;top:0;z-index:2;background:var(--np-surface) }
+.tr-source header button { min-height:36px;padding:6px }
+.tr-scroll { max-height:70dvh;overflow:auto;border-top:1px solid var(--np-border) }
+.tr-page { position:relative;min-width:620px }
+.tr-page img { width:100%;display:block }
+.tr-page span { position:absolute;pointer-events:none;background:#ffd33775;outline:2px solid #e59c00;mix-blend-mode:multiply }
+.tr-source summary { cursor:pointer;padding:12px 0 }
+.tr-scroll p { white-space:pre-wrap }
+@media(max-width:970px) {
+  .tr-controls { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .tr-stats { justify-content:start }
+}
+@media(max-width:600px) {
+  .tr-controls { grid-template-columns:minmax(0,1fr) }
+  .tr-source { padding:10px }
+  .tr-source header { font-size:12px }
+  .tr-results { padding:12px }
+  .tr-results nav button:not(.np-btn) { padding:5px 9px }
+  .tr-reader .tr-table :is(th:first-child,td:first-child) { width:140px;background:var(--np-surface);position:sticky;left:0 }
+  .tr-reader .tr-table th:first-child { z-index:2 }
+}
+.tr-source select { border-radius:7px;padding:3px 7px;background:var(--reader-soft);color:inherit }
+.tr-source header strong { font-size:14px }
+.tr-source>p { max-height:11dvh;overflow:auto;white-space:pre-wrap }
+.tr-results { container-type:inline-size }
+.tr-reader .tr-table table { min-width:0 }
+.tr-reader .tr-table th { font-size:11px;letter-spacing:0;white-space:nowrap }
+.tr-reader .tr-table th:nth-child(5) { width:23% }
+.tr-source header select { min-width:0;width:auto;display:inline-block }
+@container (max-width:730px) {
+  .tr-reader .tr-table table,.tr-table tbody { display:block }
+  .tr-reader .tr-table thead { position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden }
+  .tr-reader .tr-table tr { display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;border-top:1px solid var(--np-border);padding:12px 0 }
+  .tr-reader .tr-table tr td:nth-child(n) { position:static;width:auto;border:0;padding:0;grid-column:1/-1;background:none }
+  .tr-reader .tr-table tr :is(td:nth-child(3),td:nth-child(4)) { grid-column:auto }
+  .tr-reader .tr-table td::before { font-size:11px;color:var(--np-muted);margin-right:6px }
+  .tr-table td:nth-child(3)::before { content:"Page" }
+  .tr-table td:nth-child(4)::before { content:"Line" }
+  .tr-table td:nth-child(5)::before { content:"Source" }
+  .tr-table td:nth-child(6)::before { content:"Normalized" }
+  .tr-table td:nth-child(7)::before { content:"Evidence" }
+  .tr-results nav button:not(.np-btn) { font-size:12px;padding:5px 3px }
+}

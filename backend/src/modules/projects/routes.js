@@ -1,3 +1,4 @@
+import tenderReader from './reader/routes.js';
 import { Router } from 'express';
 import { annexureUpload } from '../../middleware/annexureUpload.js';
 import mongoose from 'mongoose';
@@ -27,6 +28,7 @@ const tx=fn=>withTransaction(fn).catch(e=>{if(e?.code===11000)throw conflict('A 
 r.use(authenticate);
 r.use(asyncHandler(async(req,res,next)=>{req.nationalPlant=await requireNationalPlant();next();}));
 r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nationalPlant._id,req.query,req.user))));
+r.use('/reader',tenderReader);
 r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
 r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP"}))));
 r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>created(res,await tx(session=>createProject({body:body(req),files:req.files,actor:req.user,session})))));

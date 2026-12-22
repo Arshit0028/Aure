@@ -1,7 +1,7 @@
 import { useProjectCards } from '../../api/projectCards.js';
 import { isNationalCode } from "../../lib/plantCodes.js";
-import { useEffect,useMemo,useRef,useState } from 'react';
-import { Link,useNavigate,useParams } from 'react-router-dom';
+import { lazy,Suspense,useEffect,useMemo,useRef,useState } from 'react';
+import { Link,useNavigate,useParams,useSearchParams } from 'react-router-dom';
 import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays } from 'lucide-react';
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -12,6 +12,7 @@ import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
 
+const TenderReader=lazy(()=>import("./TenderReader.jsx"));
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
 const money=v=>inr.format(Number(v||0)/100);
 const qty=v=>Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:6});
@@ -85,7 +86,7 @@ function LineDetails({children}){
 }
 function Lookup({kind,label,value,onChange}){const [q,setQ]=useState(''),{data,error}=useList('/projects/lookup/'+kind,{q});return <Field label={label}><input value={q} onChange={e=>setQ(e.target.value)} placeholder={'Search '+label.toLowerCase()}/><select value={value||''} onChange={e=>onChange(e.target.value)}><option value="">Select…</option>{(data||[]).map(x=><option key={x._id} value={x._id}>{x.sku||x.number||x.code||''} {x.name||x.supplierBillNo||''} {x.uom?.code||''}</option>)}</select>{error&&<small>{error}</small>}</Field>;}
 function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{can,user}=useAuth(),{data,error,loading}=useProjectCards(user?.id||user?._id,q,page);const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
-  <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Contracts, execution, materials and money flow.</p></div>{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={18}/> New project</Link>}</div>
+  <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Contracts, execution, materials and money flow.</p></div><div className="np-row">{can('projects.import')&&<Link to="/projects/new?reader=pdf" className="np-btn np-btn-secondary"><FileText size={18}/> Tender reader</Link>}{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={18}/> New project</Link>}</div></div>
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="BOQ on this page" value={money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Expenses + material on this page" value={money(rows.reduce((s,p)=>s+p.totalExpense+p.totalMaterial,0))}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
   {error&&<Notice error>{error}</Notice>}
@@ -258,7 +259,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    selection={selection} busy={busy} onCancel={()=>setSelection(null)}
    onSelect={chosen=>inspect(chosen,selection.assisted,true,selection.vision)}/>}
  {selection&&busy&&<p role="status">Reading the selected tender and preparing its BOQ…</p>}
- {!inspection&&!selection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div></div>
+ {!inspection&&!selection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div><Link className="np-btn np-btn-secondary" to="?reader=pdf"><FileText size={16}/> Read a full tender PDF</Link></div>
  <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/></>}
  {uploadError&&<Notice error>{uploadError}</Notice>}
  {inspection&&!selection&&<div ref={previewRef} tabIndex={-1}>
@@ -499,6 +500,6 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  {tab==='money'&&<div className="np-panel"><h2><Wallet size={20}/> Cost and cash flow</h2><div className="np-metrics"><Metric label="Materials issued at actual ledger value" value={money(p.totalMaterial)}/><Metric label="Approved / booked expenses" value={money(p.totalExpense)}/><Metric label="Vendor payments linked from Accounts" value={money(data.vendorCash)}/><Metric label="Other direct tracked cash out" value={money(p.cashOut)}/></div><p>Vendor stock procurement is cash flow only; issued stock is charged once at its actual ledger value. RA bills and direct cash entries are project tracking records, not GST invoices or accounting journals.</p><h3>Posted supplier allocations</h3><div className="np-table-scroll"><table><thead><tr><th>Payment</th><th>Date</th><th>Reference</th><th>Amount</th></tr></thead><tbody>{data.moneyFlow.map((m,i)=><tr key={i}><td>{m.payment}</td><td>{date(m.date)}</td><td>{m.reference}</td><td>{money(m.amount)}</td></tr>)}</tbody></table></div>{!data.moneyFlow.length&&<p>No posted supplier payment allocations linked.</p>}</div>}
  </>;
 }
-export default function ProjectWorkspace({mode='list'}){const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(!isNationalCode(current?.code))return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
+export default function ProjectWorkspace({mode='list'}){const [params]=useSearchParams();const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(!isNationalCode(current?.code))return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'&&params.get('reader')==='pdf'?<Suspense fallback={<p>Opening tender reader…</p>}><TenderReader key={current._id}/></Suspense>:mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
 
 
