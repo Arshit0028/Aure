@@ -1,0 +1,8 @@
+0 d053f98fd1b6998a618a61728d05381e68789cf7c5084d87fc5f77f92c50d0f4 396 Counter({'table': 215, 'other': 157, 'check': 19, 'blank': 6, 'index': 3, 'cover': 1, 'contact': 1}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+1 e2129c3f36e11820a61c0eaeb0ca2ca216f0a71f42fcc4200cf2a26e8ed08436 156 Counter({'table': 101, 'other': 39, 'blank': 27, 'check': 14, 'cover': 1, 'index': 1}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+2 3171aaa8c81f1e19d72027b421a594f2a998f310b994c9a9307813a4a8576ae1 60 Counter({'check': 27, 'other': 22, 'table': 9, 'cover': 1, 'index': 1, 'blank': 0}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+3 3f41772c8eb71b1cdc720ed2bb15499ae9eb8cac16fc253f6caa9798e02111a3 100 Counter({'table': 78, 'check': 17, 'other': 3, 'cover': 1, 'blank': 1, 'index': 1}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+4 4f3a8c35bebb2a3eecb8fa37e3605985d2d2411b5ffe759f4b6488f2aefb438b 120 Counter({'check': 46, 'table': 45, 'other': 27, 'cover': 1, 'index': 1, 'blank': 0}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+duplicate 5 4f3a8c35bebb2a3eecb8fa37e3605985d2d2411b5ffe759f4b6488f2aefb438b
+6 f348863c56eb3b93baeeb7d5b92e72942544dc0f8043fe4aebd84c1b7a5efb98 108 Counter({'table': 43, 'other': 38, 'check': 25, 'blank': 2, 'cover': 1, 'index': 1}) Rect(0.0, 0.0, 595.2760009765625, 841.8900146484375)
+7 6d722b7b296180c8633387b1a790592a2b5ec63c5aee96594d7dc10e4975009b 308 Counter({'table': 149, 'other': 118, 'check': 34, 'index': 4, 'blank': 2, 'contact': 2, 'cover': 1}) Rect(0.0, 0.0, 595.219970703125, 842.0)

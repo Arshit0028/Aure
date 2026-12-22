@@ -214,6 +214,8 @@ export const ROLE_TEMPLATES = {
    * BOM where there is one), sets the recommended and floor price and sends it
    * back. Reads what it needs to cost; cannot quote or sell.
    */
+  COSTING_ADMIN: [...DESK, "costing.read", "costing.import", "costing.post", "costing.export"],
+  COSTING_USER: [...DESK, "costing.read", "costing.post", "costing.export"],
   COSTING: [
     ...DESK,
     "costing.read",
