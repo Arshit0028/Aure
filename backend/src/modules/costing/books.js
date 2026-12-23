@@ -43,7 +43,7 @@ export function books(can){
       } catch(e){next(e)}
     });
   }
-  route('get','/readiness',true,async()=>{
+  route('post','/readiness',true,async()=>{
     const health=await worker({type:'health'});
     if(health?.ready!==true||health.database!==mongoose.connection.db.databaseName)
       throw unavailable('Check the price worker version and ERP database name before uploading.');

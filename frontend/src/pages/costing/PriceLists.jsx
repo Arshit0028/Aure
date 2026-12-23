@@ -55,7 +55,7 @@ function Uploads({refresh,makes}){
     busy(true);report("Checking the price service…");
     try{
       failIfMoved(files[0].plant);
-      const {data}=await api.get(base+'/readiness',{silent:true});
+      const {data}=await api.post(base+'/readiness',{},{silent:true});
       if(!data.data?.ready)throw Error('Price service is not ready. Retry before uploading.');
       report(data.data.vision?'':'Independent OCR is not configured. Check each row manually before publishing.');
       // One file at a time bounds hashing memory and isolates failures within the batch.
