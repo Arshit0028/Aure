@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import {randomUUID} from 'node:crypto';
 import {Router,json} from 'express';
 import {currentPlantScope} from '../../tenancy/plantScope.js';
-import {makes,check,validate,changes,equivalence,snapshot} from './pricing.js';
+import {metadata, reviewedRow, selection, validDate} from './priceReview.js';
+import {check,validate,changes,equivalence,snapshot} from './pricing.js';
 
 async function worker(payload){
   check(process.env.PRICE_SECRET && process.env.PRICE_WORKER,'Price worker unavailable');
@@ -31,17 +32,24 @@ export function books(can){
       } catch(e){next(e)}
     });
   }
-  route('get','/books',true,({col,plant})=>col('Books').find({plant}).sort({at:-1}).limit(100).toArray());
+  route('get','/books',true,({col,plant,q})=>col('Books').find({plant},{projection:{path:0,sha256:0}})
+    .sort({at:-1,_id:1}).skip(Math.max(0,Number.parseInt(q.offset,10)||0)).limit(100).toArray());
+  route('get','/books/:book',true,({col,plant,p})=>col('Books').findOne({plant,_id:p.book},{projection:{path:0,sha256:0}}));
   route('post','/upload',true,async({plant,col,b,actor,audit})=>{
-    check(makes.includes(b.make) && typeof b.name==='string' && /\.pdf$/i.test(b.name) && typeof b.sha256==='string' && /^[a-f0-9]{64}$/.test(b.sha256));
-    check(Number.isInteger(b.size) && b.size>0 && b.size<=250*1024*1024 && b.series?.trim());
+    const details=metadata(b);
+    check(typeof b.sha256==='string' && /^[a-f0-9]{64}$/.test(b.sha256));
+    check(Number.isInteger(b.size) && b.size>0 && b.size<=250*1024*1024,'Choose a PDF up to 250 MB');
     const _id=plant+'-'+b.sha256;
     const existing=await col('Books').findOne({_id});
-    if(existing && !['pending','failed'].includes(existing.status)) return {id:_id};
+    if(existing && !['pending','failed'].includes(existing.status)) {
+      check(existing.make===details.make && existing.series===details.series &&
+        (existing.requestedEffective||existing.effective)===details.effective,
+      'This PDF already exists with different details. Open the original list.');
+      return {id:_id,duplicate:true};
+    }
     const path=plant+'/'+randomUUID()+'.pdf';
     const signed=await worker({type:'put',path,size:b.size});
-    await col('Books').replaceOne({_id,status:{$in:['pending','failed']}},{_id,plant,path,actor,name:b.name,series:b.series.trim(),
-      make:b.make,sha256:b.sha256,status:'pending',at:new Date(),version:0},{upsert:true});
+    await col('Books').replaceOne({_id,status:{$in:['pending','failed']}},{_id,plant,path,actor,...details,sha256:b.sha256,status:'pending',at:new Date(),version:0},{upsert:true});
     await audit('upload',_id);
     return {...signed,id:_id};
   });
@@ -57,11 +65,26 @@ export function books(can){
       throw e;
     }
   });
-  route('get','/pages/:book',true,({col,plant,p})=>col('Pages').find({plant,book:p.book},{projection:{words:0}}).sort({page:1}).toArray());
-  route('get','/page/:book/:page',true,({col,plant,p})=>col('Rows').find({plant,book:p.book,'source.page':Number(p.page)}).toArray());
+  // Hard preview failures cannot be approved. Retry against the same stored PDF,
+  // only while the book has no reviewer decisions or recovered rows.
+  route('post','/retry/:book',true,async({plant,col,p,audit})=>{
+    const filter={plant,_id:p.book,status:'review',version:0,failedPages:{$gt:0}};
+    check((await col('Books').updateOne(filter,{$set:{status:'queued',processed:0}})).modifiedCount,
+      'Only an unreviewed list with failed pages can be retried');
+    try {
+      for(const name of ['Rows','Pages'])await col(name).deleteMany({plant,book:p.book});
+      await audit('retry',p.book);
+      return await worker({plant,id:p.book,type:'import'});
+    } catch(e){
+      await col('Books').updateOne({...filter,status:'queued'},{$set:{status:'failed'}});
+      throw e;
+    }
+  });
+  route('get','/pages/:book',true,({col,plant,p})=>col('Pages').find({plant,book:p.book},{projection:{words:0,path:0}}).sort({page:1}).toArray());
+  route('get','/page/:book/:page',true,({col,plant,p})=>col('Rows').find({plant,book:p.book,'source.page':Number(p.page)}).sort({'source.bbox.1':1,_id:1}).toArray());
   route('get','/source/:book/:page',false,async({col,plant,p})=>{
     const page=await col('Pages').findOne({plant,book:p.book,page:Number(p.page)});
-    check(page);
+    check(page?.path,'No page preview. Check the import report.');
     return worker({type:'get',path:page.path});
   });
 
@@ -69,18 +92,15 @@ export function books(can){
     check(Number.isSafeInteger(b.version));
     const filter={plant,book:p.book,page:Number(p.page)};
     return mongoose.connection.transaction(async session=>{
-      const book=await col('Books').findOne({plant,_id:p.book,status:'review',version:b.version},{session});
+      const book=await col('Books').findOne({plant,_id:p.book,status:'review',failedPages:{$not:{$gt:0}},version:b.version},{session});
       const page=await col('Pages').findOne(filter,{session});
-      check(book && page && Array.isArray(b.rect) && b.rect.length===4 && b.rect.every(Number.isFinite));
-      const [left,top,right,bottom]=b.rect;
-      const words=page.words.filter(([x,y,x1,y1])=>left<=(x+x1)/2 && (x+x1)/2<=right && top<=(y+y1)/2 && (y+y1)/2<=bottom);
-      check(words.length>0 && words.length<100,'Draw a tighter box around the printed row');
-      const bbox=[0,1,2,3].map(i=>(i<2?Math.min:Math.max)(...words.map(w=>w[i])));
-      const source={file:book.name,book:p.book,page:filter.page,size:page.size,bbox,raw:words.map(w=>w[4]).join(' ')};
+      check(book && page?.path,'Refresh the page before marking a row');
+      const source=selection(book,page,b.rect);
       const result=await col('Rows').insertOne({plant,book:p.book,make:book.make,display:'',code:'',category:'',attributes:{},
         stock:null,pack:null,price:{type:'NOT_PRICED',paise:null,basis:null},source,flags:['Recovered span'],confidence:'uncertain',status:'review'},{session});
       await col('Pages').updateOne(filter,{$inc:{count:1},$set:{checked:false}},{session});
-      await col('Books').updateOne({_id:p.book},{$inc:{version:1}},{session});
+      check((await col('Books').updateOne({_id:p.book,plant,version:b.version},
+        {$inc:{version:1,rowCount:1}},{session})).modifiedCount,'Refresh this review');
       await audit('recover',source,session);
       return result.insertedId;
     });
@@ -89,25 +109,24 @@ export function books(can){
     check(Number.isSafeInteger(b.version));
     const filter={plant,book:p.book,page:Number(p.page)};
     return mongoose.connection.transaction(async session=>{
-      check((await col('Books').updateOne({plant,_id:p.book,status:'review',version:b.version},
+      check((await col('Books').updateOne({plant,_id:p.book,status:'review',failedPages:{$not:{$gt:0}},version:b.version},
         {$inc:{version:1}},{session})).modifiedCount,'Refresh this review');
+      const page=await col('Pages').findOne(filter,{session});
+      check(page?.path && page.kind!=='failed','Missing original page');
       const rows=await col('Rows').find({plant,book:p.book,'source.page':filter.page},{session}).toArray();
-      check(Array.isArray(b.rows) && rows.length===b.rows.length);
+      check(Array.isArray(b.rows) && rows.length===b.rows.length && rows.length===page.count,'Review every row');
+      check(b.pageChecked===true,'Compare this page with the original before approval');
+      const edits=new Map(b.rows.map(edit=>[edit?._id,edit]));
+      let rejected=0;
       for(const row of rows){
-        const edit=b.rows.find(x=>x._id===String(row._id));
+        const edit=edits.get(String(row._id));
         check(edit);
-        const {display,price,attributes,category,stock,pack}=edit;
-        const code=display.trim().replace(/(?:\d\)|@|¹⁾)$/,'').replace(/[\s.^-]/g,'').toUpperCase();
-        const update=edit.reject?{status:'rejected'}:{display,code,price,attributes,category,stock,pack,status:'verified'};
-        if(!edit.reject){
-          check(code && row.source.raw.replace(/[\s.^-]/g,'').toUpperCase().includes(code),'Catalogue number must appear in source span');
-          if (row.price.paise!==price.paise || row.display!==display) check(edit.reason?.trim(),'Explain catalogue or price correction');
-          validate({...row,...update});
-        }
-        await col('Rows').updateOne({_id:row._id},{$set:update},{session});
+        const update=reviewedRow(row,edit);
+        if(update.status==='rejected')rejected++;
+        await col('Rows').updateOne({_id:row._id,plant,book:p.book},{$set:update},{session});
         await audit('review',{before:row,update,reason:edit.reason},session);
       }
-      check((await col('Pages').updateOne(filter,{$set:{checked:true}},{session})).matchedCount);
+      check((await col('Pages').updateOne(filter,{$set:{checked:true,rejected}},{session})).matchedCount);
       await audit('page',filter,session);
       return true;
     });
@@ -116,9 +135,13 @@ export function books(can){
   async function plan({plant,col,p},session){
     const book=await col('Books').findOne({plant,_id:p.book,status:'review'},{session});
     check(book);
+    check(!book.failedPages && book.pages>0 &&
+      await col('Pages').countDocuments({plant,book:p.book,checked:true},{session})===book.pages,'Check every page');
+    check(!await col('Rows').findOne({plant,book:p.book,status:{$nin:['verified','rejected']}},{session}),
+      'All rows need an explicit decision');
     const {make,series}=book;
     const previous=await col('Books').findOne({plant,make,series,status:'published'},{session});
-    const rows=await col('Rows').find({plant,book:p.book,status:{$in:['approved','verified']}},{session}).toArray();
+    const rows=await col('Rows').find({plant,book:p.book,status:'verified'},{session}).toArray();
     const old=await col('Items').find({plant,make,active:true},{session}).toArray();
     const prior=previous?old.filter(x=>x.source.book===previous._id):[];
     const diff=changes(rows,old,prior);
@@ -133,10 +156,8 @@ export function books(can){
     const {col,plant,p,b,audit}=ctx;
     const {book,previous,rows,old,diff,token}=await plan(ctx,session);
     check(token===b.token && rows.length && !diff.some(x=>x.action==='duplicate'),'Refresh diff or resolve duplicates');
-    check(await col('Pages').countDocuments({plant,book:p.book,checked:true},{session})===book.pages,'Check every page');
-    check(typeof b.effective==='string' && /^\d{4}-\d{2}-\d{2}$/.test(b.effective) &&
-      new Date(b.effective).toISOString().startsWith(b.effective) && (!book.effective || b.effective===book.effective) &&
-      (!previous || previous.effective<=b.effective),'Verify in-page date');
+    check(validDate(b.effective) && (!book.effective || b.effective===book.effective) &&
+      (!previous || previous.effective<=b.effective),'Verify the printed effective date');
     await col('Versions').updateOne({_id:plant},{$inc:{n:1}},{upsert:true,session});
     const before=new Map(old.map(x=>[x.code,x]));
     const writes=[];
@@ -195,7 +216,7 @@ export function books(can){
   route('post','/export/:id',false,async({col,plant,actor,p,b,audit})=>{
     const quote=await col('Quotes').findOne({plant,actor,_id:p.id});
     check(quote && ['xlsx','pdf'].includes(b.format));
-    const selected=makes.filter(m=>(!b.make||b.make===m)&&quote.lines.some(l=>l.cells.some(c=>c.make===m)));
+    const selected=[...new Set(quote.lines.flatMap(l=>l.cells.map(c=>c.make)))].filter(m=>!b.make||b.make===m);
     check(selected.length);
     const _id=randomUUID();
     await col('Exports').insertOne({...quote,_id,quote:p.id,format:b.format,makes:selected,path:plant+'/'+_id+'.'+b.format,status:'queued'});
