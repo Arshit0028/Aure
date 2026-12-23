@@ -114,7 +114,7 @@ function NewBill() {
       setMatches(c.data);
       const reserved=new Set(c.data.flatMap(m=>m.lines.flatMap(l=>l.allocations.map(x=>idOf(x.grnLine)))));
       setPo(a.data);
-      setReceipts(b.data || []);
+      setReceipts((b.data||[]).map(g=>({...g,lines:g.lines.map(l=>reserved.has(idOf(l._id))?{...l,billable:0,reserved:true}:l)})));
       const q = {}; const rt = {};
       for (const g of b.data || []) for (const l of g.lines) {
         if (l.billable > 0 && !reserved.has(idOf(l._id))) q[idOf(l._id)] = String(l.billable);
@@ -199,8 +199,8 @@ function NewBill() {
                         <td data-label="Item"><ItemCell item={l.item} /></td>
                         <td data-label="Accepted" className="num">{fmtNum(l.accepted)}</td>
                         <td data-label="Billed" className="num">{fmtNum(l.billed)}</td>
-                        <td data-label="Bill now" className="num"><input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.billable} step="any" inputMode="decimal" disabled={!(l.billable > 0)} value={qty[lid] ?? ""} onChange={(e) => setQty((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Bill quantity ${l.item?.sku}`} aria-invalid={bad || undefined} /></td>
-                        <td data-label="Invoice rate" className="num"><input className={`input pc-num${off ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" value={rate[lid] ?? ""} onChange={(e) => setRate((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Invoice rate ${l.item?.sku}`} />
+                        <td data-label="Bill now" className="num"><input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.billable} step="any" inputMode="decimal" disabled={!(l.billable > 0)} value={qty[lid] ?? ""} onChange={(e) => setQty((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Bill quantity ${l.item?.sku}`} aria-invalid={bad || undefined} />{l.reserved&&<span>Use match above</span>}</td>
+                        <td data-label="Invoice rate" className="num"><input className={`input pc-num${off ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" disabled={l.reserved} value={rate[lid] ?? ""} onChange={(e) => setRate((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Invoice rate ${l.item?.sku}`} />
                           {pl && <div className="muted cr-small">PO {fmtMoney(pl.rate)} · GST {pl.taxRate}%</div>}</td>
                       </tr>
                     );
@@ -217,13 +217,14 @@ function NewBill() {
               <Field label="Invoice date"><TextInput type="date" value={f.supplierBillDate} onChange={(e) => setF({ ...f, supplierBillDate: e.target.value })} /></Field>
               <Field label="Due date" hint="Default: invoice date + payment terms"><TextInput type="date" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} /></Field>
               <Field label="Invoice total (₹)" hint="As printed — compared with the computed total"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.invoiceTotal} onChange={(e) => setF({ ...f, invoiceTotal: e.target.value })} /></Field>
+              <Field label="Other charges (₹)"><TextInput type="number" step="any" value={f.otherCharges} onChange={e=>setF({...f,otherCharges:e.target.value})}/></Field>
               <Field label="Freight (₹)"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.freight} onChange={(e) => setF({ ...f, freight: e.target.value })} /></Field>
             </div>
             <Field label="Remarks"><TextArea rows={2} value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
             <dl className="pc-sum">
               <dt>Taxable (estimate)</dt><dd>{fmtMoney(est.taxable)}</dd>
               <dt>GST (estimate)</dt><dd>{fmtMoney(est.tax)}</dd>
-              <dt className="is-total">About</dt><dd className="is-total">{fmtMoney(Math.round(est.taxable + est.tax + Number(f.freight || 0)))}</dd>
+              <dt className="is-total">About</dt><dd className="is-total">{fmtMoney(Math.round(est.taxable + est.tax + Number(f.otherCharges || 0) + Number(f.freight || 0)))}</dd>
             </dl>
             {problems.length > 0 && poId && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
             {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
@@ -316,7 +317,7 @@ function BillDetail({ id }) {
             <dt>Taxable</dt><dd>{fmtMoney(bill.subTotal)}</dd>
             {intra ? (<><dt>CGST</dt><dd>{fmtMoney(bill.cgstTotal)}</dd><dt>SGST</dt><dd>{fmtMoney(bill.sgstTotal)}</dd></>) : (<><dt>IGST</dt><dd>{fmtMoney(bill.igstTotal ?? bill.taxTotal)}</dd></>)}
             {Number(bill.freight) > 0 && (<><dt>Freight</dt><dd>{fmtMoney(bill.freight)}</dd></>)}
-            {Number(bill.otherCharges) > 0 && (<><dt>Other charges</dt><dd>{fmtMoney(bill.otherCharges)}</dd></>)}
+            {Number(bill.otherCharges || 0) !== 0 && (<><dt>Other charges</dt><dd>{fmtMoney(bill.otherCharges)}</dd></>)}
             {Number(m.adjustment) ? (<><dt>Accepted difference</dt><dd>{fmtMoney(m.adjustment)}</dd></>) : null}
             <dt>Round off</dt><dd>{fmtMoney(bill.roundOff)}</dd>
             <dt className="is-total">Total</dt><dd className="is-total">{fmtMoney(bill.grandTotal)}</dd>

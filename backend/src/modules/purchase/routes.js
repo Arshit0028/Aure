@@ -451,7 +451,7 @@ router.use('/bills', crudRouter({
         /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
            out before, so a bill with freight posted out of balance and was refused). */
         const charges = round2(Number(bill.freight || 0) + Number(bill.otherCharges || 0));
-        if (charges > 0) lines.push({ account: costAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
+        if (charges) lines.push({ account: costAcc._id, debit: Math.max(0,charges), credit: Math.max(0,-charges), narration: 'Freight / other charges (landed cost)' });
         /* The difference accounts accepted between the supplier's invoice total and the computed total. */
         const adj = round2(bill.match?.adjustment || 0);
         if (adj) lines.push({ account: costAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });

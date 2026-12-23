@@ -377,7 +377,7 @@ export function PoInvoiceMatching({ poId, onChanged, position }) {
   const check = () => run(async () => { const r = unwrap(await api.post("/procurement/invoice-matches/preview", body())); setPreview(r); return r; });
   const record = () => run(async () => unwrap(await api.post("/procurement/invoice-matches", body())), (out) => {
     setForm(null); setPreview(null);
-    return out.match.status === "MATCHED" ? `${out.match.number}: matched. Book it as a vendor bill in accounts and link it here.` : `${out.match.number}: on hold — needs approval by someone else.`;
+    return out.match.status === "MATCHED" ? `${out.match.number}: matched. Create the vendor bill from this match and forward it to Accounts.` : `${out.match.number}: on hold — needs approval by someone else.`;
   });
   const openBook = async (m) => {
     setAction({ kind: "book", match: m, text: "", bills: null });

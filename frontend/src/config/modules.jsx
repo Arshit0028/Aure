@@ -875,6 +875,7 @@ const ALL_MODULES = [
       {
         items: [
           { to: "/dashboards/finance", label: "Finance dashboards", icon: ChartNoAxesColumn, perm: "accounts.read" },
+          { to: "/purchase/bills", label: "Vendor bills", icon: FileStack, perm: "accounts.read" },
           { to: "/accounts/profitability", label: "Profit by sales order", icon: TrendingUp, perm: "profit.read" },
           {
             to: "/accounts/reports",

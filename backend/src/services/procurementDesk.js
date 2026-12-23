@@ -182,6 +182,7 @@ async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierB
   const po = await M('PurchaseOrder').findById(purchaseOrder).session(session).lean();
   if (!po) throw notFound('Purchase order not found.');
   if(['CANCELLED','REJECTED','PENDING_APPROVAL','DRAFT'].includes(po.status)) throw conflict('Choose an issued PO.');
+  if(matchSource?.plant && S(matchSource.plant)!==S(po.plant))throw conflict('Invoice and order plants differ.');
   if(matchSource && S(matchSource.supplier)!==S(po.supplier)) throw conflict('The supplier changed.');
   checkLines(lines);
   if(!matchSource){
@@ -213,7 +214,14 @@ async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierB
     };
   });
   const totals = splitTotals(built, po.supplyType || null, { freight, otherCharges });
-  const sup = await M('Supplier').findById(po.supplier).select('paymentTermDays').lean();
+  if(matchSource){
+    // Keep the match's explicit round-off, including zero. Do not round the bill to whole rupees again.
+    totals.roundOff=Number(matchSource.roundOff??0);
+    totals.grandTotal=r2(totals.subTotal+totals.taxTotal+Number(freight)+Number(otherCharges)+totals.roundOff);
+    if(matchSource.computedTotal!=null && Math.abs(totals.grandTotal-matchSource.computedTotal)>0.005)
+      throw conflict('Receipt splits changed the matched total. Reconcile the line amounts and GST before creating the bill.');
+  }
+  const sup = await M('Supplier').findById(po.supplier).select('paymentTermDays').session(session).lean();
   const billDate = supplierBillDate ? new Date(supplierBillDate) : new Date();
   const doc = {
     plant:po.plant, number: await nextNumber('VendorBill',{plant:po.plant}), supplierBillNo: normBillNo(supplierBillNo), supplierBillDate: billDate,
@@ -271,7 +279,7 @@ export async function matchBill(billId, session = null) {
         if (Number(bl.taxRate) !== Number(pl.taxRate)) issues.push({ code: 'TAX', line: bl._id, message: `${bl.description || 'Line'}: tax ${bl.taxRate}% vs PO ${pl.taxRate}%.` });
       }
     }
-    if (raw?.invoiceTotal != null && Math.abs(Number(raw.invoiceTotal) - Number(bill.grandTotal)) > 1) {
+    if (raw?.invoiceTotal != null && Math.abs(Number(raw.invoiceTotal) - Number(bill.grandTotal)) > (bill.sourceMatch?0.005:1)) {
       issues.push({ code: 'TOTAL', message: `The supplier's invoice total ${raw.invoiceTotal} differs from the computed ${bill.grandTotal}.` });
     }
   }
@@ -368,8 +376,9 @@ export async function claimBilledQty(bill, session, actor) {
     await M('PurchaseOrder').updateOne({ _id: bill.purchaseOrder }, { $inc: { 'lines.$[p].billedQty': Number(l.quantity) } }, { session, arrayFilters: [{ 'p._id': l.poLine }] });
   }
   const po = await M('PurchaseOrder').findById(bill.purchaseOrder).select('lines').session(session).lean();
-  await M('SupplierInvoiceMatch').updateOne({vendorBill:bill._id,active:true,status:{$in:['MATCHED','APPROVED']}},
+  const booked=await M('SupplierInvoiceMatch').updateOne({vendorBill:bill._id,active:true,status:{$in:['MATCHED','APPROVED']}},
     {$set:{status:'BOOKED',bookedAt:new Date(),bookedBy:actor?._id}},{session});
+  if(bill.sourceMatch && !booked.modifiedCount) throw conflict('The invoice match is no longer linked to this bill.');
   const billed = (po.lines || []).every((l) => Number(l.billedQty || 0) >= Number(l.receivedQty || 0) - 0.0005 && Number(l.receivedQty || 0) >= Number(l.quantity || 0) - Number(l.cancelledQty || 0) - 0.0005);
   const any = (po.lines || []).some((l) => Number(l.billedQty || 0) > 0);
   await M('PurchaseOrder').updateOne({ _id: po._id }, { $set: { billingStatus: billed ? 'BILLED' : any ? 'PARTIAL' : 'NOT_BILLED' } }, { session });

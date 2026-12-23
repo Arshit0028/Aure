@@ -12,7 +12,7 @@ import {withTransaction} from '../../src/config/db.js';
 const id=()=>new mongoose.Types.ObjectId();
 const purchaseOrder=id(),supplier=id(),plant=id(),item=id(),grn=id(),grnLine=id(),purchaseOrderLine=id();
 const match={_id:id(),active:true,number:'IM-CI-'+id(),plant,supplier,purchaseOrder,invoiceNo:'12289',invoiceKey:'12289',
-  invoiceDate:new Date(),invoiceTotal:802,otherCharges:500,status:'APPROVED',financialYear:'2026-27',
+  invoiceDate:new Date(),invoiceTotal:802.23,computedTotal:712.4,roundOff:0,otherCharges:500,status:'APPROVED',financialYear:'2026-27',
   lines:[{purchaseOrderLine,item,qty:2,rate:90,taxRate:18,allocations:[{grn,grnLine,qty:2}]}]};
 test('a hold, duplicate, incomplete allocation or GST mismatch cannot become an approved bill',()=>{
   for(const changes of [{status:'ON_HOLD'},{active:false},{vendorBill:id()},{lines:[{...match.lines[0],qty:3}]}])
@@ -38,7 +38,8 @@ test('completed PO remains billable until posting, matched rate is net and Accou
   const b=await billFromReceipts(input);
   assert.equal(b.subTotal,180);
   assert.equal(b.taxTotal,32.4);
-  assert.equal(b.grandTotal,712);
+  assert.equal(b.grandTotal,712.4);
+  assert.equal(Math.round((b.invoiceTotal-b.grandTotal)*100),8983);
   assert.deepEqual(b.match.issues.map(i=>i.code),['TOTAL']);
   await assert.rejects(billFromReceipts(input),/already linked/);
   await handoffBill(b._id,actor);
