@@ -6,6 +6,7 @@ from statistics import median
 
 from extract import money, normalized, siemens, source
 from vendors import pairs, patterns
+from evidence import attach_headers, add_unpriced_options
 from vision import decode_price, read_table
 
 FIELDS = ('description', 'series', 'unit', 'gstNote', 'footnote')
@@ -23,7 +24,7 @@ LABELS = {
 }
 POLE = re.compile(r'([1-9])\s*P(?:OLE)?S?\b', re.I)
 HEADING = re.compile(r'^(category|series|type|voltage|rating|poles|kA|unit)\s*[:=-]\s*(.+)', re.I)
-NOTE = re.compile(r'^(?:[*†]|notes?\b|footnotes?\b)|\bGST\b', re.I)
+NOTE = re.compile(r'^(?:[*†]|notes?\b|footnotes?\b|To replace\b)|\bGST\b', re.I)
 
 
 def visual_lines(words):
@@ -136,21 +137,29 @@ def text_rows(page, make, lines):
     rows, notes, problems = grid(page, lines)
     # Keep the vendor-specific readers for multi-block and specialised layouts.
     known = siemens(page) if make == 'Siemens' else pairs(page, make) if make in patterns else []
-    indexed = {(r['code'], r['source']['line']): r for r in rows if r['code']}
+    if make == 'Havells':
+        add_unpriced_options(page, lines, known)
     for r in known:
         y = r['source']['bbox'][1]
-        line = min(range(len(lines)), key=lambda i: abs(lines[i][0][1]-y)) + 1
+        anchors = [(abs(w[1]-y), i) for i, group in enumerate(lines, 1)
+                   for w in group if r['display'].startswith(w[4]) and abs(w[1]-y)<5]
+        line = min(anchors)[1] if anchors else min(range(len(lines)), key=lambda i: abs(lines[i][0][1]-y)) + 1
         r['source'].update(line=line, method='text')
-        existing = indexed.get((r['code'], line))
-        if existing:
-            if existing['price'] != r['price']:
-                existing['flags'].append('Check conflicting price columns')
-            if not existing['category']:
-                existing['category'] = r['category']
-            existing['attributes'] = {**r['attributes'], **existing['attributes']}
-            existing.update(stock=r['stock'], pack=r['pack'])
-        else:
-            rows.append(r)
+    # Specialised readers own their printed rows. Never append a generic reading
+    # of the remaining schematic symbols, pack sizes or neighbouring prices.
+    occupied = {r['source']['line'] for r in known}
+    extra = []
+    for row in rows:
+        if row['source']['line'] in occupied:
+            continue
+        if make in patterns or make == 'Siemens':
+            part = row['display']
+            if not re.fullmatch(r'(?=.{4,})(?=.*[0-9])[A-Za-z0-9$*#./_-]+', part):
+                continue
+            if row['source']['printed'] and row['price']['type']=='NOT_PRICED':
+                continue
+        extra.append(row)
+    rows = known + extra
     for r in rows:
         line = r['source']['line']
         # Preserve the printed note and its line for checking its scope.
@@ -162,6 +171,11 @@ def text_rows(page, make, lines):
                 if len(relevant) > 1 or not gst:
                     r['flags'].append('Check note scope')
         raw = text(lines[line-1])
+        # A suffix such as -6A in a contactor reference is not its rated current.
+        if make == 'Siemens':
+            raw = ''
+        else:
+            raw = raw.replace(r['display'], ' ') if r['display'] else raw
         for k in FIELDS:
             r.setdefault(k, '')
         for key, pattern in [('voltage', r'\b(\d+(?:\.\d+)?)\s*V\b'),
@@ -171,6 +185,11 @@ def text_rows(page, make, lines):
             matches = set(re.findall(pattern, raw, re.I))
             if len(matches) == 1:
                 r['attributes'].setdefault(key, matches.pop())
+    attach_headers(make, lines, rows)
+    if known:
+        # A schematic may contain contact numbers on intermediate baselines.
+        # Only count unaligned price tokens as missed price rows.
+        problems = [t for t in problems if 'no aligned item' not in t]
     return rows, problems
 
 
@@ -211,15 +230,15 @@ def read_candidates(page, make, lines, image, reader=read_table):
     rows, issues = text_rows(page, make, lines) if lines else ([], [])
     text_lines = {r['source']['line'] for r in rows}
     for number, words in enumerate(lines, 1):
-        if number not in text_lines and any(re.fullmatch(r'\d[\d,]*\.(?:-|\d\d)|POR', w[4]) for w in words):
+        if number not in text_lines and any(re.fullmatch(r'\d[\d,]*\.(?:-|\d\d)|POR|\d{1,3}(?:,\d{3})+', w[4]) for w in words):
             issues.append(f'Line {number} · check unmatched amount')
     scan = not lines or '\ufffd' in page.get_text() or any(
-        block[6] == 1 and (block[2]-block[0])*(block[3]-block[1]) > page.rect.get_area()*.35
-        for block in page.get_text('blocks', flags=4))
-    needs_help = scan or issues or any(r['flags'] or not r['code'] or not r['price']['paise']
+        (box[2]-box[0])*(box[3]-box[1]) > page.rect.get_area()*.35
+        for box in (image['bbox'] for image in page.get_image_info()))
+    needs_help = scan or issues or any(not r['code'] or not r['price']['paise']
                                      or not r['price']['basis'] for r in rows)
-    if not rows and (len(lines) > 2 or re.search(
-            r'\b(?:price|MRP|LP|catalogue|reference|rating)\b|\d{3,}', page.get_text(), re.I)):
+    if not rows and re.search(
+            r'\b(?:MRP|LP|catalogue|reference|rating|ordering code|cat no|unit price)\b', page.get_text(), re.I):
         needs_help = True
     seen, status = reader(image) if needs_help else ([], 'text')
     size = list(page.rect)[2:]

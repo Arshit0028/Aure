@@ -158,3 +158,11 @@ duplicates and false positives and cannot establish precision or recall.
 | Schneider | 98 / 308 | 2,192 | 2,175 |
 | L&K | 90 / 156 | 3,103 | 3,041 |
 | Havells | 54 / 100 | 1,562 | 1,539 |\n
+## Private PDF regression
+
+Run `python check_originals.py "$PDF_DIR"` from this directory with Python 3.12.
+It matches the seven original editions by SHA-256, ignores identical copies,
+disables external OCR and exercises the production row reader. It checks the
+original fixture pairs, row counts on selected printed tables, Schneider header
+variants and unpriced Havells options. These are sampled checks. Do not infer
+whole-book recall from them. Keep the original PDFs outside the repository.
