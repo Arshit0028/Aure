@@ -5,12 +5,23 @@ import {currentPlantScope} from '../../tenancy/plantScope.js';
 import {metadata, reviewedRow, selection, validDate} from './priceReview.js';
 import {check,validate,changes,equivalence,snapshot} from './pricing.js';
 
-async function worker(payload){
-  check(process.env.PRICE_SECRET && process.env.PRICE_WORKER,'Price worker unavailable');
-  const response=await fetch(process.env.PRICE_WORKER,{method:'POST',signal:AbortSignal.timeout(15000),
-    headers:{Authorization:'Bearer '+process.env.PRICE_SECRET,'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  check(response.ok,'Price worker rejected job');
-  return response.json();
+function unavailable(message){
+  return Object.assign(new Error(message),{status:503,statusCode:503,code:'PRICE_WORKER',expose:true});
+}
+
+export async function worker(payload,config=process.env,request=fetch){
+  if(!config.PRICE_WORKER||!config.PRICE_SECRET)
+    throw unavailable('Price service is not configured. Set PRICE_WORKER and PRICE_SECRET on the ERP server.');
+  let response;
+  try{
+    response=await request(config.PRICE_WORKER,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+      headers:{Authorization:'Bearer '+config.PRICE_SECRET,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  }catch{
+    throw unavailable('Cannot reach the price worker. Check the private service address and retry.');
+  }
+  if([401,403].includes(response.status))throw unavailable('Price worker authentication failed. Check the shared secret.');
+  if(!response.ok)throw unavailable('Price service failed. Check the worker, database, Redis and bucket access.');
+  try{return await response.json()}catch{throw unavailable('Invalid worker response. Check the worker URL.')}
 }
 
 export function books(can){
@@ -32,6 +43,12 @@ export function books(can){
       } catch(e){next(e)}
     });
   }
+  route('get','/readiness',true,async()=>{
+    const health=await worker({type:'health'});
+    if(health?.ready!==true||health.database!==mongoose.connection.db.databaseName)
+      throw unavailable('Check the price worker version and ERP database name before uploading.');
+    return {ready:true,vision:health.vision===true};
+  });
   route('get','/books',true,({col,plant,q})=>col('Books').find({plant},{projection:{path:0,sha256:0}})
     .sort({at:-1,_id:1}).skip(Math.max(0,Number.parseInt(q.offset,10)||0)).limit(100).toArray());
   route('get','/books/:book',true,({col,plant,p})=>col('Books').findOne({plant,_id:p.book},{projection:{path:0,sha256:0}}));
@@ -186,7 +203,8 @@ export function books(can){
   route('get','/items',false,async({col,plant,q})=>{
     const term=String(q.q||'').slice(0,64).replace(/[^a-z0-9]/gi,'');
     const regex=new RegExp(term,'i');
-    const filter={plant,active:true,template:{$ne:true},$or:[{code:regex},{category:regex}]};
+    const filter={plant,active:true,template:{$ne:true}};
+    if(term) filter.$or=[{code:regex},{category:regex}];
     if(q.make) filter.make=String(q.make);
     if(q.key) filter.equivalence_key=String(q.key);
     if(q.anchor){

@@ -38,6 +38,11 @@ def exercise(page,folder):
         form.get_by_label('Make').fill(make)
         form.get_by_label('Price-list name').fill('Integration '+make)
         form.get_by_label('Effective date').fill('2026-11-05' if not i else '2026-05-11')
+    # An unavailable service stops the whole batch before upload. Inputs survive retry.
+    page.route('**/pricing/readiness',lambda route:route.fulfill(status=503,json={'error':{'message':'Worker offline'}}),times=1)
+    click('Upload and read (2)')
+    expect(ui.get_by_text('Worker offline',exact=True)).to_have_count(1)
+    expect(ui.locator('.plFile')).to_have_count(2)
     click('Upload and read (2)')
     for make in makes:
         label = 'Review '+make+' Integration '+make

@@ -8,13 +8,14 @@ from bullmq import Queue,Worker
 from fastapi import FastAPI,HTTPException,Header
 from pymongo import MongoClient
 from render import export
+from vision import provider
 
 env=os.environ
 if not env.get('PRICE_SECRET'):
     raise RuntimeError('Set a nonempty shared secret')
 bucket=env['PRICE_BUCKET']
 s3=boto3.client('s3',endpoint_url=env.get('S3_ENDPOINT'),config=Config(signature_version='s3v4',request_checksum_calculation='when_required'))
-db=MongoClient(env['MONGODB_URI']).get_default_database()
+db=MongoClient(env.get('MONGODB_URI') or env['MONGO_URI'], serverSelectionTimeoutMS=7000).get_default_database()
 opts={'connection':env['REDIS_URL']}
 queue=Queue('priceBooks',opts)
 
@@ -136,8 +137,17 @@ async def handle(job,token):
     await asyncio.to_thread(run,job.data)
 
 
+def indexes():
+    db.priceBooks.create_index([('plant',1),('at',-1),('_id',1)])
+    db.pricePages.create_index([('plant',1),('book',1),('page',1)])
+    db.priceRows.create_index([('plant',1),('book',1),('source.page',1)])
+    db.priceItems.create_index([('plant',1),('active',1),('_id',1)])
+    db.priceItems.create_index([('plant',1),('active',1),('make',1),('_id',1)])
+
+
 @asynccontextmanager
 async def lifespan(app):
+    await asyncio.to_thread(indexes)
     worker=Worker('priceBooks',handle,opts)
     yield
     await worker.close()
@@ -151,6 +161,15 @@ app=FastAPI(lifespan=lifespan)
 async def command(data:dict,authorization:str=Header()):
     if not hmac.compare_digest(authorization,'Bearer '+env['PRICE_SECRET']):
         raise HTTPException(403)
+    if data['type']=='health':
+        try:
+            await asyncio.wait_for(asyncio.gather(
+                queue.client.ping(), asyncio.to_thread(db.command, 'ping'),
+                asyncio.to_thread(s3.head_bucket, Bucket=bucket)), timeout=10)
+        except Exception:
+            raise HTTPException(503, 'Dependency unavailable') from None
+        url,model,_=provider(env)
+        return {'ready':True, 'database':db.name, 'vision':bool(url and model)}
     if data['type'] in ('import','export'):
         await queue.add(data['type'],data)
         return {'queued':True}

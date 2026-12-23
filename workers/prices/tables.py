@@ -221,7 +221,9 @@ def read_candidates(page, make, lines, image, reader=read_table):
     if not rows and (len(lines) > 2 or re.search(
             r'\b(?:price|MRP|LP|catalogue|reference|rating)\b|\d{3,}', page.get_text(), re.I)):
         needs_help = True
-    seen, status = reader(image) if needs_help else ([], 'text')
+    # Read the page independently even when the text parser reports no problems.
+    seen, status = reader(image) if rows or needs_help else ([], 'skipped')
+    confirmed = set()
     size = list(page.rect)[2:]
     additions = []
     for i, item in enumerate(seen, 1):
@@ -241,7 +243,14 @@ def read_candidates(page, make, lines, image, reader=read_table):
         matched = [r for r in rows if r['source']['method'] == 'text' and other['code']
                    and r['code'] == other['code'] and abs(r['source']['bbox'][1]-y) < 12]
         if matched:
-            if not any(r['price'] == other['price'] for r in matched):
+            if len(matched)==1 and matched[0]['price']==other['price'] and status=='read':
+                r=matched[0]
+                if id(r) in confirmed:
+                    r['flags'].append('Multiple OCR matches')
+                confirmed.add(id(r))
+                if r['category']!=other['category'] or r['attributes']!=other['attributes']:
+                    r['flags'].append('Check specifications against image')
+            else:
                 for r in matched:
                     r['flags'].append('OCR disagrees · compare image')
             continue
@@ -257,6 +266,8 @@ def read_candidates(page, make, lines, image, reader=read_table):
     counts = Counter(r['code'] for r in rows if r['code'])
     for r in rows:
         flags, value = r['flags'], r['price']['paise']
+        if r['source']['method']=='text' and id(r) not in confirmed:
+            flags.append('No independent price confirmation')
         if not value or not r['price']['basis']:
             flags.append('Missing price or basis')
         elif value < 100 or (typical and (value > typical*10 or value*10 < typical)):

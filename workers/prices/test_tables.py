@@ -22,7 +22,7 @@ class Tables(unittest.TestCase):
     def read(self, results=None):
         def mock(image):
             if results is None:
-                self.fail('clean text pages should stay local')
+                return [], 'cannot_read'
             return results, 'read'
         return read_candidates(self.p, 'New make', visual_lines(self.p.get_text('words')), b'', mock)
 
@@ -35,7 +35,8 @@ class Tables(unittest.TestCase):
         self.line(5, zip(x, ['AA-2', 'Spare isolator', '200', '4', '25', '415', 'AC', '', '1,80,000']))
         self.line(6, [(20, 'GST extra')])
         rows, issues, status, _ = self.read()
-        self.assertEqual((len(rows), issues, status), (2, [], 'text'))
+        self.assertEqual((len(rows), issues, status), (2, [], 'cannot_read'))
+        self.assertTrue(all('No independent price confirmation' in r['flags'] for r in rows))
         self.assertEqual(rows[0]['price']['paise'], 12500050)
         self.assertEqual(rows[0]['description'], 'Main isolator')
         self.assertEqual(rows[0]['source']['line'], 4)
@@ -69,6 +70,18 @@ class Tables(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'review')
         self.assertEqual(rows[0]['confidence'], 'uncertain')
         self.assertTrue(self.read([])[1])
+
+    def test_independent_price_disagreement_does_not_replace_text(self):
+        self.line(1, [(10, 'Category: Switch')])
+        self.line(2, [(20, 'Reference'), (200, 'MRP')])
+        self.line(3, [(20, 'Z19'), (200, '612')])
+        other=dict(display='Z19',category='Switch',raw='Z19 812',bbox=[29,77,400,92],
+                   price=dict(printed='812',basis='MRP'))
+        rows,_,status,count=self.read([other])
+        self.assertEqual((status,count,len(rows)),('read',1,1))
+        self.assertEqual(rows[0]['price']['paise'],61200)
+        self.assertIn('OCR disagrees · compare image',rows[0]['flags'])
+        self.assertEqual(rows[0]['status'],'review')
 
     def test_odd_prices_and_malformed_grouping(self):
         self.line(1, [(20, 'Reference'), (200, 'MRP')])
