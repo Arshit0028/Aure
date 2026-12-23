@@ -1,10 +1,11 @@
+import {quoteRoutes} from './quotations.js';
 import {catalogueFilter, itemProjection, pageOffset, priceHistory} from './catalogue.js';
 import mongoose from 'mongoose';
 import {randomUUID} from 'node:crypto';
 import {Router,json} from 'express';
 import {currentPlantScope} from '../../tenancy/plantScope.js';
 import {metadata, reviewedRow, selection, validDate} from './priceReview.js';
-import {check,validate,changes,equivalence,snapshot} from './pricing.js';
+import {check,validate,changes,equivalence} from './pricing.js';
 
 async function worker(payload){
   check(process.env.PRICE_SECRET && process.env.PRICE_WORKER,'Price worker unavailable');
@@ -208,16 +209,7 @@ export function books(can){
     }
     return col('Items').find(filter,{projection:itemProjection}).sort({_id:1}).skip(offset).limit(100).toArray();
   });
-  route('post','/quotes',false,async({col,plant,actor,b,audit})=>{
-    check(['HT','LT'].includes(b.voltage) && Array.isArray(b.lines));
-    const ids=b.lines.flatMap(l=>l.cells.map(c=>c.id).filter(x=>typeof x==='string'));
-    const master=await col('Items').find({plant,active:true,_id:{$in:ids}}).toArray();
-    const lines=snapshot(b.lines,new Map(master.map(r=>[r._id,r])));
-    const _id=randomUUID();
-    await col('Quotes').insertOne({_id,plant,actor,voltage:b.voltage,lines,at:new Date()});
-    await audit('quotation',_id);
-    return {id:_id};
-  });
+  quoteRoutes(route);
   route('post','/export/:id',false,async({col,plant,actor,p,b,audit})=>{
     const quote=await col('Quotes').findOne({plant,actor,_id:p.id});
     check(quote && ['xlsx','pdf'].includes(b.format));

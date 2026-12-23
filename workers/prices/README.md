@@ -132,13 +132,11 @@ vendor functions only. Keep the source PDFs and credentials out of Git.
 - Verify import retries, page review at scale, stale or removed cross-file
   prices, large transaction limits, and source retention. Exercise full browser
   workflow and attach real screenshots before review.
-- The existing builder has fixed make presets, embedded quote lines and
-  free-text panel and feeder names. It has no separate section editor,
-  persistent negotiated discount master or quote history browser.
+- Quote discounts are per draft. Check negotiated rates before issuing an
+  offer. The comparison covers up to 500 rows and 30 makes per row.
 
 ## Needs from me
 
-The repository owner needs to connect GitHub with branch and PR write access.
 The deployment owner needs to provide an isolated staging stack and approved
 vision endpoint. Costing needs to confirm series names, tax basis, discount
 defaults and unresolved ordering templates before live publication.
@@ -177,3 +175,18 @@ poles and kA to narrow the 100-row pages. Search accepts literal part numbers,
 descriptions and series. History shows the proposed price alongside the prior
 price and records when the prior price was kept. Check the effective date on
 the current item. Unpriced rows remain visible for follow-up.
+
+## Panel quotations
+
+Choose a panel and section before adding a part. Select a variant or enter
+a documented manual price in rupees. Confirm comparisons and select one make
+per line. The other makes remain in the internal comparison. Incomplete primary
+prices have no grand total. Integer quantities and two decimal places for
+percentages are supported. Unit price after discount rounds half up to paise.
+Add overhead on the discounted subtotal, divide by (1 − gross margin) and
+apply GST last. Enter the applicable percentages explicitly. All start at zero.
+
+Save creates R0. Open your own saved quotes in the active plant. Save R1
+creates a successor, leaving prior prices untouched. Duplicate creates another
+R0. Two users or tabs cannot create competing successors to the same version.
+Manually remove and re-add a line to pick up a later published price.

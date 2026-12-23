@@ -37,18 +37,20 @@ export function changes(rows,old,prior) {
   return diff;
 }
 
-export function snapshot(lines,items) {
+export function snapshot(lines,items,previous=new Map()) {
   check(Array.isArray(lines) && lines.length && lines.length<=500);
   const totals=new Map();
-  return lines.map(({panel,feeder,qty,cells})=>{
+  return lines.map(({panel,feeder,qty,cells,selected:choice})=>{
     check(panel?.trim() && feeder?.trim() && Number.isSafeInteger(qty) && qty>0 && qty<=100000 && Array.isArray(cells) && cells.length);
     const used=new Set();
     let key;
     const selected=cells.map(({id,bps,override,manual,revision},index)=>{
       const r=manual?validate({display:manual.display,category:manual.category,attributes:{},price:manual.price,
-        source:{note:manual.note},make:manual.make}):items.get(id);
+        source:{note:manual.note},make:manual.make,manualItem:true}):previous.get(id+'@'+revision)||items.get(id);
       check(r && !r.display.trim().endsWith('..') && !r.template && (manual || revision===r.revision),'Master changed. Select the item again.');
-      check((!manual || makes.includes(r.make)) && !used.has(r.make) && Number.isInteger(bps) && bps>=0 && bps<=10000);
+      if(manual)check(typeof r.make==='string' && r.make.trim() && r.make.length<=80 && !Object.hasOwn(Object.prototype,r.make)
+        && typeof manual.note==='string' && manual.note.length<=1000 && r.display.length<=160 && r.category.length<=160 && r.price.type==='LIST','Check manual item');
+      check(!used.has(r.make) && Number.isInteger(bps) && bps>=0 && bps<=10000);
       used.add(r.make);
       const current=equivalence(r);
       if(!index) key=current;
@@ -61,6 +63,8 @@ export function snapshot(lines,items) {
       check(Number.isSafeInteger(totals.get(r.make)),'Total too large');
       return {...r,bps,net,total,override:mismatch};
     });
-    return {panel,feeder,qty,item:selected[0].category,cells:selected};
+    const make=choice??selected[0].make;
+    check(used.has(make),'Choose a make');
+    return {panel:panel.trim(),feeder:feeder.trim(),qty,item:selected[0].category,selected:make,cells:selected};
   });
 }

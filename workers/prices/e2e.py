@@ -63,7 +63,7 @@ def exercise(page,folder):
         click('View changes')
         click('Publish approved items')
         expect(ui.locator('.plBook').filter(has_text=make).get_by_text('Published')).to_be_visible(timeout=20000)
-    click('Builder')
+    click('Quotations')
     def tick(code):
         ui.get_by_placeholder('Search catalogue',exact=False).fill(code)
         ui.locator('.virtual label').filter(has_text=code).locator('input').click()

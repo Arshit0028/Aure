@@ -57,7 +57,7 @@ export default function Catalogue({get,price,amount,onAdd}){
             <small>{[r.category,r.series,r.description].filter(Boolean).join(' · ')}</small>
             <small>{Object.entries(r.attributes).map(([k,v])=>k+' '+v).join(' · ')}</small>
           </div>
-          <div><strong>{price(r)}</strong><small>{r.unit} · {r.effective}</small></div>
+          <div><strong>{price(r)}</strong><small>{r.unit&&r.unit+" · "}{r.effective}</small></div>
           <button aria-label={'History for '+r.display} aria-expanded={opened===r._id} onClick={()=>open(opened===r._id?'':r._id)}><History size={16}/></button>
           <button onClick={()=>onAdd(r)}><Plus size={15}/> Add</button>
         </div>
