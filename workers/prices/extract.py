@@ -8,10 +8,13 @@ def normalized(code):
 
 
 def money(raw):
-    value = raw.replace('₹','').strip()
-    if re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2}|\.-)?', value):
+    value = raw.strip().removeprefix('₹').strip()
+    if re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.\d{2}|\.-)?', value):
         whole, _, fraction = value.replace(',','').partition('.')
-        return 'LIST', int(whole)*100 + int(fraction if fraction.isdigit() else 0)
+        if len(whole) <= 14:
+            amount = int(whole)*100 + int(fraction if fraction.isdigit() else 0)
+            if 0 < amount <= 2**53 - 1:
+                return 'LIST', amount
     if value.upper() in ('POR','ON REQUEST','PRICE ON REQUEST'):
         return 'PRICE_ON_REQUEST', None
     return 'NOT_PRICED', None
