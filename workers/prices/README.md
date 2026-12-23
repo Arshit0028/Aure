@@ -1,52 +1,42 @@
-# Draft PR · Vendor price books and panel quotations
+# Costing price lists
 
-Branch `feat/costing-price-books` starts from the supplied Aure archive at
-`de046de0808215d72e24c8893c05b946d1b24fe9`. Compare with upstream before merging.
-Keep this feature in staging until the release checks below pass.
+Open **Design → Costing → Panel quotations → Price lists** with the import grant
+and an active plant. Choose multiple PDFs and give each its make, list name and
+effective date. Use the same list name only for a replacement edition. A new
+edition can deactivate parts absent from that edition. The file hash prevents
+reimporting identical bytes in the same plant. No price data is seeded.
 
-## What changes
+## Review workflow
 
-Costing workspace gains a Panel quotations tab. The new React view follows the
-existing JSX conventions. It uses the authenticated Express router at
-`/api/costing/pricing`. Select a plant before opening the tab. No existing
-workbook or sales price calculation changes.
+1. Each file is hashed, uploaded directly to the private bucket and queued.
+   The worker checks the hash, loads each page (including page one), saves a
+   preview and reports page counts and extraction issues. A hard preview
+   failure blocks approval. Retry reads the stored file before any edits.
+2. The reader groups PDF words into visual lines. It handles explicitly
+   labelled columns, repeated reference/price pairs, pole matrices and the
+   existing vendor layouts. Check merged headings and note scope manually.
+   Scans and ambiguous pages can use one image per request. With OCR disabled
+   the image remains available for manual review. OCR lines are approximate
+   positions among transcribed rows. Low confidence and OCR disagreement
+   never replace a text price.
+3. Choose a row to highlight it. Use the original for every correction.
+   Reject a bad row and mark the correct region if the printed price is
+   outside its evidence. Where there is no text, transcribe the marked row
+   and its line, record a reason and explicitly check the image. Prices
+   are entered in rupees, stored in integer paise and never interpolated.
+   Missing prices can stay unpriced. Missing part numbers need printed
+   evidence or rejection. A shared part number across variants is flagged
+   and cannot be published twice. Undo applies to unsaved field edits.
+4. Confirm every page, including pages with no items. Check every duplicate,
+   exclusion, effective date, tax note and price change before publishing.
+   Only verified, non-rejected rows can be published. A review token guards
+   against concurrent edits. Check the active plant before publishing.
 
-Administrators upload directly to private S3-compatible storage. A separate
-Python service signs URLs and consumes BullMQ jobs. It downloads to disk,
-checks SHA-256, reads pages with PyMuPDF, stores page previews and source spans,
-and optionally asks an independent vision endpoint for a temperature-zero
-reading. A missing or failed reading forces review. A vision-only candidate
-can appear as a hint. Recovery requires the reviewer to mark a region containing
-PDF words. No PDF bytes go through Vercel.
+The worker does not guarantee complete capture on unfamiliar layouts, multi-page
+tables or scanned images. Keep unverified lists out of production. The reference
+profiles below are historical data, not a measurement of the current reader.
 
-The independent reader receives the image and instructions only. Its price
-object carries the exact printed cell as a string in `printed` and the column
-heading in `basis`. The worker converts rupees to integer paise once, using
-the same price format rules as PDF extraction. Old model-supplied paise fields,
-ambiguous units and malformed prices require review. For MCBs the reader
-copies the breaking capacity with its A or kA unit. The worker converts it to
-kA separately from the row current. A missing MCB specification, including a
-unit with no number, keeps the price reading but prevents automatic agreement.
-Disagreements never change a source price.
-
-Confirm every page after checking the image, including pages with zero candidates.
-Review the diff before publishing. Use a consistent series name per make and
-product line. Reusing a series marks missing primary items as removed. Numeric
-prices take priority over unpriced references. Different amounts or bases require
-a keep or replace decision. Publication uses MongoDB transactions and a plant
-revision. Stored documents, reviews, history, snapshots and audit entries are in
-the priceBooks, pricePages, priceRows, priceItems, priceVersions, priceHistory,
-priceQuotes, priceExports and priceAudit collections.
-
-The builder groups items by panel and feeder and ranks exact specifications
-before partial matches. Missing specifications require an explicit override.
-Manual items require a source note. Default discounts are entered by make per
-session. The server checks the selected master revision and computes paise using
-basis points, half-up per unit, then multiplies by quantity. Totals exclude GST.
-Do not import tax-inclusive tables until the costing owner verifies their treatment.
-Selecting a single make produces a BOQ. Comparative PDF and XLSX use the same grid.
-
-## Accuracy report
+## Historical accuracy report
 
 These are selected, manually inspected fixture fields, with the Siemens values
 supplied by the costing team. Each count compares deterministic extraction with
@@ -91,9 +81,14 @@ Havells 1 April and all Siemens books 5 November 2026. L&K shows 15 August
    lifecycle retention with the costing owner. Keep original evidence.
 3. Set a strong shared PRICE_SECRET on Express and worker. Set PRICE_WORKER
    on Express to the private HTTPS worker root. Restrict network access to
-   the API. Provide VISION_URL for an approved chat completions endpoint,
-   VISION_MODEL and VISION_KEY to the worker only. Enabling vision transmits
-   eligible page images to that provider. Confirm data handling first.
+   the API. On the worker only, set PRICE_AI_PROVIDER=groq, GROQ_API_KEY and
+   PRICE_GROQ_MODEL to an image-capable model available on your account.
+   Set PRICE_AI_PROVIDER=off to disable network OCR. The compatible transport
+   retains VISION_URL, VISION_MODEL and VISION_KEY for self-hosted services.
+   An optional OpenAI adapter reads OPENAI_API_KEY and PRICE_OPENAI_MODEL
+   only when explicitly selected. There is no automatic provider failover.
+   Enabling OCR transmits eligible page images to the selected provider.
+   Do not put credentials in frontend config, Git, test files or logs.
 4. Build with `docker build -t aure-prices workers/prices` from the repository
    root and deploy on a long-running container host. Port 8000 serves the
    authenticated worker command API. Configure one process per container.
@@ -110,26 +105,18 @@ In workers/prices install requirements and run the following using a directory
 containing exactly the eight supplied PDFs with their original filenames.
 
 ```sh
-python -m unittest -v test_local
+python -m unittest discover -v
 python golden.py "$PDF_DIR"
 python check_vendors.py "$PDF_DIR"
 python coverage_report.py "$PDF_DIR"
 ```
 
-Node pricing tests and Python local tests passed. The XLSX was reopened and
-checked for net totals, exclusions and evidence. JSX parsed successfully.
-Full frontend build, integration with storage, Redis, Mongo and vision, and
-browser PDF output remain untested. No UI screenshots were captured.
-The local Chromium launcher points to a missing binary. Browser installation
-returned HTTP 403.
-
-The Playwright scenario writes two small test documents to a test plant and
-publishes them. Set ISOLATED_TEST_PLANT=yes only on an empty disposable plant,
-COSTING_TEST_URL to the workspace URL ending in /costing/workspace?view=pricing,
-and ADMIN_STORAGE_STATE to a private authenticated Playwright storage-state
-file with that plant selected. Run `python e2e.py` in the worker image. The
-scenario captures two reviews and a comparison, then reads the resulting PDF.
-Keep test credentials outside Git.
+Use the isolated browser stack in the Costing price books workflow to test
+the upload, approval, publication and existing comparison flow with synthetic
+data. Rerun with the actual price lists in a separate private staging plant.
+Check each printed row and matrix cell against its page. Record missed, extra
+and wrongly priced rows per page. The existing golden tests cover selected
+vendor functions only. Keep the source PDFs and credentials out of Git.
 
 ## Outstanding work before production
 
@@ -145,7 +132,7 @@ Keep test credentials outside Git.
 - Verify import retries, page review at scale, stale or removed cross-file
   prices, large transaction limits, and source retention. Exercise full browser
   workflow and attach real screenshots before review.
-- The first iteration uses a fixed make catalogue, embedded quote lines and
+- The existing builder has fixed make presets, embedded quote lines and
   free-text panel and feeder names. It has no separate section editor,
   persistent negotiated discount master or quote history browser.
 
@@ -170,17 +157,4 @@ duplicates and false positives and cannot establish precision or recall.
 | ABB | 135 / 396 | 2,833 | 2,582 |
 | Schneider | 98 / 308 | 2,192 | 2,175 |
 | L&K | 90 / 156 | 3,103 | 3,041 |
-| Havells | 54 / 100 | 1,562 | 1,539 |
-
-## Offline handoff
-
-Unzip the handoff outside the repo. From an Aure clone containing the base
-commit, use the absolute bundle path in the commands below. The bundle includes
-commits since the archive base. The patch is an alternative for code review.
-The changed-files directory is a snapshot of the touched paths only.
-
-```sh
-git bundle verify /path/to/Aure-costing.bundle
-git fetch /path/to/Aure-costing.bundle refs/heads/feat/costing-price-books
-git switch -c feat/costing-price-books FETCH_HEAD
-```
+| Havells | 54 / 100 | 1,562 | 1,539 |\n

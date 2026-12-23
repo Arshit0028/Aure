@@ -48,7 +48,7 @@ export function snapshot(lines,items) {
       const r=manual?validate({display:manual.display,category:manual.category,attributes:{},price:manual.price,
         source:{note:manual.note},make:manual.make}):items.get(id);
       check(r && !r.display.trim().endsWith('..') && !r.template && (manual || revision===r.revision),'Master changed. Select the item again.');
-      check(makes.includes(r.make) && !used.has(r.make) && Number.isInteger(bps) && bps>=0 && bps<=10000);
+      check((!manual || makes.includes(r.make)) && !used.has(r.make) && Number.isInteger(bps) && bps>=0 && bps<=10000);
       used.add(r.make);
       const current=equivalence(r);
       if(!index) key=current;

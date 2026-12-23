@@ -2,14 +2,12 @@ import asyncio,hashlib,hmac,os,re,tempfile
 from collections import Counter
 from contextlib import asynccontextmanager
 import boto3,fitz
-from vision import read_page
+from tables import read_candidates, visual_lines
 from botocore.config import Config
 from bullmq import Queue,Worker
 from fastapi import FastAPI,HTTPException,Header
 from pymongo import MongoClient
-from extract import siemens,reconcile
 from render import export
-from vendors import pairs
 
 env=os.environ
 if not env.get('PRICE_SECRET'):
@@ -36,63 +34,78 @@ def effective_date(cover):
     return None
 
 
+def read_document_page(p, book, key):
+    # Use one unrotated coordinate space for text, selection and review image.
+    p.set_rotation(0)
+    width, height = p.rect.width, p.rect.height
+    scale = min(200/72, 3000/max(width, height))
+    pix = p.get_pixmap(matrix=fitz.Matrix(scale, scale))
+    png = pix.tobytes()
+    path = book['path']+'.'+str(p.number+1)+'.png'
+    s3.put_object(Bucket=bucket, Key=path, Body=png, ContentType='image/png')
+    lines = visual_lines(p.get_text('words'))
+    vision_image = png if len(png) <= 2900000 else pix.tobytes('jpeg', jpg_quality=85)
+    try:
+        rows, issues, status, seen = read_candidates(p, book['make'], lines, vision_image)
+    except Exception as exc:
+        # The reviewer can still inspect the original and mark missing rows.
+        rows, issues, status, seen = [], ['Extraction failed · '+type(exc).__name__], 'failed', 0
+    for r in rows:
+        r['source'].update(file=book['name'], book=book['_id'])
+        r.update(key, make=book['make'])
+    words = [list(w[:5])+[i] for i, line in enumerate(lines, 1) for w in line]
+    kind = 'table' if rows else 'check' if issues else 'other'
+    page = dict(key, page=p.number+1, path=path, kind=kind, count=len(rows), visionStatus=status,
+                visionCount=seen, issues=issues, checked=False, size=[width, height], words=words,
+                flagged=sum(bool(r['flags']) for r in rows))
+    return page, rows
+
+
 def process(book):
-    key={'plant':book['plant'],'book':book['_id']}
+    key = {'plant': book['plant'], 'book': book['_id']}
+    target = {'plant': book['plant'], '_id': book['_id']}
     with tempfile.NamedTemporaryFile() as f:
-        s3.download_fileobj(bucket,book['path'],f)
+        s3.download_fileobj(bucket, book['path'], f)
         f.seek(0)
-        digest=file_hash(f)
-        if not hmac.compare_digest(digest,book['sha256']):
+        if not hmac.compare_digest(file_hash(f), book['sha256']):
             raise ValueError('Upload checksum mismatch')
-        with fitz.open(f.name,filetype='pdf') as doc:
-            cover=doc[0].get_text()
-            date=effective_date(cover)
-            counts=Counter()
-            if not 0<len(doc)<=2000:
-                raise ValueError('Review document page count')
-            for p in doc:
-                text=p.get_text()
-                kind='cover' if not p.number else 'index' if re.search(r'(?im)^\s*(index|contents)\s*$',text) else 'table' if re.search(r'\d+\.-|\bPOR\b|\b3VJ\d|\bMRP|\bLP\b',text,re.I) else 'check'
-                if book['make']=='L&K':
-                    match=re.search(r'Lauritz Knudsen, (\d{2})\.(\d{2})\.(\d{4})',text)
-                    if match and not date:
-                        date=f'{match[3]}-{match[2]}-{match[1]}'
-                if kind=='check' and not re.search(r'\d{3,}|[A-Z]{2}\d|[0-9]\.[-]',text) and text.strip():
-                    kind='marketing'
-                if kind=='check' and re.search(r'(?i)(corporate office|contact us)',text) and not re.search(r'\bMRP|\bLP|\d+\.-',text):
-                    kind='contact'
-                scale=min(2,3000/max(p.rect.width,p.rect.height))
-                png=p.get_pixmap(matrix=fitz.Matrix(scale,scale)).tobytes()
-                path=book['path']+'.'+str(p.number+1)+'.png'
-                s3.put_object(Bucket=bucket,Key=path,Body=png,ContentType='image/png')
-                rows=[]
-                seen=[]
-                vision_status='skipped'
-                if kind in ('table','check'):
-                    rows=siemens(p) if book['make']=='Siemens' else pairs(p,book['make'])
-                    seen,vision_status=read_page(png)
-                # A vision-only result is a review hint, never an importable record.
-                remaining=Counter(r['display'] for r in rows)
-                hints=[]
-                for v in seen:
-                    if isinstance(v,dict) and isinstance(v.get('display'),str):
-                        if remaining[v['display']]>0:
-                            remaining[v['display']]-=1
-                        else:
-                            hints.append(v['display'][:100])
-                counts.update(r['code'] for r in rows)
-                reconcile(rows,seen,set())
-                for r in rows:
-                    r['source'].update(file=book['name'],book=book['_id'])
-                    r.update(key,make=book['make'])
+        with fitz.open(f.name, filetype='pdf') as doc:
+            if doc.needs_pass:
+                raise ValueError('Unlock the password-protected PDF before upload')
+            if not 0 < len(doc) <= 2000:
+                raise ValueError('Upload a PDF with 1 to 2000 pages')
+            date = None
+            counts = Counter()
+            totals = dict(pages=len(doc), processed=0, failedPages=0, rowCount=0, issues=0)
+            db.priceBooks.update_one(target, {'$set': totals})
+            for i in range(len(doc)):
+                try:
+                    p = doc[i]
+                    if not date:
+                        text = p.get_text()
+                        date = effective_date(text) if not i else None
+                        if book['make'] == 'L&K':
+                            match = re.search(r'Lauritz Knudsen, (\d{2})\.(\d{2})\.(\d{4})', text)
+                            if match and not date:
+                                date = f'{match[3]}-{match[2]}-{match[1]}'
+                    page, rows = read_document_page(p, book, key)
+                except Exception as exc:
+                    page = dict(key, page=i+1, kind='failed', checked=False, count=0,
+                                issues=['Page unavailable · '+type(exc).__name__], visionStatus='failed')
+                    rows = []
+                    totals['failedPages'] += 1
+                counts.update(r['code'] for r in rows if r['code'])
                 if rows:
                     db.priceRows.insert_many(rows)
-                db.pricePages.insert_one(dict(key,page=p.number+1,path=path,kind=kind,
-                    count=len(rows),visionStatus=vision_status,visionCount=len(seen),hints=hints,checked=False,
-                    size=list(p.rect)[2:],words=[list(w[:5]) for w in p.get_text('words',sort=True)]))
-            db.priceRows.update_many(dict(key,code={'$in':[c for c,n in counts.items() if n>1]}),
-                {'$set':{'status':'review','confidence':'uncertain'},'$addToSet':{'flags':'duplicate'}})
-            db.priceBooks.update_one({'_id':book['_id']},{'$set':dict(status='review',effective=date,pages=len(doc))})
+                db.pricePages.insert_one(page)
+                totals['processed'] += 1
+                totals['rowCount'] += len(rows)
+                totals['issues'] += len(page['issues'])
+                db.priceBooks.update_one(target, {'$set': totals})
+            db.priceRows.update_many(dict(key, code={'$in': [c for c, n in counts.items() if n > 1]}),
+                {'$set': {'status': 'review', 'confidence': 'uncertain'}, '$addToSet': {'flags': 'duplicate'}})
+            totals.update(status='review', printedEffective=date, effective=date or book.get('effective'))
+            db.priceBooks.update_one(target, {'$set': totals})
 
 
 def run(data):
@@ -109,8 +122,13 @@ def run(data):
             s3.put_object(Bucket=bucket,Key=item['path'],Body=content,
                 ContentType='application/pdf' if item['format']=='pdf' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
             collection.update_one({'_id':item['_id']},{'$set':{'status':'ready'}})
-    except Exception:
-        collection.update_one({'_id':item['_id']},{'$set':{'status':'failed'}})
+    except Exception as exc:
+        reason = 'Could not read file. Check storage and retry.'
+        if isinstance(exc, fitz.FileDataError):
+            reason = 'Invalid or corrupt PDF. Upload a readable copy.'
+        elif isinstance(exc, ValueError) and str(exc).startswith(('Unlock the', 'Upload a PDF', 'Upload checksum')):
+            reason = str(exc)
+        collection.update_one({'_id':item['_id']},{'$set':{'status':'failed', 'error': reason}})
         raise
 
 
