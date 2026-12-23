@@ -88,3 +88,11 @@
   .priceDesk section{padding:12px}
   .priceDesk .plDrop{padding:14px}
 }
+.priceDesk .pl label.catSearch{display:flex;align-items:center;gap:6px;color:var(--sub);padding:5px 12px;background:var(--bg);border-radius:12px}
+.priceDesk .catSearch input{flex:1;color:var(--ink);background:transparent;border:none}
+.priceDesk .catFilters{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin:14px 0 22px}
+.priceDesk .catFilters :is(input,select){display:block;width:100%;margin:4px 0}
+.priceDesk .catItem{padding:14px 0;border-top:1px solid var(--edge)}
+.priceDesk .catItem .plBar{padding:0}
+.priceDesk .catIdentity{flex:1 1 180px}
+.priceDesk .catHistory{background:var(--bg);border-radius:12px;padding:14px;margin-top:8px}

@@ -166,3 +166,14 @@ disables external OCR and exercises the production row reader. It checks the
 original fixture pairs, row counts on selected printed tables, Schneider header
 variants and unpriced Havells options. These are sampled checks. Do not infer
 whole-book recall from them. Keep the original PDFs outside the repository.
+
+## Catalogue rollout
+
+With the existing ERP database environment, run
+`node backend/src/modules/costing/createPriceIndexes.js` once before release.
+It creates additive indexes and can be repeated. Catalogue search is limited to
+published, active parts in the selected plant. Combine make, category, rating,
+poles and kA to narrow the 100-row pages. Search accepts literal part numbers,
+descriptions and series. History shows the proposed price alongside the prior
+price and records when the prior price was kept. Check the effective date on
+the current item. Unpriced rows remain visible for follow-up.

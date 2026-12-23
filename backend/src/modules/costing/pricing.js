@@ -33,7 +33,7 @@ export function changes(rows,old,prior) {
     diff.push({code:r.code,action,before,after,percent:before && after ? (after-before)*100/before:null});
     seen.add(r.code);
   }
-  for(const x of prior) if(!seen.has(x.code)) diff.push({code:x.code,action:'removed'});
+  for(const x of prior) if(!seen.has(x.code)) diff.push({code:x.code,action:'removed',before:x.price.paise,after:null});
   return diff;
 }
 

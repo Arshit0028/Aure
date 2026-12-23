@@ -1,7 +1,8 @@
 import {useEffect,useState,useRef} from 'react';
 import {api} from '../../api/client.js';
 import {useAuth} from '../../context/AuthContext.jsx';
-import {FileText, Calculator} from 'lucide-react';
+import {FileText, Calculator, Library} from 'lucide-react';
+import Catalogue from './Catalogue.jsx';
 import PriceLists from './PriceLists.jsx';
 import './priceDesk.css';
 
@@ -23,7 +24,7 @@ function Virtual({items,render}){
   {items.slice(offset,offset+8).map(render)}</div></div></div>;
 }
 
-function Builder({run}){
+function Builder({run,activeTab,addRef}){
  const [voltage,setV]=useState('LT'),[panel,setPanel]=useState('Panel 1'),[feeder,setF]=useState('Incomer');
  const [q,search]=useState(''),[items,set]=useState([]),[lines,update]=useState([]),[target,compare]=useState(null);
  const [make,filter]=useState(''),[offset,skip]=useState(0),[discount,rate]=useState({}),[single,select]=useState(''),[url,link]=useState('');
@@ -31,10 +32,11 @@ function Builder({run}){
  const input=useRef();
  useEffect(()=>{function key(e){if(input.current?.offsetParent&&(e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();input.current.focus()}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[]);
  useEffect(()=>{
+   if(!activeTab)return;
    let live=true;
    const timer=setTimeout(()=>run(async()=>{const data=await get('/items?'+new URLSearchParams({q,make,offset,anchor:!q&&anchor?.id||''}));if(live)set(data)}),180);
    return()=>{live=false;clearTimeout(timer)};
- },[q,make,offset,anchor?.id]);
+ },[q,make,offset,anchor?.id,activeTab]);
 
  const identical=r=>anchor?.equivalence_key && anchor.equivalence_key===r.equivalence_key;
  function add(r){
@@ -45,6 +47,7 @@ function Builder({run}){
     patch(target,{cells:[...lines[target].cells,cell]});compare(null);
    }else update([...lines,{panel,feeder,qty:1,cells:[cell]}]);
  }
+ useEffect(()=>{addRef.current=add});
  function patch(i,data){update(lines.map((l,k)=>i===k?{...l,...data}:l))}
  useEffect(()=>{link('');if(single&&!lines.some(l=>l.cells.some(c=>c.make===single)))select('')},[lines,voltage,single]);
  const active=[...new Set(lines.flatMap(l=>l.cells.map(c=>c.make)))];
@@ -94,18 +97,22 @@ function Builder({run}){
 
 export default function PriceDesk(){
  const {can}=useAuth();
- const [admin,view]=useState(false),[error,warn]=useState(''),[busy,setBusy]=useState(0);
+ const [tab,view]=useState('quotes'),[error,warn]=useState(''),[busy,setBusy]=useState(0);
  async function run(fn){setBusy(v=>v+1);try{await fn()}catch(e){warn(e.response?.data?.error?.message||e.message)}finally{setBusy(v=>v-1)}}
+ const addRef=useRef();
+ const admin=tab==='books';
  const [visited,show]=useState(false);
  return <div className="priceDesk">
   <nav aria-label="Panel quotations">
-    {can('costing.import')&&<button aria-pressed={admin} onClick={()=>{show(true);view(true)}}><FileText size={17}/> Price lists</button>}
-    <button aria-pressed={!admin} onClick={()=>view(false)}><Calculator size={17}/> Builder</button>
+    {can('costing.import')&&<button aria-pressed={admin} onClick={()=>{show(true);view('books')}}><FileText size={17}/> Price lists</button>}
+    <button aria-pressed={tab==='catalogue'} onClick={()=>view('catalogue')}><Library size={17}/> Catalogue</button>
+    <button aria-pressed={tab==='quotes'} onClick={()=>view('quotes')}><Calculator size={17}/> Builder</button>
     {busy>0&&<small role="status">Working…</small>}
   </nav>
   <div className="plContent">
     {error&&<p role="alert" onClick={()=>warn('')}>{error} ×</p>}
-    <div hidden={admin}><Builder run={run}/></div>
+    <div hidden={tab!=='quotes'}><Builder run={run} activeTab={tab==='quotes'} addRef={addRef}/></div>
+    {tab==='catalogue'&&<Catalogue get={get} price={price} amount={amount} onAdd={r=>run(()=>{addRef.current(r);view('quotes')})}/>}
     {visited&&can('costing.import')&&<div hidden={!admin}><PriceLists makes={makes} Virtual={Virtual}/></div>}
   </div>
  </div>

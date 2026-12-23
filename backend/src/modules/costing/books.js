@@ -1,3 +1,4 @@
+import {catalogueFilter, itemProjection, pageOffset, priceHistory} from './catalogue.js';
 import mongoose from 'mongoose';
 import {randomUUID} from 'node:crypto';
 import {Router,json} from 'express';
@@ -183,14 +184,18 @@ export function books(can){
     await audit('publish',{book:p.book,token,decisions:b.decisions},session);
     return true;
   }));
+  route('get','/items/history',false,priceHistory);
+  route('get','/items/filters',false,async({col,plant})=>{
+    const items=col('Items');
+    const filter=catalogueFilter(plant,{});
+    const [makes,categories]=await Promise.all(['make','category'].map(k=>items.distinct(k,filter)));
+    return {makes:makes.sort(),categories:categories.sort()};
+  });
   route('get','/items',false,async({col,plant,q})=>{
-    const term=String(q.q||'').slice(0,64).replace(/[^a-z0-9]/gi,'');
-    const regex=new RegExp(term,'i');
-    const filter={plant,active:true,template:{$ne:true},$or:[{code:regex},{category:regex}]};
-    if(q.make) filter.make=String(q.make);
-    if(q.key) filter.equivalence_key=String(q.key);
+    const filter=catalogueFilter(plant,q);
+    const offset=pageOffset(q);
     if(q.anchor){
-      const anchor=await col('Items').findOne({plant,active:true,_id:String(q.anchor)});
+      const anchor=await col('Items').findOne({...catalogueFilter(plant,{}),_id:String(q.anchor)});
       check(anchor);
       filter.category=anchor.category;
       filter.make=q.make?String(q.make):{$ne:anchor.make};
@@ -199,9 +204,9 @@ export function books(can){
       return col('Items').aggregate([{$match:filter},{$addFields:{
         matchScore:score.length?{$sum:score}:0,
         exact:anchor.equivalence_key?{$eq:['$equivalence_key',{$literal:anchor.equivalence_key}]}:false
-      }},{$sort:{exact:-1,matchScore:-1,_id:1}},{$skip:Math.max(0,Number(q.offset)||0)},{$limit:100}]).toArray();
+      }},{$sort:{exact:-1,matchScore:-1,_id:1}},{$skip:offset},{$limit:100},{$project:itemProjection}]).toArray();
     }
-    return col('Items').find(filter).sort({_id:1}).skip(Math.max(0,Number(q.offset)||0)).limit(100).toArray();
+    return col('Items').find(filter,{projection:itemProjection}).sort({_id:1}).skip(offset).limit(100).toArray();
   });
   route('post','/quotes',false,async({col,plant,actor,b,audit})=>{
     check(['HT','LT'].includes(b.voltage) && Array.isArray(b.lines));
