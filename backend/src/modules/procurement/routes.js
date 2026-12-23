@@ -144,6 +144,16 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.post('/grns/from-gate-entry', can('receive'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).grnFromGateEntry({ gateEntryNumber: req.body?.gateEntryNumber, warehouse: req.body?.warehouse, lines: req.body?.lines, actor: req.user })))));
 
   /* ---- Vendor bills from posted GRNs, PO–GRN–invoice matched ---- */
+  const handoff=()=>import('../../services/procurement/accountsHandoff.js');
+  r.get('/vendor-bills/eligible-orders',can('matchRead'),run(async(req,res)=>
+    res.json(envelope(await (await desk()).billableOrders(req.query.q)))));
+  r.get('/vendor-bills/inbox',requirePermission('accounts.read'),run(async(req,res)=>
+    res.json(envelope(await (await handoff()).accountsInbox()))));
+  r.get('/vendor-bills/:id/accounts',can('billCreate'),run(async(req,res)=>
+    res.json(envelope(await (await handoff()).handoffInfo(req.params.id)))));
+  r.post('/vendor-bills/:id/accounts',can('billCreate'),json,run(async(req,res)=>
+    res.json(envelope(await (await handoff()).handoffBill(req.params.id,req.user,req.body?.email===true)))));
+
   r.get('/purchase-orders/:id/billable', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).billableReceipts(req.params.id)))));
   r.post('/vendor-bills/from-receipts', can('billCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).billFromReceipts({ ...(req.body || {}), actor: req.user })))));
   r.post('/vendor-bills/:id/match', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).matchBill(req.params.id)))));

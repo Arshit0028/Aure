@@ -28,7 +28,55 @@ import "../../styles/procurement.css";
  */
 export default function VendorBill() {
   const { id } = useParams();
-  return id && id !== "new" ? <BillDetail id={id} /> : <NewBill />;
+  const [params] = useSearchParams();
+  const match = params.get("match");
+  if (id && id !== "new") return <BillDetail key={id} id={id} />;
+  return match ? <MatchedDraft key={match} id={match} /> : <NewBill />;
+}
+
+function MatchedDraft({id}) {
+  const navigate = useNavigate();
+  const {data,error} = useResource("/procurement/invoice-matches/"+id);
+  const [busy,setBusy] = useState(false);
+  const [failure,fail] = useState("");
+  const m=data?.match;
+  if(error) return <p role="alert">{errText(error)}</p>;
+  if(!m) return <TableSkeleton rows={3} cols={2}/>;
+  async function create(){
+    setBusy(true);
+    try {
+      const result=await P2P.billFromReceipts({matchId:id});
+      navigate("/purchase/bills/"+result.data._id,{replace:true});
+    } catch(e){fail(errText(e));setBusy(false)}
+  }
+  return <Panel title={"Vendor bill · "+m.poNumber}>
+    <Link to={"/purchase/orders/"+idOf(m.purchaseOrder)}>Review purchase order</Link>
+    <h3>{m.number} · Invoice {m.invoiceNo} · {fmtDate(m.invoiceDate)}</h3>
+    <p>{m.lines.length} lines · Freight {fmtMoney(m.freight)} · Other charges {fmtMoney(m.otherCharges)} · GST {fmtMoney(m.taxTotal)}</p>
+    <p>Printed {fmtMoney(m.invoiceTotal)} · Calculated on match {fmtMoney(m.computedTotal)}</p>
+    {m.exceptions?.map((i,n)=><p key={n}>{i.message}</p>)}
+    <p>Only allocated, accepted stock can be billed. Accounts must clear bill exceptions before posting.</p>
+    {failure && <p role="alert">{failure}</p>}
+    {m.vendorBill ? <Link to={"/purchase/bills/"+idOf(m.vendorBill)}>Open vendor bill</Link> :
+      <button className="btn btn--primary" disabled={busy||!["MATCHED","APPROVED"].includes(m.status)} onClick={create}>Create draft from match</button>}
+  </Panel>;
+}
+
+function Accounts({id,busy,act}) {
+  const path="/procurement/vendor-bills/"+id+"/accounts";
+  const {data,error,reload}=useResource(path);
+  if(error) return <p role="alert">{errText(error)}</p>;
+  if(!data) return null;
+  const send=email=>{
+    if(email&&!window.confirm("Email this bill summary to "+data.recipient+" through the mail centre?")) return;
+    act(async()=>{try{await post(path,{email},{silent:true})}finally{reload()}},email?"Emailed Accounts":"Sent to Accounts for review");
+  };
+  return <Panel title="Accounts review">
+    {data.sentAt?<p>Forwarded {fmtDate(data.sentAt)}</p>:<button className="btn" disabled={busy} onClick={()=>send(false)}>Send to Accounts</button>}
+    {data.mailedAt?<p>Emailed {fmtDate(data.mailedAt)}</p>:data.recipient?
+      <button className="btn" disabled={busy} onClick={()=>send(true)}>Email Accounts · {data.recipient}</button>:
+      <p className="muted">Ask your administrator to configure this plant’s Accounts email. You can still forward in the ERP.</p>}
+  </Panel>;
 }
 
 function NewBill() {
@@ -45,25 +93,37 @@ function NewBill() {
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
 
+  const [query,search]=useState("");
+  const [listError,listFail]=useState("");
+  const [matches,setMatches]=useState([]);
   useEffect(() => {
-    get("/purchase/orders", { limit: 200, sort: "-date" }, { silent: true })
-      .then((r) => setOrders((r.data || []).filter((o) => ["PARTIAL", "RECEIVED"].includes(o.receiptStatus) && o.billingStatus !== "BILLED" && !["CANCELLED", "REJECTED", "DRAFT"].includes(o.status))))
-      .catch(() => setOrders([]));
-  }, []);
+    let current=true;
+    setOrders(null);listFail("");
+    const timer=setTimeout(()=>get("/procurement/vendor-bills/eligible-orders",{q:query},{silent:true})
+      .then(r=>{if(current)setOrders(r.data)})
+      .catch(e=>{if(current)listFail(errText(e))}),250);
+    return ()=>{current=false;clearTimeout(timer)};
+  }, [query]);
   useEffect(() => {
-    setPo(null); setReceipts(null); setQty({}); setRate({}); setErr(null);
+    setPo(null); setReceipts(null); setQty({}); setRate({}); setErr(null);setMatches([]);
     if (!poId) return;
-    Promise.all([get(`/purchase/orders/${poId}`, undefined, { silent: true }), P2P.billable(poId)]).then(([a, b]) => {
+    let current=true;
+    Promise.all([get(`/purchase/orders/${poId}`, undefined, { silent: true }), P2P.billable(poId),
+      get("/procurement/invoice-matches",{purchaseOrder:poId,status:"APPROVED,MATCHED,ON_HOLD",limit:500},{silent:true})]).then(([a,b,c]) => {
+      if(!current)return;
+      setMatches(c.data);
+      const reserved=new Set(c.data.flatMap(m=>m.lines.flatMap(l=>l.allocations.map(x=>idOf(x.grnLine)))));
       setPo(a.data);
       setReceipts(b.data || []);
       const q = {}; const rt = {};
       for (const g of b.data || []) for (const l of g.lines) {
-        if (l.billable > 0) q[idOf(l._id)] = String(l.billable);
+        if (l.billable > 0 && !reserved.has(idOf(l._id))) q[idOf(l._id)] = String(l.billable);
         const pl = (a.data?.lines || []).find((x) => idOf(x._id) === idOf(l.purchaseOrderLine)) || (a.data?.lines || []).find((x) => idOf(x.item) === idOf(l.item));
         rt[idOf(l._id)] = String(pl?.rate ?? "");
       }
       setQty(q); setRate(rt);
-    }).catch((e) => setErr(errText(e)));
+    }).catch((e) => {if(current)setErr(errText(e))});
+    return ()=>{current=false};
   }, [poId]);
 
   const poLineOf = (l) => (po?.lines || []).find((x) => idOf(x._id) === idOf(l.purchaseOrderLine)) || (po?.lines || []).find((x) => idOf(x.item) === idOf(l.item));
@@ -107,13 +167,19 @@ function NewBill() {
       <div className="pc-grid">
         <div className="stack">
           <Panel title="Purchase order">
+            <TextInput aria-label="Search PO number" placeholder="Search PO number" value={query} onChange={e=>search(e.target.value)}/>
+            {listError && <p role="alert">{listError}</p>}
+            {orders?.length===0 && <p>No outstanding receipts found. Check the plant, PO number and posted GRN.</p>}
             <Field label="PO with received, unbilled goods *">
               <select className="select" aria-label="Purchase order" value={poId} onChange={(e) => setPoId(e.target.value)}>
                 <option value="">{orders ? "Choose…" : "Loading…"}</option>
-                {(orders || []).map((o) => <option key={o._id} value={o._id}>{o.number} — {o.supplier?.name} ({String(o.billingStatus || "").toLowerCase().replace("_", " ")})</option>)}
+                {(orders || []).map((o) => <option key={o._id} value={o._id}>{o.number} — {o.supplier?.name}</option>)}
                 {poId && orders && !orders.some((o) => o._id === poId) && <option value={poId}>{po?.number || poId}</option>}
               </select>
             </Field>
+            {matches.map(m=><p key={m._id}>Invoice {m.invoiceNo} · {m.status} · {m.vendorBill?
+              <Link to={"/purchase/bills/"+idOf(m.vendorBill)}>Open vendor bill</Link>:m.status==="ON_HOLD"?
+              <Link to={"/purchase/orders/"+poId}>Resolve hold</Link>:<Link to={"/purchase/bills/new?match="+m._id}>Create bill from match</Link>}</p>)}
             {po && <p className="muted" style={{ margin: 0 }}>{po.supplier?.name} · {po.supplyType === "INTRA" ? "CGST + SGST" : po.supplyType === "INTER" ? "IGST" : "GST"} · PO total {fmtMoney(po.grandTotal)}</p>}
           </Panel>
           <Panel title="Received and accepted, not yet billed" padded={false}>
@@ -230,6 +296,7 @@ function BillDetail({ id }) {
         <div className="pc-kpi is-liability"><div className="pc-kpi__label">Outstanding</div><div className="pc-kpi__value">{fmtMoney(bill.outstanding)}</div></div>
       </div>
 
+      {["DRAFT","PENDING_APPROVAL","APPROVED"].includes(bill.status) && can("purchase.create","accounts.create") && <Accounts id={id} busy={busy} act={act}/>}
       <Panel title="Lines" padded={false}>
         <div className="table-wrap"><table className="grid-table dsk-table">
           <thead><tr><th>Item / receipt</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Taxable</th><th className="num">GST</th><th className="num">Total</th></tr></thead>

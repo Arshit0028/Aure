@@ -483,6 +483,11 @@ export const VendorBill = model(
   "VendorBill",
   makeSchema({
     number: { type: String, unique: true, required: true },
+    sourceMatch: {type:Schema.Types.ObjectId,ref:'SupplierInvoiceMatch',immutable:true},
+    accountsSentAt: Date,
+    accountsSentBy: {type:Schema.Types.ObjectId,ref:'User'},
+    accountsMailedAt: Date,
+    accountsMailPending: Date,
     supplierBillNo: String,
     supplierBillDate: Date,
     supplier: {

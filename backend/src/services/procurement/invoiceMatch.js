@@ -278,7 +278,8 @@ export async function cancelMatch({ id, reason, actor }) {
   if (m.status === 'BOOKED') throw conflict(`${m.number} is booked against vendor bill ${m.vendorBillNumber || ''}. Reverse the bill in accounts first.`, 'BOOKED');
   const why = String(reason || '').trim();
   if (why.length < 5) throw bad('Give a reason for cancelling.', 'REASON_REQUIRED');
-  await SupplierInvoiceMatch.updateOne({ _id: m._id, status: { $ne: 'CANCELLED' } }, { $set: { status: 'CANCELLED', active: false, cancelledAt: new Date(), cancelledBy: actor?._id, cancelReason: why.slice(0, 500) } });
+  const cancelled=await SupplierInvoiceMatch.updateOne({ _id: m._id, vendorBill:null,status:m.status }, { $set: { status: 'CANCELLED', active: false, cancelledAt: new Date(), cancelledBy: actor?._id, cancelReason: why.slice(0, 500) } });
+  if(!cancelled.modifiedCount) throw conflict('Cancel the linked draft bill first or refresh this match.', 'BILL_LINKED');
   await audit({ action: 'UPDATE', entityType: 'PurchaseOrder', entityId: m.purchaseOrder, entityNumber: m.poNumber, actor, message: `Invoice match ${m.number} (${m.invoiceNo}) cancelled: ${why}` });
   await reconcilePurchaseOrder(m.purchaseOrder);
   return getMatch(m._id);
@@ -293,12 +294,16 @@ export async function linkVendorBill({ id, vendorBillId, actor }) {
   if (!isId(vendorBillId)) throw notFound('Vendor bill not found.');
   const bill = await VB.findById(vendorBillId).lean();
   if (!bill) throw notFound('Vendor bill not found.');
+  if(S(bill.purchaseOrder)!==S(m.purchaseOrder) || invoiceKey(bill.supplierBillNo)!==m.invoiceKey ||
+     !['POSTED','PARTIAL','CLOSED','COMPLETED'].includes(bill.status))
+    throw conflict('Select the posted bill for this PO and invoice.', 'BILL_MISMATCH');
   if (S(bill.supplier) !== S(m.supplier)) throw conflict('That vendor bill is for a different supplier.', 'SUPPLIER_MISMATCH');
   const billTotal = Number(bill.grandTotal ?? bill.total ?? bill.amount ?? NaN);
   if (!Number.isFinite(billTotal) || Math.abs(billTotal - m.invoiceTotal) > 1) throw conflict(`The bill total (₹${Number.isFinite(billTotal) ? billTotal : '?'}) does not equal the matched invoice (₹${m.invoiceTotal}).`, 'AMOUNT_MISMATCH');
   const taken = await SupplierInvoiceMatch.exists({ vendorBill: bill._id, active: true, _id: { $ne: m._id } });
   if (taken) throw conflict('That vendor bill is already linked to another invoice match.', 'BILL_TAKEN');
-  await SupplierInvoiceMatch.updateOne({ _id: m._id }, { $set: { status: 'BOOKED', vendorBill: bill._id, vendorBillNumber: bill.number, bookedAt: new Date(), bookedBy: actor?._id } });
+  const linked=await SupplierInvoiceMatch.updateOne({ _id: m._id, vendorBill:null,status:m.status }, { $set: { status: 'BOOKED', vendorBill: bill._id, vendorBillNumber: bill.number, bookedAt: new Date(), bookedBy: actor?._id } });
+  if(!linked.modifiedCount) throw conflict('This invoice already has a bill.', 'BILL_LINKED');
   await audit({ action: 'UPDATE', entityType: 'PurchaseOrder', entityId: m.purchaseOrder, entityNumber: m.poNumber, actor, message: `Invoice ${m.invoiceNo} booked as vendor bill ${bill.number}` });
   return getMatch(m._id);
 }

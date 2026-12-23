@@ -310,7 +310,8 @@ export async function reconcilePurchaseOrder(poId) {
   const $set = {};
   const receiptStatus = p.receiptState === 'RECEIVED' ? 'RECEIVED' : (p.lines.some((l) => l.accepted > 0) ? 'PARTIAL' : 'NOT_RECEIVED');
   if (po.receiptStatus !== receiptStatus) $set.receiptStatus = receiptStatus;
-  const billingStatus = p.billingState;
+  // Matches reserve quantities for reconciliation but only posted bills are liabilities.
+  const billingStatus = computePosition({po,grns:facts[1],closures:facts[2],bills:facts[4],tolerance:tolerancePct()}).billingState;
   if (po.billingStatus !== billingStatus) $set.billingStatus = billingStatus;
 
   if (!['DRAFT', 'PENDING_APPROVAL', 'REJECTED', 'CANCELLED'].includes(po.status)) {

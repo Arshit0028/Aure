@@ -111,6 +111,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
       />
 
       {above}
+      {resourceKey==="vendorBills" && can("accounts.read") && <AccountsInbox/>}
 
       {config.groupTabs && (
         <GroupTabs value={query.materialGroup} onChange={(g) => setQuery({ ...query, materialGroup: g || undefined, page: 1 })} />
@@ -399,3 +400,19 @@ function ItemCodeField({ field, value, group, onChange }) {
   );
 }
 
+
+function AccountsInbox(){
+  const [open,setOpen]=useState(false);
+  return <details className="card" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Forwarded to Accounts · latest 100 open bills</summary>
+    {open && <ForwardedBills/>}
+  </details>;
+}
+
+function ForwardedBills(){
+  const {data,error,loading}=useResource("/procurement/vendor-bills/inbox",undefined,{live:["VendorBill"]});
+  if(error)return <p role="alert">{error.message}</p>;
+  if(loading)return <p>Loading bills…</p>;
+  if(!data?.length)return <p>No open bills forwarded.</p>;
+  return data.map(b=><p key={b._id}><Link to={"/purchase/bills/"+b._id}>{b.number} · {b.supplier?.name} · {b.supplierBillNo}</Link> · {b.match?.status}</p>);
+}

@@ -24,7 +24,7 @@ const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit"
 const today = () => new Date().toISOString().slice(0, 10);
 const STATE = {
   OPEN: ["Not received", "p2p-chip--muted"], PARTIAL: ["Partly received", "p2p-chip--warn"], RECEIVED: ["Fully received", "p2p-chip--ok"],
-  SHORT_CLOSED: ["Short-closed", "p2p-chip--info"], NOT_BILLED: ["Not invoiced", "p2p-chip--muted"], BILLED: ["Fully invoiced", "p2p-chip--ok"],
+  SHORT_CLOSED: ["Short-closed", "p2p-chip--info"], NOT_BILLED: ["Not invoiced", "p2p-chip--muted"], BILLED: ["Fully matched", "p2p-chip--ok"],
   MATCHED: ["Matched", "p2p-chip--ok"], ON_HOLD: ["On hold", "p2p-chip--bad"], APPROVED: ["Hold approved", "p2p-chip--warn"], BOOKED: ["Booked", "p2p-chip--ok"], CANCELLED: ["Cancelled", "p2p-chip--muted"],
 };
 /* Billing shares PARTIAL with receipt; `billing` gives it its own words. */
@@ -394,7 +394,7 @@ export function PoInvoiceMatching({ poId, onChanged, position }) {
         {mayMatch && !form && billable.length > 0 && <button type="button" className="btn btn--primary btn--sm" onClick={start}>Match an invoice</button>}
       </div>
       <div className="card__body">
-        {!billable.length && !form && <p className="p2p-muted">{p?.totals?.accepted ? "Everything received has been invoiced." : "Invoices are matched once goods are received and the GRN is posted."}</p>}
+        {!billable.length && !form && <p className="p2p-muted">{p?.totals?.accepted ? "All accepted quantities are matched. Check the linked vendor bill and posting status below." : "Invoices are matched once goods are received and the GRN is posted."}</p>}
 
         {form && (
           <div className="p2p-box">
@@ -465,8 +465,11 @@ export function PoInvoiceMatching({ poId, onChanged, position }) {
                 {m.cancelReason && <div className="p2p-muted">Cancelled: {m.cancelReason}</div>}
                 <div className="p2p-row">
                   {m.status === "ON_HOLD" && mayApprove && <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAction({ kind: "approve", match: m, text: "" })}>Approve hold</button>}
-                  {["MATCHED", "APPROVED"].includes(m.status) && mayBook && <button type="button" className="btn btn--ghost btn--sm" onClick={() => openBook(m)}>Link vendor bill</button>}
-                  {!["CANCELLED", "BOOKED"].includes(m.status) && mayApprove && <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAction({ kind: "cancel", match: m, text: "" })}><XCircle size={13} /> Cancel</button>}
+                  {m.vendorBill && <Link className="btn btn--sm" to={`/purchase/bills/${m.vendorBill}`}>Open vendor bill</Link>}
+                  {!m.vendorBill && ["MATCHED","APPROVED"].includes(m.status) && can("purchase.create","accounts.create") &&
+                    <Link className="btn btn-signal btn--sm" to={`/purchase/bills/new?po=${poId}&match=${m._id}`}>Create vendor bill</Link>}
+                  {!m.vendorBill && ["MATCHED", "APPROVED"].includes(m.status) && mayBook && <button type="button" className="btn btn--ghost btn--sm" onClick={() => openBook(m)}>Link vendor bill</button>}
+                  {!m.vendorBill && !["CANCELLED", "BOOKED"].includes(m.status) && mayApprove && <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAction({ kind: "cancel", match: m, text: "" })}><XCircle size={13} /> Cancel</button>}
                 </div>
                 {action?.match._id === m._id && (
                   <div className="p2p-box">
