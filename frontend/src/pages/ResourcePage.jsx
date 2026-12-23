@@ -1,3 +1,4 @@
+import GstinLookup from '../components/GstinLookup.jsx';
 import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from 'react';
 import { GroupTabs } from '../components/GroupTabs.jsx';
@@ -240,6 +241,7 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
       {readOnly && <p className="muted" style={{ marginTop: 0 }}>View only — you do not have permission to change this.</p>}
       {record && config.recordExtra?.(record)}
       <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {config.url==="/masters/suppliers"&&!readOnly&&<GstinLookup value={values.gstin} update={setValues} initial={record?.gstin}/>}
         <div className="field-row">
           {config.form.filter((f) => !(record?._id && f.createOnly)).map((f) => (
             <FormField key={f.name} field={{ ...f, locked: Boolean(record?._id && f.lockOnEdit) }} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />

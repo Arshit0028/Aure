@@ -86,6 +86,11 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   const can = (k) => requirePermission(...P[k]);
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   r.use(authenticate);
+  r.post('/gstin', requirePermission('sales.create','sales.update','purchase.create','purchase.update','admin.create','admin.update'), json,
+    run(async(req,res)=>{
+      const {lookupGstin}=await import('../../services/gstinLookup.js');
+      res.set('Cache-Control','no-store').json(envelope(await lookupGstin(req.body?.gstin)));
+    }));
 
   r.get('/purchase-orders/open', can('gateRead'), run(async (req, res) => res.json(envelope(await receiving.openOrdersForGate(req.query)))));
   r.get('/purchase-orders/:id/position', can('read'), run(async (req, res) => {
