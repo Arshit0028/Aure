@@ -198,7 +198,7 @@ test('invoice for 10 is held; maker cannot approve; corrected invoice for 9 matc
   const { position } = await positionOf(PO_ID);
   assert.equal(position.totals.grni, 0, 'everything received is invoiced');
   assert.equal(position.billingState, 'BILLED');
-  assert.equal(store.po[0].billingStatus, 'BILLED');
+  assert.equal(store.po[0].billingStatus, 'NOT_BILLED', 'fully matched is still unbooked until a vendor bill posts');
 
   const report = await matching.grirReport({ onlyOpen: false });
   assert.equal(report.rows[0].received, 900);

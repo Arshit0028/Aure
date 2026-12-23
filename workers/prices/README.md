@@ -15,7 +15,7 @@ reimporting identical bytes in the same plant. No price data is seeded.
 2. The reader groups PDF words into visual lines. It handles explicitly
    labelled columns, repeated reference/price pairs, pole matrices and the
    existing vendor layouts. Check merged headings and note scope manually.
-   Scans and ambiguous pages can use one image per request. With OCR disabled
+   With OCR enabled, scans and all detected price pages use independent image reads. With OCR disabled
    the image remains available for manual review. OCR lines are approximate
    positions among transcribed rows. Low confidence and OCR disagreement
    never replace a text price.

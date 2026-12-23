@@ -1,3 +1,4 @@
+import GstinLookup from '../components/GstinLookup.jsx';
 import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from 'react';
 import { GroupTabs } from '../components/GroupTabs.jsx';
@@ -111,6 +112,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
       />
 
       {above}
+      {resourceKey==="vendorBills" && can("accounts.read") && <AccountsInbox/>}
 
       {config.groupTabs && (
         <GroupTabs value={query.materialGroup} onChange={(g) => setQuery({ ...query, materialGroup: g || undefined, page: 1 })} />
@@ -239,6 +241,7 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
       {readOnly && <p className="muted" style={{ marginTop: 0 }}>View only — you do not have permission to change this.</p>}
       {record && config.recordExtra?.(record)}
       <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {config.url==="/masters/suppliers"&&!readOnly&&<GstinLookup value={values.gstin} update={setValues} initial={record?.gstin}/>}
         <div className="field-row">
           {config.form.filter((f) => !(record?._id && f.createOnly)).map((f) => (
             <FormField key={f.name} field={{ ...f, locked: Boolean(record?._id && f.lockOnEdit) }} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />
@@ -399,3 +402,19 @@ function ItemCodeField({ field, value, group, onChange }) {
   );
 }
 
+
+function AccountsInbox(){
+  const [open,setOpen]=useState(false);
+  return <details className="card" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Forwarded to Accounts · latest 100 open bills</summary>
+    {open && <ForwardedBills/>}
+  </details>;
+}
+
+function ForwardedBills(){
+  const {data,error,loading}=useResource("/procurement/vendor-bills/inbox",undefined,{live:["VendorBill"]});
+  if(error)return <p role="alert">{error.message}</p>;
+  if(loading)return <p>Loading bills…</p>;
+  if(!data?.length)return <p>No open bills forwarded.</p>;
+  return data.map(b=><p key={b._id}><Link to={"/purchase/bills/"+b._id}>{b.number} · {b.supplier?.name} · {b.supplierBillNo}</Link> · {b.match?.status}</p>);
+}

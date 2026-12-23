@@ -7,7 +7,7 @@ import {api, getWorkingPlant} from '../../api/client.js';
 
 const base='/costing/pricing';
 const get=async path=>(await api.get(base+path)).data.data;
-const post=async (path,data)=>(await api.post(base+path,data)).data.data;
+const post=async (path,data)=>(await api.post(base+path,data,{silent:true})).data.data;
 const message=e=>e.response?.data?.error?.message || e.message;
 const statuses={pending:'Waiting for PDF',queued:'Queued',processing:'Reading',review:'Review',published:'Published',failed:'Failed',superseded:'Replaced'};
 const variants={rating:'Rating (A)',poles:'Poles',kA:'Breaking (kA)',voltage:'Voltage (V)',type:'Type',curve:'Curve'};
@@ -38,6 +38,7 @@ function put(url,file,progress){
 function Uploads({refresh,makes}){
   const [files,set]=useState([]),[sending,busy]=useState(false);
   const picker=useRef(null);
+  const [notice,report]=useState("");
   function add(list){
     if(sending)return;
     const additions=Array.from(list,file=>({
@@ -51,8 +52,12 @@ function Uploads({refresh,makes}){
   }
   async function upload(e){
     e.preventDefault();
-    busy(true);
+    busy(true);report("Checking the price service…");
     try{
+      failIfMoved(files[0].plant);
+      const {data}=await api.post(base+'/readiness',{},{silent:true});
+      if(!data.data?.ready)throw Error('Price service is not ready. Retry before uploading.');
+      report(data.data.vision?'':'Independent OCR is not configured. Check each row manually before publishing.');
       // One file at a time bounds hashing memory and isolates failures within the batch.
       for(const {key,file,plant,make,listName,effective} of files){
         const update=status=>patch(key,{status,error:''});
@@ -77,7 +82,7 @@ function Uploads({refresh,makes}){
           await refresh(result.duplicate?'This PDF is already in your lists.':'');
         }catch(err){patch(key,{status:'',error:message(err)})}
       }
-    }finally{busy(false)}
+    }catch(err){report(message(err))}finally{busy(false)}
   }
   return <section className="plUpload">
     <div className="plDrop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();add(e.dataTransfer.files)}}>
@@ -87,6 +92,7 @@ function Uploads({refresh,makes}){
         onChange={e=>{add(e.target.files);e.target.value=''}}/>
       <button type="button" className="primary" disabled={sending} onClick={()=>picker.current.click()}><Plus size={16}/> Choose PDFs</button>
     </div>
+    {notice&&<p role="status" className="plWarn">{notice}</p>}
     {!!files.length&&<form onSubmit={upload}>
       <datalist id="plMakes">{makes.map(m=><option key={m} value={m}/>)}</datalist>
       {files.map(({key,file,make,listName,effective,error,status})=><div className="plFile" key={key}>
@@ -96,7 +102,7 @@ function Uploads({refresh,makes}){
         <label>Effective date<input type="date" required value={effective} disabled={sending} onChange={e=>patch(key,{effective:e.target.value})}/></label>
         <button type="button" disabled={sending} aria-label={'Remove '+file.name} onClick={()=>set(old=>old.filter(f=>f.key!==key))}><X size={15}/></button>
       </div>)}
-      <div className="plBar"><small>Use the same list name for replacement editions. Scans and complex pages may go to the configured OCR provider.</small>
+      <div className="plBar"><small>Use the same list name for replacement editions. Use the printed effective date. Price pages may go to the configured OCR provider.</small>
         <button disabled={sending} className="primary">{sending?'Uploading…':'Upload and read ('+files.length+')'}</button>
       </div>
     </form>}

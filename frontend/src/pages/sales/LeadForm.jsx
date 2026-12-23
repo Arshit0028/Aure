@@ -1,3 +1,4 @@
+import GstinLookup from '../../components/GstinLookup.jsx';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { leadsApi, fetchReference } from '../../api/salesApi.js';
@@ -32,6 +33,7 @@ export default function LeadForm() {
     shippingAddress: blankAddress(),
     differentDelivery: false
   });
+  const [original,setOriginal]=useState("");
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
@@ -46,6 +48,7 @@ export default function LeadForm() {
     leadsApi.get(id)
       .then((res) => {
         const lead = res.data;
+        setOriginal(lead.gstin||"");
         setForm({
           ...form,
           ...lead,
@@ -172,6 +175,7 @@ export default function LeadForm() {
               <span>GSTIN</span>
               <input className="mono" value={form.gstin || ''} onChange={set('gstin')} placeholder="Optional" />
             </label>
+            <GstinLookup value={form.gstin} update={setForm} initial={original} lead/>
           </div>
         </section>
 

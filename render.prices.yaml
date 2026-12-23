@@ -1,0 +1,28 @@
+# Optional private worker for the existing aure-erp API in the same region.
+# Copy the generated secret to the API. Keep the bucket private.
+services:
+  - type: pserv
+    name: aure-prices
+    runtime: docker
+    region: singapore
+    plan: standard
+    dockerfilePath: ./workers/prices/Dockerfile
+    dockerContext: ./workers/prices
+    autoDeploy: false
+    envVars:
+      - key: PRICE_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: PRICE_BUCKET
+        sync: false
+      - key: AWS_DEFAULT_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: PRICE_AI_PROVIDER
+        value: "off"

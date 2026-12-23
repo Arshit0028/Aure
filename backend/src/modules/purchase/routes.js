@@ -375,12 +375,18 @@ router.use('/grns', crudRouter({
 
 /* --------------------------------- Vendor bills -------------------------------- */
 
+function protectBillWorkflow(payload) {
+  if (Object.keys(payload).some(k=>/^(sourceMatch|grnLinks|accountsSentAt|accountsSentBy|accountsMailedAt|accountsMailPending|match)(\.|$)/.test(k)))
+    throw conflict('Use the bill workflow for matching and Accounts review.');
+}
 router.use('/bills', crudRouter({
+  access: {read:['purchase.read','accounts.read']},
   model: VendorBill, module: 'purchase', entityType: 'VendorBill',
   searchable: ['number', 'supplierBillNo'], filters: ['supplier', 'status', 'purchaseOrder'],
   populate: [{ path: 'supplier', select: 'code name gstin' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
+    protectBillWorkflow(payload);
     /* The same supplier invoice booked twice is a double payment waiting to happen. */
     const billNo = String(payload.supplierBillNo || '').trim();
     if (billNo && payload.supplier) {
@@ -391,7 +397,11 @@ router.use('/bills', crudRouter({
     computeTotals(payload);
     payload.outstanding = payload.grandTotal;
   },
-  beforeUpdate: draftsOnly('Vendor bill'),
+  beforeUpdate: async (doc,payload)=>{
+    await draftsOnly('Vendor bill')(doc);
+    protectBillWorkflow(payload);
+    if(doc.sourceMatch || doc.accountsSentAt || doc.grns?.length) throw conflict('Cancel this receipt or forwarded bill and create a corrected draft.');
+  },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await VendorBill.findById(req.params.id);
@@ -414,7 +424,7 @@ router.use('/bills', crudRouter({
           throw conflict('AI-extracted bills must be reviewed and confirmed by a person before posting');
         }
         /* PO–GRN–invoice match, re-checked here; billed quantity claimed on the GRN and PO lines. */
-        await (await import('../../services/procurementDesk.js')).claimBilledQty(bill, session);
+        await (await import('../../services/procurementDesk.js')).claimBilledQty(bill, session, req.user);
 
         const [ap, inventoryAcc, taxIn] = await Promise.all([
           Account.findOne({ code: '2000' }).session(session).lean(),
@@ -441,7 +451,7 @@ router.use('/bills', crudRouter({
         /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
            out before, so a bill with freight posted out of balance and was refused). */
         const charges = round2(Number(bill.freight || 0) + Number(bill.otherCharges || 0));
-        if (charges > 0) lines.push({ account: costAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
+        if (charges) lines.push({ account: costAcc._id, debit: Math.max(0,charges), credit: Math.max(0,-charges), narration: 'Freight / other charges (landed cost)' });
         /* The difference accounts accepted between the supplier's invoice total and the computed total. */
         const adj = round2(bill.match?.adjustment || 0);
         if (adj) lines.push({ account: costAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });

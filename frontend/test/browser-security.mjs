@@ -80,6 +80,16 @@ try{
  await db.collection('productserials').insertOne({_id:serial,number:'CI-SERIAL-0001',productName:'CI transformer',plant,salesOrder:order,salesOrderLine:orderLine,item:quoteProduct,customer:quoteCustomer,ordinal:1,state:'ASSIGNED',workOrder:wo});
  await db.collection('inspections').insertOne({_id:inspection,number:'CI-FINAL-QC',stage:'FINAL',referenceType:'WorkOrder',referenceId:wo,item:quoteProduct,status:'POSTED',verdict:'PASS',reports:[],plant,division:'TRANSFORMER',owner:qualityUser,inspector:qualityUser});
  await db.collection('shipments').insertMany([shipment,secondShipment].map((ship,i)=>({_id:ship,number:'CI-SHIP-'+(i+1),plant,division:'TRANSFORMER',customer:quoteCustomer,salesOrder:order,status:i===0?'APPROVED':'DRAFT',lines:[{salesOrderLine:orderLine,item:quoteProduct,quantity:1,allocations:[{workOrder:wo,quantity:1}]}],productSerials:[]})));
+ // Received stock with an approved match but no posted bill, as on older completed orders.
+ const receivedPO=id(),receipt=id(),receiptLine=id(),receivedLine=id();
+ const received={plant,division:'TRANSFORMER',owner:buyer,supplier:registeredSupplier};
+ await db.collection('purchaseorders').insertOne({...received,_id:receivedPO,number:'CI-RECEIVED',status:'COMPLETED',receiptStatus:'RECEIVED',
+   billingStatus:'BILLED',supplyType:'INTRA',grandTotal:212.4,lines:[{_id:receivedLine,item:mappedItem,description:'CI switch',receivedQty:2,quantity:2,rate:100,discountPct:10,taxRate:18}]});
+ await db.collection('grns').insertOne({...received,_id:receipt,number:'CI-RECEIPT',purchaseOrder:receivedPO,status:'POSTED',qcStatus:'ACCEPTED',
+   lines:[{_id:receiptLine,item:mappedItem,purchaseOrderLine:receivedLine,receivedQty:2,acceptedQty:2,billedQty:0}]});
+ await db.collection('supplier_invoice_matches').insertOne({...received,number:'CI-MATCH',active:true,status:'APPROVED',purchaseOrder:receivedPO,poNumber:'CI-RECEIVED',
+   invoiceNo:'CI-12289',invoiceKey:'CI12289',invoiceDate:new Date(),invoiceTotal:802.23,computedTotal:712.4,otherCharges:500,roundOff:0,taxTotal:32.4,
+   lines:[{item:mappedItem,purchaseOrderLine:receivedLine,qty:2,rate:90,taxRate:18,allocations:[{grn:receipt,grnLine:receiptLine,qty:2}]}]});
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');
  start('npm',['run','dev','--','--host','localhost','--strictPort'],'frontend/');
@@ -179,6 +189,25 @@ try{
  const holiday={day:'2027-01-19',name:'CI synthetic holiday',kind:'FESTIVAL',plants:[String(plant)],departments:[]};
  const forbiddenHoliday=await buyerContext.request.post(api+'/api/hr/holidays',{headers:buyerHeaders,data:holiday});
  assert.equal(forbiddenHoliday.status(),403,'purchase user cannot change HR holidays');
+ const gstLookup=await buyerContext.request.post(api+'/api/procurement/gstin',{headers:buyerHeaders,data:{gstin:'27AAPFU0939F1ZV'}});
+ assert.equal(gstLookup.status(),200);
+ assert.equal((await gstLookup.json()).data.pan,'AAPFU0939F');
+ await buyerPage.goto(web+'/purchase/bills/new');
+ await buyerPage.locator('select[aria-label="Purchase order"]').selectOption(String(receivedPO));
+ await buyerPage.getByRole('link',{name:'Create bill from match'}).click();
+ const draftResult=buyerPage.waitForResponse(r=>r.url().endsWith('/vendor-bills/from-receipts')&&r.request().method()==='POST');
+ await buyerPage.getByRole('button',{name:'Create draft from match'}).click();
+ const draftResponse=await draftResult;
+ assert.equal(draftResponse.status(),201,await draftResponse.text());
+ const draftBill=(await draftResponse.json()).data;
+ assert.equal(draftBill.grandTotal,712.4);
+ assert.equal(draftBill.match.status,'EXCEPTION');
+ const forwarded=buyerPage.waitForResponse(r=>r.url().endsWith('/'+draftBill._id+'/accounts')&&r.request().method()==='POST');
+ await buyerPage.getByRole('button',{name:'Send to Accounts'}).click();
+ const handoff=await forwarded;
+ assert.equal(handoff.status(),200,await handoff.text());
+ assert.ok((await handoff.json()).data.sentAt);
+ await buyerPage.getByText(/^Forwarded /).first().waitFor();
  await buyerContext.close();
  async function signInAs(email){
    const c=await browser.newContext(),p=await c.newPage();
