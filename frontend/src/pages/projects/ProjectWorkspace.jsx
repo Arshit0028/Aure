@@ -200,7 +200,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
      setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
-     const method=input.length>1?'SCHEDULE':'GROUP';
+     const method=data.taxMethod||(input.length>1?'SCHEDULE':'GROUP');
      setTaxMethod(method);
      const needsCorrection=draftChecks(draft).some(x=>x.length);
      setOnlyBlocked(needsCorrection);setAllowCached(false);
@@ -219,7 +219,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  function mapRows(){try{if(mapping.description<0||mapping.uom<0||mapping.quantity<0)throw Error('Map description, unit and quantity first.');const next=[];for(let i=headerRow;i<Math.min(lastRow,selected.rows.length);i++){const cells=selected.rows[i];if(cells.every(c=>c===''))continue;const r=blank();r.kind=kind;r.point=String(i+1);r.source=sheet+' / row '+(i+1);for(const [key,col] of Object.entries(mapping)){if(col<0)continue;let value=cells[col];if(value?.error||value?.formula&&(!allowCached||value.value===null))throw Error('Row '+(i+1)+' has an error or unverified formula in '+key+'. Exclude the row or explicitly use verified cached values.');if(value?.formula)value=value.value;if(value!==undefined&&value!==null&&value!=='')r[key]=String(value);}if(inspection.sources?.length>1){
    const id=sheet.split(' / ')[0];
    r.point=id+'-'+r.point;if(r.parent)r.parent=id+'-'+r.parent;
- }next.push(r);}if(rows.length+next.length>500)throw Error('At most 500 lines per project; choose a smaller schedule.');setFilterSource('');setOnlyBlocked(false);setR([...rows,...next]);setError('');}catch(e){setError(err(e));}}
+ }next.push(r);}if(rows.length+next.length>1000)throw Error('At most 1000 lines per project; choose a smaller schedule.');setFilterSource('');setOnlyBlocked(false);setR([...rows,...next]);setError('');}catch(e){setError(err(e));}}
  async function checkMasters(lines,sourceHash,method){
    try{
      const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method},{silent:true});
@@ -363,7 +363,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    </details>
  </div>
  {inspection&&<div className="np-panel" tabIndex={-1} ref={boqRef}>
-  <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);setR([...rows,{...blank(),source:filterSource?filterSource+'manual':''}]);}} disabled={rows.length>=500}><Plus size={16}/> Row</Button></div>
+  <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);setR([...rows,{...blank(),source:filterSource?filterSource+'manual':''}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button></div>
   {inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
   {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}
   <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>

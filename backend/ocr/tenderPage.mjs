@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { getDocument, OPS, Util } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { textColumns } from './grid.mjs';
 
 const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const bound = n => Math.max(0, Math.min(1, n));
@@ -57,8 +58,9 @@ async function readPage({number,preview}) {
         return (op===OPS.paintImageXObject && args[1]*args[2]>180000) ||
           (op===OPS.paintInlineImageXObject && args[0]?.width*args[0]?.height>180000);
       });
-      const table = /\b(?:quantity|qty|unit|uom|मात्रा)\b|मात्रा/i.test(body) && /amount|rate|राशि|दर/i.test(body);
-      const lost = (table && !lines.some(l => /\d.*\s{2,}.*\d.*\s{2,}.*\d/.test(l.text))) ||
+      const table = /\b(?:quantity|qty|unit|uom|मात्रा)\b|मात्रा/i.test(body) && /amount|rate|price|राशि|दर/i.test(body);
+      const hasCollapsedRow = lines.some(l => /\d[\d,.]*\s+(?:[A-Za-z]+\s+)?\d[\d,.]*\s+\d[\d,.]*/.test(l.text) && !/\d.*\s{2,}.*\d.*\s{2,}.*\d/.test(l.text));
+      const lost = (table && !lines.some(l => /\d.*\s{2,}.*\d.*\s{2,}.*\d/.test(l.text)) && hasCollapsedRow) ||
         lines.filter(l => /\d[\d,.]* +\d[\d,.]* +\d[\d,.]*$/.test(l.text) && !/\s{2,}/.test(l.text)).length>=2;
       // A pre-base matra at a word boundary signals visual-order glyphs,
       // not Unicode reading order. Preserve the pixels instead of guessing.
@@ -66,7 +68,8 @@ async function readPage({number,preview}) {
       const broken = invalidHindi || /[\uFFFD\u0000-\u0008\uE000-\uF8FF]/u.test(body) || !/[\p{L}\d]/u.test(body);
       if (!embedded && !lost && !broken && !vertical && body.trim().length>=5) {
         if (Buffer.byteLength(body)>256000 || lines.length>3000) return {error:'dense'};
-        return {lines};
+        const gridRows = textColumns(text.items, view, Util);
+        return gridRows ? {lines, gridRows} : {lines};
       }
     }
     const edge = Math.max(view.width,view.height);

@@ -80,7 +80,8 @@ test('plausible incomplete measured work is retained even when called a schedule
  assert.equal(d.rows.length,2);assert.equal(d.rows[0].point,'1');assert.ok(d.rows[0].issues.some(x=>x.includes('Missing')));
 });
 
-import {textBand} from '../../ocr/grid.mjs';
+import {textBand,textColumns} from '../../ocr/grid.mjs';
+import {allocateTax,summary,MAX_POINTS} from '../../src/modules/projects/policy.js';
 test('independent crop ignores specks and preserves multiline evidence',()=>{
  const pixels=new Uint8Array(100*50*4).fill(255);
  const cell={width:100,height:50,getContext:()=>({getImageData:()=>({data:pixels})})};
@@ -153,4 +154,95 @@ test('consecutive OCR children with a lost leading digit require review under th
   }
   assert.equal(d.rows[2].referenceCheck,undefined);
   assert.equal(d.declaredTotal,'200');
+});
+
+test('textColumns aligns borderless digital PDF tables by X coordinates and keeps full-width footers single-cell',()=>{
+  const tok=(x,y,w,str)=>({str,width:w,transform:[1,0,0,10,x,y]});
+  const items=[
+    tok(30,760,180,'EXAMPLE POWER COMPANY LIMITED'),
+    tok(30,720,30,'Sl.No.'),tok(75,720,45,'HSN Code.'),tok(135,720,55,'Description'),tok(340,720,25,'Qty'),tok(390,720,25,'UOM'),tok(445,720,48,'Unit Price'),tok(520,720,42,'Amount'),
+    tok(450,708,24,'( Rs.)'),tok(526,708,24,'( Rs.)'),
+    tok(35,692,8,'1'),tok(75,692,35,'995414'),tok(135,692,165,'11kV Substation Transformer'),tok(342,692,20,'1.00'),tok(392,692,15,'NO'),tok(445,692,50,'245,000.00'),tok(518,692,50,'245,000.00'),
+    tok(35,680,28,'(10.10)'),tok(135,680,145,'complete with all accessories'),
+    tok(392,668,30,'IGST@'),tok(455,668,20,'18%'),tok(524,668,44,'44,100.00'),
+    tok(30,620,520,'ww________________________________________________________________________________'),
+    tok(30,608,420,'Regd. Office: Electric Sub-station, Knowledge Park - IV, Greater Noida'),
+  ];
+  const grid=textColumns(items);
+  assert.ok(Array.isArray(grid));
+  assert.deepEqual(grid[1],['Sl.No.','HSN Code.','Description','Qty','UOM','Unit Price','Amount']);
+  assert.deepEqual(grid[2],['','','','','','( Rs.)','( Rs.)']);
+  assert.deepEqual(grid[3],['1','995414','11kV Substation Transformer','1.00','NO','245,000.00','245,000.00']);
+  assert.deepEqual(grid[4],['(10.10)','','complete with all accessories','','','','']);
+  assert.deepEqual(grid[5],['','','','','IGST@','18%','44,100.00']);
+  assert.deepEqual(grid[6],['ww________________________________________________________________________________']);
+  assert.deepEqual(grid[7],['Regd. Office: Electric Sub-station, Knowledge Park - IV, Greater Noida']);
+});
+
+test('borderless digital SAP work order merges wrapped sub-codes, reconciles per-line GST and stops at Total Order Value',()=>{
+  const hdr=['Sl.No.','HSN Code.','Description','Qty','UOM','Unit Price','Amount'];
+  const unitSub=['','','','','','( Rs.)','( Rs.)'];
+  const rule=['ww_____________________________________________________________________'];
+  const foot=['EXAMPLE UTILITY COMPANY LIMITED','Regd. Office: Sector 10, Greater Noida','Page 1 of 3'];
+  const mkPage=(page,body,extraRaw='')=>({
+    name:'PDF page '+page,
+    page,
+    ocr:false,
+    grid:false,
+    rawText:extraRaw,
+    rows:[['EXAMPLE UTILITY COMPANY LIMITED'],['Page '+page+' of 3'],hdr,unitSub,...body,rule,...foot.map(t=>[t.replace('1',String(page))])]
+  });
+  const p1=mkPage(1,[
+    ['1','995414','11kV Substation Transformer','1.00','NO','100.03','100.03'],
+    ['(10.10)','','complete with bushings','','','',''],
+    ['','','','','IGST@','18%','18.01'],
+    ['2','995414','11kV XLPE Cable','1.00','M','100.00','100.00'],
+    ['(10.100','','of size 3CX300 sq.mm.','','','',''],
+    [')','','armoured copper','','','',''],
+  ],'EXAMPLE UTILITY COMPANY LIMITED\nPO No : 4300099999\nDear Sir/Madam,\nSUPPLY ERECTION TESTING AND COMMISSIONING OF BALANCE OF PLANT AT SITE X\nWith reference to your offer');
+  const p2=mkPage(2,[
+    ['','','and tested at factory','','','',''],
+    ['','','','','CGST@','9%','9.00'],
+    ['','','','','SGST@','9%','9.00'],
+    ['3','995414','Fire Fighting Equipment','1.00','L','100.03','100.03'],
+    ['(10.1000','','for control room','','','',''],
+    ['0)','','','','','',''],
+  ]);
+  const p3=mkPage(3,[
+    ['','','duly certified by engineers','','','',''],
+    ['','','','','IGST@','18%','18.01'],
+    ['','','','','','','------------------'],
+    ['','','','','','Total Order Value','354.08'],
+    ['Terms and conditions follow below'],
+    ['100% payment after commissioning','10','NOS','1','10','10','10'],
+  ],'NIT No. UTIL/FY26-27/BOP/99 Dated 07th Aug 2026\nSCOPE OF WORK\n-------------\nBalance of Plant at Site X');
+  const d=prepareTender([p1,p2,p3]);
+  assert.equal(d.rows.length,3);
+  assert.deepEqual(d.rows.map(r=>r.point),['1','2','3']);
+  assert.equal(d.rows[0].description,'11kV Substation Transformer complete with bushings');
+  assert.equal(d.rows[1].description,'11kV XLPE Cable of size 3CX300 sq.mm. armoured copper and tested at factory');
+  assert.equal(d.rows[2].description,'Fire Fighting Equipment for control room duly certified by engineers');
+  assert.deepEqual(d.rows.map(r=>r.gst),['18','18','18']);
+  assert.equal(d.rows[2].uom,'L');
+  assert.ok(d.rows.every(r=>r.issues.length===0));
+  assert.equal(d.declaredTotal,'300.06');
+  assert.equal(d.declaredTax,'54.02');
+  assert.equal(d.taxMethod,'LINE');
+  assert.equal(d.metadata.poNo,'4300099999');
+  assert.equal(d.metadata.tenderNo,'UTIL/FY26-27/BOP/99');
+  assert.equal(d.metadata.name,'SUPPLY ERECTION TESTING AND COMMISSIONING OF BALANCE OF PLANT AT SITE X');
+  const norm=normalizeRows(d.rows);
+  assert.equal(summary(norm),30006);
+  assert.equal(allocateTax(norm,d.taxMethod).total,5402);
+  assert.equal(allocateTax(norm,'GROUP').total,5401);
+});
+
+test('National Projects BOQ accepts up to MAX_POINTS (1000) lines and rejects above limit',()=>{
+  assert.equal(MAX_POINTS,1000);
+  const hdr=['Point','Description','Unit','Qty','Rate','Amount'];
+  const makeRows=n=>Array.from({length:n},(_,i)=>[String(i+1),'Line item '+(i+1),'NOS','1','10','10']);
+  const ok600=prepareTender([{name:'BOQ',rows:[hdr,...makeRows(600)]}]);
+  assert.equal(ok600.rows.length,600);
+  assert.equal(normalizeRows(ok600.rows).length,600);
+  assert.throws(()=>prepareTender([{name:'BOQ',rows:[hdr,...makeRows(MAX_POINTS+1)]}]),/More than 1000 possible BOQ\/material lines/);
 });
