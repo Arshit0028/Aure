@@ -1,3 +1,4 @@
+import { customerFilter, adjustCustomerBalance } from './customerPlant.js';
 import { SHIP_TO_KEYS, cleanInvoiceShipTo, invoiceShipToSnapshot } from './invoiceShipTo.js';
 import { withTransaction } from '../config/db.js';
 import mongoose from 'mongoose';
@@ -186,7 +187,7 @@ async function loadInvoice(id) {
 async function context(inv, sh) {
   const so = await M('SalesOrder').findById(sh.salesOrder || inv.salesOrder).setOptions(SYS).lean();
   if (!so) throw notFound('The sales order of this shipment no longer exists.');
-  const customer = so.customer ? await M('Customer').findById(so.customer).setOptions(SYS).lean() : null;
+  const customer = so.customer ? await M('Customer').findOne(customerFilter(so.customer, so.plant)).setOptions(SYS).lean() : null;
   const itemOf = await itemsFor(so);
   const uomOf = await uomResolver(so, itemOf);
   const d = { ...(inv.dispatchDetails || {}) };
@@ -275,7 +276,7 @@ export async function ensureDraft({ shipmentId, actor } = {}) {
   const so = await M('SalesOrder').findById(sh.salesOrder).setOptions(SYS).lean();
   if (!so) throw notFound('The sales order of this shipment no longer exists.');
   if (!(await invoiceable(so))) throw conflict(`${so.number} is not confirmed — only a confirmed order is invoiced.`);
-  const customer = so.customer ? await M('Customer').findById(so.customer).setOptions(SYS).lean() : null;
+  const customer = so.customer ? await M('Customer').findOne(customerFilter(so.customer, so.plant)).setOptions(SYS).lean() : null;
   if (!customer) throw conflict(`${so.number} has no customer.`);
 
   /* Whatever Dispatch already knew (a transporter, a vehicle) is the starting point; Accounts owns it from here. */
@@ -590,7 +591,7 @@ async function postLocked(id, actor) {
     }, session);
     const done = await SalesInvoice.collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: { status: 'POSTED', journalEntry: journal._id, postedAt: new Date() }, $unset: { postingError: 1 } }, { session });
     if (done.modifiedCount !== 1) throw conflict('Invoice changed before posting completed.');
-    const customerUpdate = await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: t.grandTotal } }, { session }).setOptions(SYS);
+    const customerUpdate = await adjustCustomerBalance(customer._id, ctx.so.plant, t.grandTotal, { session });
     if (customerUpdate.matchedCount !== 1) throw conflict('Customer account is missing.');
     return journal;
   });

@@ -1,3 +1,4 @@
+import { customerFilter, adjustCustomerBalance } from './customerPlant.js';
 import mongoose from 'mongoose';
 import { invoiceShipToSnapshot } from './invoiceShipTo.js';
 import billing, {
@@ -219,7 +220,7 @@ export async function invoiceDraft(soId, { shipment: shipmentId } = {}) {
   const so = await loadOrder(soId);
   if (!(await invoiceable(so))) throw conflict(`${so.number} is not confirmed; only confirmed orders can be invoiced.`);
   const [customer, itemOf, billed, transport] = await Promise.all([
-    so.customer ? M('Customer').findById(so.customer).lean() : null,
+    so.customer ? M('Customer').findOne(customerFilter(so.customer, so.plant)).lean() : null,
     itemsFor(so),
     pendingDraft(so).then((d) => invoicedBySoLine(so, { exceptInvoice: d?._id })),
     latestTransport(so._id),
@@ -289,7 +290,7 @@ async function raiseLocked(soId, payload = {}, actor) {
   const so = await loadOrder(soId);
   if (!(await invoiceable(so))) throw conflict(`${so.number} is not confirmed; only confirmed orders can be invoiced.`);
   if (!so.customer) throw badRequest(`${so.number} has no customer.`);
-  const customer = await M('Customer').findById(so.customer).lean();
+  const customer = await M('Customer').findOne(customerFilter(so.customer, so.plant)).lean();
   if (!customer) throw badRequest('The customer on this order no longer exists.');
   const invoiceShipTo = invoiceShipToSnapshot(payload, customer, GST_STATES);
   /* ---- The shipment being billed: quantities and transport come from it ---- */
@@ -454,7 +455,7 @@ async function raiseLocked(soId, payload = {}, actor) {
   }
 
   await SalesInvoice.collection.updateOne({ _id: doc._id }, { $set: { status: 'POSTED', journalEntry: journal._id, postedAt: new Date() } });
-  await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: calc.totals.grandTotal } });
+  await adjustCustomerBalance(customer._id, so.plant, calc.totals.grandTotal);
 
   /* Advances Sales recorded against this order settle the invoice straight away. */
   const { applyAdvances } = await import('./customerReceipts.js');

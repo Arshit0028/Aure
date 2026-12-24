@@ -1,3 +1,4 @@
+import { customerOwner } from './customerPlant.js';
 import mongoose from 'mongoose';
 import { customerFieldsFromLead, fillCustomerAddressFromLead } from './partyAddress.js';
 
@@ -28,6 +29,7 @@ async function nextCustomerCode() {
     // No series configured for Customer — derive one from what already exists.
   }
 
+  if (Customer.schema.$plantScoped) return 'CUST-' + new mongoose.Types.ObjectId();
   const last = await Customer.findOne({ code: /^CUST-\d+$/ })
     .sort({ code: -1 })
     .select('code')
@@ -46,7 +48,10 @@ async function nextCustomerCode() {
  * is a reconciliation problem nobody wants at invoice time.
  */
 export async function ensureCustomerForLead({ lead, actor, session }) {
+  const owner = customerOwner(lead.plant);
   if (lead.customer) {
+    if (owner.plant && !await mongoose.model('Customer').exists({ _id: lead.customer, ...owner }).session(session || null))
+      throw Object.assign(new Error('Choose a customer in the lead’s plant.'), { status: 409, statusCode: 409 });
     /* Already linked: still give the customer the lead's address where it has none. */
     const filled = await fillCustomerAddressFromLead({ lead, actor, session }).catch(() => ({ updated: [] }));
     return { customer: null, created: false, reason: 'already linked', addressFilled: filled.updated };
@@ -62,9 +67,9 @@ export async function ensureCustomerForLead({ lead, actor, session }) {
 
   let customer = null;
   if (lead.gstin) {
-    customer = await Customer.findOne({ gstin: lead.gstin });
+    customer = await Customer.findOne({ ...owner, gstin: lead.gstin }).session(session || null);
   }
-  if (!customer) {
+  if (!customer && !owner.plant) {
     customer = await Customer.findOne({
       name: new RegExp(`^${String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
     });
@@ -76,6 +81,7 @@ export async function ensureCustomerForLead({ lead, actor, session }) {
 
   if (!customer) {
     const payload = {
+      ...owner,
       code: await nextCustomerCode(),
       name,
       gstin: lead.gstin,
@@ -101,7 +107,7 @@ export async function ensureCustomerForLead({ lead, actor, session }) {
   }
 
   await mongoose.model('Lead').updateOne(
-    { _id: lead._id },
+    { _id: lead._id, ...owner },
     { $set: { customer: customer._id } },
     session ? { session } : {}
   );
