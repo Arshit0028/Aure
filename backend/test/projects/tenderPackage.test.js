@@ -88,3 +88,29 @@ test('damaged Roman reference is flagged without claiming a missing schedule',()
  assert.deepEqual(d.missingAnnexures,['V']);
  assert.match(d.warnings.join(' '),/Unclear annexure reference/);
 });
+
+test('combineTender propagates LINE tax method when all schedules reconcile per-line GST',()=>{
+ const makeOrder=val=>prepareTender([{
+  name:'PDF page 1',
+  page:1,
+  rows:[
+   ['Sl.No.','Description','Qty','UOM','Unit Price','Amount'],
+   ['1','Transformer','1','NO','100.03','100.03'],
+   ['','','','IGST@','18%','18.01'],
+   ['2','Cable','1','M',val,val],
+   ['','','','IGST@','18%','18.01'],
+   ['','','','','Total Order Value','236.08']
+  ]
+ }]);
+ const a=makeOrder('100.03');
+ const b=makeOrder('100.03');
+ assert.equal(a.taxMethod,'LINE');
+ const combined=combineTender([
+  {name:'WO_1.pdf',role:'SCHEDULE',result:a},
+  {name:'WO_2.pdf',role:'SCHEDULE',result:b},
+ ],'multi-line-tax');
+ assert.equal(combined.rows.length,4);
+ assert.equal(combined.declaredTotal,'400.12');
+ assert.equal(combined.declaredTax,'72.04');
+ assert.equal(combined.taxMethod,'LINE');
+});

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export const MAX_POINTS = 500;
+export const MAX_POINTS = 1000;
 export const MAX_PROJECT_FILE_BYTES = 32 * 1024 * 1024;
 export const MAX_PROJECT_PACKAGE_BYTES = 64 * 1024 * 1024;
 export const INLINE_DOCUMENT_BYTES = 15 * 1024 * 1024;

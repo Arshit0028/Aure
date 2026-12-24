@@ -199,9 +199,11 @@ export async function readVisionPage(image, key, { prompt = basePrompt, signal, 
   throw new VisionImportError('limit', true);
 }
 
-function digitalSheet(lines, page) {
+function digitalSheet(lines, page, gridRows = null) {
   const rawText = lines.map(l => l.text).join('\n');
-  const rows = lines.slice(0, 1000).map(l => l.text.trim().split(/\s{2,}|\t+/).map(v => v.trim()).slice(0, 50));
+  const rows = Array.isArray(gridRows) && gridRows.length
+    ? gridRows.slice(0, 1000)
+    : lines.slice(0, 1000).map(l => l.text.trim().split(/\s{2,}|\t+/).map(v => v.trim()).slice(0, 50));
   return {
     name: 'PDF page ' + page,
     page,
@@ -253,7 +255,7 @@ async function extractPdfCore(file, plant, sourceHash, { key, request, openDoc, 
       if (fatalError) break;
       const res = await doc.read(page, false);
       if (res.lines) {
-        sheets[page - 1] = digitalSheet(res.lines, page);
+        sheets[page - 1] = digitalSheet(res.lines, page, res.gridRows);
       } else if (res.image) {
         scannedImages.set(page, res.image);
         const task = gate(async () => {

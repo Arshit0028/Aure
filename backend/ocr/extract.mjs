@@ -6,7 +6,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
 import { cellReader,expandCells,serialColumn,mergePointReads } from './cellReader.mjs';
-import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
+import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid,textColumns } from './grid.mjs';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const require=createRequire(import.meta.url);
@@ -154,6 +154,7 @@ try{
    const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height)),ctx=canvas.getContext('2d');await page.render({canvasContext:ctx,viewport,canvas}).promise;
    const bounds=gridBounds(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
    if(bounds){const candidate=textGrid(text.items,viewport,bounds);if(candidate.some(row=>row.filter(Boolean).length>=4))gridRows=candidate;}
+   if(!gridRows){const cols=textColumns(text.items);if(cols?.some(row=>row.filter(Boolean).length>=4))gridRows=cols;}
    canvas.width=1;canvas.height=1;
   }
   if(!content.trim())throw Error('Unreadable PDF page');

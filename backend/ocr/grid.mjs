@@ -155,3 +155,126 @@ export function referenceMontage(table,numbers,createCanvas){
  for(let i=0;i<table.cells.length;i++){const row=[];for(let j=0;j<cols.length;j++){const c=table.cells[i][cols[j]],x=j*w,y=i*h;row.push([x,y,x+w,y+h]);if(!c||i<=numbers.headerIndex)continue;const [top,height]=textBand(c);const scale=Math.min(4,(w-24)/c.width,(h-20)/height),cw=c.width*scale,ch=height*scale;ctx.drawImage(c,0,top,c.width,height,x+(w-cw)/2,y+(h-ch)/2,cw,ch);}rects.push(row);}
  return {canvas,rects,cols};
 }
+
+// Reconstruct columns on borderless digital PDFs (e.g. SAP / ERP work orders)
+// using visual token X-coordinates anchored to a detected table header row.
+export function textColumns(items, viewport = null, util = null) {
+  const rows = [];
+  for (const item of items || []) {
+    if (typeof item?.str !== 'string' || !item.str.trim()) continue;
+    let x, y, size, w;
+    if (viewport && util) {
+      const [,, c, d, vx, vy] = util.transform(viewport.transform, item.transform);
+      x = vx; y = vy; size = Math.hypot(c, d) || 10; w = Math.abs(item.width || 0) * viewport.scale;
+    } else {
+      const [,,, h, tx, ty] = item.transform;
+      x = tx; y = ty; size = Math.abs(h) || 10; w = Math.abs(item.width || 0);
+    }
+    let row = rows.find(r => Math.abs(r.y - y) <= Math.max(1.5, Math.min(size, r.size) * 0.35));
+    if (!row) { row = { y, size, tokens: [] }; rows.push(row); }
+    row.tokens.push({ x, right: x + w, size, text: item.str });
+  }
+  rows.sort((a, b) => viewport ? a.y - b.y : b.y - a.y);
+
+  const visualRows = rows.map(r => {
+    const tokens = r.tokens.sort((a, b) => a.x - b.x);
+    const cells = [];
+    for (const t of tokens) {
+      const prev = cells.at(-1);
+      if (prev && t.x - prev.right <= Math.max(6, t.size * 0.9)) {
+        const gap = t.x - prev.right;
+        if (gap > t.size * 0.12 && !prev.text.endsWith(' ') && !t.text.startsWith(' ')) prev.text += ' ';
+        prev.text += t.text;
+        prev.right = Math.max(prev.right, t.right);
+      } else {
+        cells.push({ left: t.x, right: t.right, text: t.text });
+      }
+    }
+    return cells.map(c => ({ ...c, text: c.text.trim() })).filter(c => c.text);
+  }).filter(r => r.length);
+
+  const role = raw => {
+    const n = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (/^(?:s no|sr no|sl no|sno|point|point no|item no|ref|reference|serial|serial no|boq no)$/.test(n)) return 'point';
+    if (/^(?:description|description of work|description of works|description of item|description of items|particulars|particulars of work|sub head|sub head item of work|item description|work description|activity|scope of work|item|material description)$/.test(n)) return 'description';
+    if (/^(?:unit|units|uom|measure|unit of measure|unit of measurement)$/.test(n)) return 'uom';
+    if (/^(?:qty|quantity|total qty|total quantity|estimated qty|estimated quantity|approx qty|count)$/.test(n)) return 'quantity';
+    if (/^(?:rate|rates|unit price|unit rate|unit rates|rate per unit|price|quoted rate)(?: in)?(?: rs| inr)?$/.test(n)) return 'rate';
+    if (/^(?:amount|total amount|total value|total price|value|extended amount|total|net amount|line total)(?: in)?(?: rs| inr)?$/.test(n)) return 'amount';
+    return null;
+  };
+
+  const headerIndex = visualRows.findIndex(cells => {
+    if (cells.length < 4 || cells.length > 16) return false;
+    const matched = new Set(cells.map(c => role(c.text)).filter(Boolean));
+    return matched.size >= 3 && (matched.has('description') || matched.size >= 4);
+  });
+  if (headerIndex < 0) return null;
+
+  const header = visualRows[headerIndex];
+  const width = header.length;
+  const L = header.map(c => c.left);
+  const R = header.map(c => c.right);
+  const descCol = header.findIndex(c => role(c.text) === 'description');
+
+  // Expand column envelopes from matching full-width data rows below the header.
+  for (let i = headerIndex + 1; i < visualRows.length; i++) {
+    const cells = visualRows[i];
+    if (cells.length !== width) continue;
+    const nextL = L.map((v, j) => Math.min(v, cells[j].left));
+    const nextR = R.map((v, j) => Math.max(v, cells[j].right));
+    if (nextR.slice(0, -1).every((r, j) => r + 4 < nextL[j + 1])) {
+      for (let j = 0; j < width; j++) { L[j] = nextL[j]; R[j] = nextR[j]; }
+    }
+  }
+
+  // Compute non-overlapping separators; allow left-aligned description column to expand toward the next column.
+  const sep = [];
+  for (let j = 0; j < width - 1; j++) {
+    if (j === descCol && L[j + 1] - R[j] > 30) {
+      sep.push(L[j + 1] - Math.min(18, (L[j + 1] - R[j]) * 0.25));
+    } else {
+      sep.push((R[j] + L[j + 1]) / 2);
+    }
+  }
+  const colAt = x => {
+    let j = 0;
+    while (j < sep.length && x >= sep[j]) j++;
+    return j;
+  };
+
+  const out = [];
+  for (let i = 0; i < visualRows.length; i++) {
+    const cells = visualRows[i];
+    if (i < headerIndex) {
+      out.push(cells.map(c => c.text));
+      continue;
+    }
+    if (i === headerIndex) {
+      out.push(cells.map(c => c.text));
+      continue;
+    }
+    if (cells.length === 1) {
+      const c = cells[0];
+      const firstCol = colAt(c.left + 2);
+      const lastCol = colAt(Math.max(c.left + 2, c.right - 2));
+      // A full-width spanning banner, horizontal rule, footer, or T&C prose paragraph stays single-cell.
+      if (lastCol - firstCol >= 2) {
+        out.push([c.text]);
+        continue;
+      }
+    }
+    const row = Array(width).fill('');
+    for (const c of cells) {
+      let j;
+      if (descCol >= 0 && Math.abs(c.left - L[descCol]) <= 14 && (descCol === width - 1 || c.right <= L[descCol + 1] - 4)) {
+        j = descCol;
+      } else {
+        j = colAt((c.left + c.right) / 2);
+      }
+      row[j] = row[j] ? row[j] + ' ' + c.text : c.text;
+    }
+    out.push(row);
+  }
+  return out;
+}

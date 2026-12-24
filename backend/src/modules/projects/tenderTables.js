@@ -1,5 +1,5 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
-import { unit,extendedPaise,matchesPrintedRate,identity } from './policy.js';
+import { unit,extendedPaise,matchesPrintedRate,identity,MAX_POINTS } from './policy.js';
 import { inferLayout } from './layoutModel.js';
 import { combineCells,reconcileScans,checkReferences } from './cellEvidence.js';
 const aliases={
@@ -90,7 +90,7 @@ function metadataCaption(cells){
 // use a split OCR table cell or a guessed award amount as a contract value.
 export function extractProjectMetadata(sheet){
  const m={};
- const raw=String(sheet.topMatter||sheet.rawText||'').split(/\r?\n/).slice(0,35).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+ const raw=String(sheet.topMatter||sheet.rawText||'').split(/\r?\n/).slice(0,45).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
  const workbookRows=(sheet.rows||[]).slice(0,12);
  const headerIndex=workbookRows.findIndex((_,i)=>headerAt(workbookRows,i));
  const top=[...raw,...(sheet.ocr&&sheet.grid?[]:workbookRows.slice(0,headerIndex>=0?headerIndex:12).map(r=>r.map(value).filter(Boolean).join(' ')))];
@@ -111,7 +111,10 @@ export function extractProjectMetadata(sheet){
  }
  // Scope may wrap across several text lines. Stop before schedule or
  // reference labels, not after a fixed column or a single OCR line.
- const scope=top.find(x=>/^project name\s*[:.-]+/i.test(x))?.replace(/^project name\s*[:.-]+\s*/i,'')||top.join('\n').match(/(?:^|\n)(?:project name|name of work|scope of work|subject)\s*[:.-]+\s*([\s\S]{1,1400}?)(?=\n(?:schedule\b|bill of quantities|tender (?:no|specification)|reference\b|client\b|employer\b|site\b|s\.?\s*no\b)|\bagainst tender\b|$)/i)?.[1]?.replace(/\s+/g,' ').trim();
+ const joinedTop=top.join('\n');
+ const scope=top.find(x=>/^project name\s*[:.-]+/i.test(x))?.replace(/^project name\s*[:.-]+\s*/i,'')
+  || joinedTop.match(/(?:^|\n)(?:project name|name of work|scope of work|subject)(?:\s*[:.-]+|\s*\n[-_=]{3,}\s*\n)\s*([\s\S]{1,1400}?)(?=\n(?:schedule\b|bill of quantities|tender (?:no|specification)|reference\b|client\b|employer\b|site\b|price\s*:|s\.?\s*no\b)|\bagainst tender\b|$)/i)?.[1]?.replace(/\s+/g,' ').trim()
+  || joinedTop.match(/(?:^|\n)Dear Sir\/Madam,?\n([A-Z0-9][A-Z0-9 &.,()/-]{15,240}(?:\n[A-Z0-9][A-Z0-9 &.,()/-]{1,80})?)\nWith reference to/i)?.[1]?.replace(/\s+/g,' ').trim();
  if(scope){
   const title=scope.match(/\b(?:for\s+)?((?:construction|installation|erection|renovation|maintenance|supply|development|upgradation) of .{5,180}?)(?=\s+by\b|\s+under\b|\s+on (?:turn|tur)\s*key\b|$)/i)?.[1];
   const name=(title||scope).replace(/\s*[-–—]\s*station\b/i,'-station');
@@ -156,6 +159,38 @@ function continuationMap(sheet,rows,previous,width){
  if(partial&&Object.entries(partial).some(([k,j])=>previous[k]!==undefined&&previous[k]!==j))return null;
  return anchors.length>=2||anchors.length===1&&partial&&Object.entries(partial).length>=2?previous:null;
 }
+function isRuleLine(cells){
+ const joined=cells.map(value).filter(Boolean).join('').trim();
+ return /^(?:[a-z]{0,3}[_-]{6,}|[-_=─━—*•.]{6,})$/i.test(joined);
+}
+function isHeaderUnitRow(cells){
+ const nonEmpty=cells.map(value).filter(Boolean);
+ return nonEmpty.length>0&&nonEmpty.every(s=>/^\(?\s*(?:in\s+)?(?:rs\.?|inr|₹|%|nos\.?)\s*\)?$/i.test(s));
+}
+function footerKey(cells){
+ return cells.map(value).filter(Boolean).join(' ').replace(/\s+/g,' ').replace(/\bpage\s+\d+\s+of\s+\d+\b/gi,'Page # of #').trim().toLowerCase();
+}
+function itemTaxRow(cells,m,lastItem){
+ if(!lastItem||lastItem.parent||!isNumber(lastItem.amount)||!(number(lastItem.amount)>0))return false;
+ if(isNumber(get(cells,m.quantity)))return false;
+ const nonEmpty=cells.map(value).filter(Boolean);
+ if(nonEmpty.length<2||nonEmpty.length>4)return false;
+ const kwIndex=nonEmpty.findIndex(s=>/^(?:i|c|s|ut)?gst\s*@?(?:\s*\d+(?:\.\d+)?\s*%)?$/i.test(s));
+ if(kwIndex<0)return false;
+ const kw=nonEmpty[kwIndex];
+ const taxType=(kw.match(/^(i|c|s|ut)?gst/i)?.[0]||'GST').toUpperCase();
+ const rateToken=kw.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||nonEmpty.find((s,idx)=>idx!==kwIndex&&/^\d+(?:\.\d+)?\s*%$/.test(s))?.replace(/%$/,'').trim();
+ const amtToken=nonEmpty.filter((s,idx)=>idx!==kwIndex&&!/%$/.test(s)).map(s=>numeric(s,false).v).reverse().find(v=>isNumber(v));
+ if(!rateToken||!amtToken)return false;
+ const pct=number(rateToken),taxAmt=number(amtToken);
+ if(!Number.isFinite(pct)||pct<=0||pct>100||!Number.isFinite(taxAmt)||taxAmt<0)return false;
+ if(Math.abs(Math.round(number(lastItem.amount)*pct)/100-taxAmt)>0.011)return false;
+ lastItem._lineTaxes ||= [];
+ if(lastItem._lineTaxes.some(t=>t.type===taxType))return false;
+ lastItem._lineTaxes.push({type:taxType,rate:pct,amountPaise:Math.round(taxAmt*100)});
+ lastItem.gst=String(lastItem._lineTaxes.reduce((s,t)=>s+t.rate,0));
+ return true;
+}
 function summaryRow(a,m){
  // A priced line can itself contain a standalone label such as GST.
  if(get(a,m.uom)&&isNumber(get(a,m.quantity))&&get(a,m.description))return null;
@@ -163,14 +198,14 @@ function summaryRow(a,m){
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
  const labels=a.map(value).filter(Boolean);
  if(!get(a,m.uom)&&labels.some(s=>/^(?:gst|cgst|sgst|igst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!isNumber(get(a,m.amount)))return {kind:'tax',value:'',label:joined};
- const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|tax)\s*(?:@?\s*\d+(?:\.\d+)?\s*%)?$/i.test(s));
- const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst)$/i.test(s));
+ const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|utgst|tax)\s*@?\s*(?:\d+(?:\.\d+)?\s*%)?$/i.test(s));
+ const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
  if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
- if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
+ if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|total\s+order\s+value|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const amounts=labels.filter(v=>!v.endsWith('%')).map(v=>numeric(v,false).v);
  const last=amounts.slice().reverse().find(v=>isNumber(v));const n=last??'';
  const raw=taxLabel||totalLabel||joined;
- return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
+ return {kind:taxLabel||/^(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|including|contract total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
 }
 // A scan can lose a decimal or pick up a stray margin mark. Keep the
 // original, and suggest a repair only when the other two cells support it.
@@ -208,10 +243,25 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      else if(prev&&JSON.stringify(prev)!==JSON.stringify(m))templates.set(cells.length,null);
    }
  }
- const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
+ const pdfSheets=sheets.filter(s=>!!s.page||/^(?:PDF page )/.test(s.name));
+ const repeatingFooters=new Set();
+ if(pdfSheets.length>=3){
+  const counts=new Map();
+  for(const s of pdfSheets){
+   const seen=new Set();
+   for(const r of (s.rows||[]).filter(x=>!blankRow(x)).slice(-6)){
+    const key=footerKey(r);
+    if(!key||seen.has(key))continue;
+    if((key.match(/\d[\d,.]*/g)||[]).length>=3&&/\b(?:nos|no|cum|sqm|mtr|rmt|kg|lot|set|job|ltr)\b/i.test(key))continue;
+    seen.add(key);counts.set(key,(counts.get(key)||0)+1);
+   }
+  }
+  for(const [k,n] of counts)if(n>=3)repeatingFooters.add(k);
+ }
+ const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0,lastItem=null;
  for(const [sheetIndex,sheet] of sheets.entries()){
   const learned=[];let reread=0;
-  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0;const sectionEvidence=[];
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf){sections.length=0;lastItem=null;}let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0,afterHeader=false;const sectionEvidence=[];
   const next=sheets[sheetIndex+1];const nextHeader=next?.grid&&next?.page?next.rows.slice(0,8).map((_,i)=>headerAt(next.rows,i)).find(Boolean):null;
   const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
   if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i)||numberedHeader(a,i))){m=recovery;headerFound=true;inherited=true;tableCount++;}
@@ -252,8 +302,16 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      uncertainSections++;
      sectionEvidence.push({source:source(i),point:'Header',description:cells.map(value).join(' | ')});
    }
-   if(h){m=h.map;headerFound=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(h){m=h.map;headerFound=true;afterHeader=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
    if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
+   if(afterHeader){afterHeader=false;if(isHeaderUnitRow(cells)){recognized++;continue;}}
+   if(isRuleLine(cells)){recognized++;continue;}
+   if(pdf&&cells.length===1&&lastPdfWidth>=4){
+    const summary=summaryRow(cells,m);
+    if(summary){totals.push({...summary,source:source(i)});lastItem=null;if(summary.kind==='grand')m=null;recognized++;continue;}
+    unmapped++;continue;
+   }
+   if(pdf&&repeatingFooters.size&&!isNumber(get(cells,m.quantity))&&!isNumber(get(cells,m.rate))&&repeatingFooters.has(footerKey(cells))){unmapped++;continue;}
    if(ocr&&i<9&&a[i-1]&&Object.keys(mapping(a[i-1])).length>=2&&
       norm(get(cells,m.description))==='2'&&norm(get(cells,m.uom))==='3'&&
       norm(get(cells,m.quantity))==='4'&&/^6 .+/.test(norm(get(cells,m.amount))))continue;
@@ -275,10 +333,22 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
        continue;
      }
    }
-   const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
+   const allowItemTax=!!lastItem&&!lastItem.parent&&(rows.some(r=>r._lineTaxes?.length)||a.slice(i+1).some(r=>!blankRow(r)&&((isNumber(get(r,m.quantity))&&isNumber(get(r,m.amount)))||summaryRow(r,m)?.kind==='grand'))||(pdf&&sheets.slice(sheetIndex+1,sheetIndex+3).some(ns=>(ns.rows||[]).some(r=>!blankRow(r)&&(summaryRow(r,m)?.kind==='grand'||(r.length>=4&&r.filter(x=>isNumber(value(x))).length>=3))))));
+   if(allowItemTax&&itemTaxRow(cells,m,lastItem)){recognized++;continue;}
+   const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});lastItem=null;if(summary.kind==='grand')m=null;continue;}
    let p=cleanPoint(get(cells,m.point)||get(cells,m.sku));
    const d=get(cells,m.description),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
+   if(pdf&&lastItem&&!parent&&!u&&!q0&&!r0&&!a0){
+    const openSubCode=/^\(\d+(?:\.\d+)*$/.test(p);
+    const subCode=/^\(\d+(?:\.\d+)*\)$/.test(p)||openSubCode||p===')'||(lastItem._openSubCode&&/^\d*(?:\.\d+)*\)$/.test(p));
+    if((!p&&d&&!metadataCaption(cells))||subCode){
+     if(openSubCode)lastItem._openSubCode=true;
+     else if(/\)$/.test(p))lastItem._openSubCode=false;
+     if(d)lastItem.description=(lastItem.description+' '+d).replace(/\s+/g,' ').trim().slice(0,3000);
+     recognized++;continue;
+    }
+   }
    // Do not turn wide merged title blocks into line items when a continuation
    // layout was recovered from another page. Numeric prose is not a price.
    // A genuinely measured row always survives, even with an unusual caption.
@@ -318,12 +388,12 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      !measuredUnit(u) && !isNumber(q0) && !(number(a0)>0) &&
      (namedChild || possibleSection || following.some(r=>measuredUnit(get(r,m.uom))) || next?.grid&&i===a.length-1);
    if(uncertainHeading && (!(number(r0)>0)||number(a0)===0)){
-     sections.push({point:p,description:d,sheet:sheet.name,index:i});recognized++;unpriced++;uncertainSections++;
+     sections.push({point:p,description:d,sheet:sheet.name,index:i});lastItem=null;recognized++;unpriced++;uncertainSections++;
      sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});
      continue;
    }
    if(d&&p&&punctuationBlank(q0)&&punctuationBlank(u)&&!parent&&(namedChild&&noNonzero(r0)&&noNonzero(a0)||possibleSection)){
-     sections.push({point:p,description:d,sheet:sheet.name,index:i});recognized++;unpriced++;
+     sections.push({point:p,description:d,sheet:sheet.name,index:i});lastItem=null;recognized++;unpriced++;
      if(possibleSection||!zeroOrBlank(r0)||!zeroOrBlank(a0)){uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});}
      continue;
    }
@@ -388,16 +458,31 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      const otherPoint=cleanPoint(alt?.[m.point]);
      if(otherPoint&&otherPoint!==p&&printedPoint(otherPoint))row.otherPoint=otherPoint;
    }
-   rows.push(row);added++;recognized++;
+   rows.push(row);lastItem=row;added++;recognized++;
   }
+  if(!headerFound)lastItem=null;
   coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,uncertainSections,sectionEvidence,ocr,learned,reread});
  }
- if(rows.length>500)throw Object.assign(Error('More than 500 possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
+ if(rows.length>MAX_POINTS)throw Object.assign(Error('More than '+MAX_POINTS+' possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
  const summaries=totals.filter(t=>t.value&&isNumber(t.value));
  // A single explicit overall subtotal and GST rate can be suggested, never fabricated.
  const base=summaries.filter(t=>t.kind==='subtotal'),gst=summaries.filter(t=>t.kind==='tax'),grand=summaries.filter(t=>t.kind==='grand');
- const declaredTotal=base.length===1?base[0].value:'',declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))?number(gst[0].value).toFixed(2):'';
- if(declaredTax&&String(gst[0].value).split('.')[1]?.length>2)warnings.push('Printed GST has more than two decimal places; suggested currency amount is rounded to paise. Verify the printed total.');
+ let declaredTotal=base.length===1?base[0].value:'',declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))?number(gst[0].value).toFixed(2):'',taxMethod=undefined;
+ if(!declaredTotal&&!declaredTax&&grand.length===1){
+  const priced=rows.filter(r=>!r.parent);
+  if(priced.length&&priced.every(r=>r._lineTaxes?.length&&isNumber(r.amount))){
+   const basicPaise=priced.reduce((s,r)=>s+Math.round(number(r.amount)*100),0);
+   const lineTaxPaise=priced.reduce((s,r)=>s+r._lineTaxes.reduce((a,t)=>a+t.amountPaise,0),0);
+   const grandPaise=Math.round(number(grand[0].value)*100);
+   if(Number.isSafeInteger(basicPaise)&&Number.isSafeInteger(lineTaxPaise)&&Math.abs((basicPaise+lineTaxPaise)-grandPaise)<=1){
+    declaredTotal=(basicPaise/100).toFixed(2);
+    declaredTax=(lineTaxPaise/100).toFixed(2);
+    taxMethod='LINE';
+   }
+  }
+ }
+ for(const r of rows){delete r._lineTaxes;delete r._openSubCode;}
+ if(declaredTax&&gst.length===1&&String(gst[0].value).split('.')[1]?.length>2)warnings.push('Printed GST has more than two decimal places; suggested currency amount is rounded to paise. Verify the printed total.');
  if(declaredTotal&&gst.length===1&&gst[0].rate&&rows.some(r=>!r.parent)&&rows.every(r=>r.parent||!r.gst)){
   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
@@ -420,7 +505,7 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
  if(rows.some(r=>r.issues.length))warnings.push('Review highlighted rows, formula caches, OCR alternatives and rounded rates. No values are silently repaired.');
  if(!declaredTotal)warnings.push('No single independent printed subtotal was recognized. Enter the verified contract subtotal.');
  if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');
- return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,tableCount};
+ return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,...(taxMethod?{taxMethod}:{}),tableCount};
 }
 
 

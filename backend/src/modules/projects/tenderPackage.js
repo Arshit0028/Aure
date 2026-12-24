@@ -4,7 +4,7 @@ import { assistTender } from './tenderAssistant.js';
 import { splitTenders } from './tenderSelection.js';
 import {signInspection} from './sourceReview.js';
 import {suggestHeader,annexureKey} from './preview.js';
-import {digest,invalid,MAX_PROJECT_PACKAGE_BYTES} from './policy.js';
+import {digest,invalid,MAX_PROJECT_PACKAGE_BYTES,MAX_POINTS} from './policy.js';
 import {inspectAnnexure,validateFile} from './import.js';
 
 export function sourceManifest(files){
@@ -184,11 +184,12 @@ export function combineTender(parts,sourceHash){
     const ref=v=>multi&&v?id+'-'+v:v;
     out.rows.push(...r.rows.map(row=>({...row,point:ref(row.point),parent:ref(row.parent),source:prefix+row.source})));
   }
-  if(out.rows.length>500)invalid('The combined BOQ exceeds 500 lines. Split the tender into complete packages.');
+  if(out.rows.length>MAX_POINTS)invalid('The combined BOQ exceeds '+MAX_POINTS+' lines. Split the tender into complete packages.');
   const sum=key=>schedules.length&&schedules.every(s=>/^\d+(\.\d{1,2})?$/.test(String(s[key]).replace(/,/g,'')))?
     (schedules.reduce((n,s)=>n+Math.round(Number(String(s[key]).replace(/,/g,''))*100),0)/100).toFixed(2):'';
   out.declaredTotal=multi?sum('declaredTotal'):schedules[0]?.declaredTotal||'';
   out.declaredTax=multi?sum('declaredTax'):schedules[0]?.declaredTax||'';
+  if(schedules.length&&schedules.every(s=>s.taxMethod==='LINE'))out.taxMethod='LINE';
   out.metadata=suggestHeader(parts,out.metadata);
   if(!multi)return {...parts[0].result,...out};
   out.warnings.unshift('Verify every source. Totals cover detected priced schedules only. Point codes include the file number. All originals remain internal project documents.');
