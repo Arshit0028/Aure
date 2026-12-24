@@ -140,8 +140,8 @@ export function combineTender(parts,sourceHash){
         }
       }
       for(const line of raw.split('\n')){
-        const amount=(line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)
-          || line.match(/\b(?:award|loa|contract)\s+(?:price|value|amount|total)\b[^\n]{0,50}?(?:₹|INR|Rs\.?)\s*(\d[\d,]*(?:\.\d{1,2})?)/i))?.[1];
+        const amount=(line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(?:(?:₹|INR|Rs\.?)\s*)?(\d[\d,]*\.\d{2})(?:\s*\/-)?(?:\s*\([^)]{0,40}\))?(?:\s*only\.?)?\s*$/i)
+          || line.match(/\b(?:award|loa|contract|order)\s+(?:price|value|amount|total)\b[^\n]{0,50}?(?:₹|INR|Rs\.?)\s*(\d[\d,]*(?:\.\d{1,2})?)/i))?.[1];
         if(!amount)continue;
         const cleanAmt=amount.replace(/,/g,'');
         if(/\.\d{2}$/.test(cleanAmt))docExact.add(cleanAmt);

@@ -13,7 +13,7 @@ const M=n=>mongoose.model(n);
 const ext=f=>String(f?.originalname||'').split('.').pop().toLowerCase();
 export function validateFile(file) {
   if(!file?.buffer?.length || file.buffer.length>MAX_PROJECT_FILE_BYTES || !['xlsx','xls','csv','pdf'].includes(ext(file))) throw badRequest('Choose a PDF, Excel or CSV file, at most 32 MB.');
-  if(ext(file)==='pdf'&&!file.buffer.subarray(0,5).equals(Buffer.from('%PDF-')))throw badRequest('Invalid PDF file.');
+  if(ext(file)==='pdf'&&!file.buffer.subarray(0,1024).includes('%PDF-'))throw badRequest('Invalid PDF file.');
   return file;
 }
 function workbook(file) {

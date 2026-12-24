@@ -15,7 +15,7 @@ export function text(v, label, max = 200, required = true) {
   const s=normalize(v); if ((required && !s) || s.length>max) invalid(label + ' is missing or too long.'); return s;
 }
 export function number(v,label, {zero=false, decimals=6,max=1e9}={}) {
-  const raw=typeof v==='number'?(String(v).includes('e')?v.toFixed(decimals):String(v)):String(v??'').trim().replace(/^₹\s*|^INR\s*/i,'');
+  const raw=typeof v==='number'?(String(v).includes('e')?v.toFixed(decimals):String(v)):String(v??'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').trim();
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(raw)) invalid(label+' is not a valid number.');
   const val=Number(raw.replace(/,/g,''));
   if (!Number.isFinite(val) || val<0 || (!zero && val===0) || val>max || Number(val.toFixed(decimals))!==val) invalid(label+' has invalid value or precision.');

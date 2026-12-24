@@ -9,7 +9,7 @@ export function signInspection(result,plant){
  return payload+'.'+signature(payload);
 }
 function read(receipt,plant,sourceHash){
- if(typeof receipt!=='string'||receipt.length>30000)throw badRequest('Read the complete annexure before creating the project.');
+ if(typeof receipt!=='string'||receipt.length>96000)throw badRequest('Read the complete annexure before creating the project.');
  const [payload,sig,extra]=receipt.split('.');
  if(!payload||!sig||extra||!(/^[A-Za-z0-9_-]{43}$/.test(sig)))throw badRequest('Invalid source inspection. Re-read the tender.');
  const expected=Buffer.from(signature(payload));const actual=Buffer.from(sig);

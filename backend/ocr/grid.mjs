@@ -156,9 +156,10 @@ export function referenceMontage(table,numbers,createCanvas){
  return {canvas,rects,cols};
 }
 
-// Reconstruct columns on borderless digital PDFs (e.g. SAP / ERP work orders)
-// using visual token X-coordinates anchored to a detected table header row.
-export function textColumns(items, viewport = null, util = null) {
+// Reconstruct columns on borderless digital PDFs (e.g. SAP / ERP / Excel-exported work orders)
+// using visual token X-coordinates anchored to a single-line or 2-line table header row,
+// with optional continuation-page fallback from the previous page's verified column layout.
+export function textColumns(items, viewport = null, util = null, prevColumns = null) {
   const rows = [];
   for (const item of items || []) {
     if (typeof item?.str !== 'string' || !item.str.trim()) continue;
@@ -181,7 +182,7 @@ export function textColumns(items, viewport = null, util = null) {
     const cells = [];
     for (const t of tokens) {
       const prev = cells.at(-1);
-      if (prev && t.x - prev.right <= Math.max(6, t.size * 0.9)) {
+      if (prev && t.x - prev.right <= Math.max(4.5, t.size * 0.72)) {
         const gap = t.x - prev.right;
         if (gap > t.size * 0.12 && !prev.text.endsWith(' ') && !t.text.startsWith(' ')) prev.text += ' ';
         prev.text += t.text;
@@ -190,36 +191,156 @@ export function textColumns(items, viewport = null, util = null) {
         cells.push({ left: t.x, right: t.right, text: t.text });
       }
     }
-    return cells.map(c => ({ ...c, text: c.text.trim() })).filter(c => c.text);
-  }).filter(r => r.length);
+    return { y: r.y, size: r.size, cells: cells.map(c => ({ ...c, text: c.text.trim() })).filter(c => c.text) };
+  }).filter(r => r.cells.length);
 
   const role = raw => {
     const n = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    if (/^(?:s no|sr no|sl no|sno|point|point no|item no|ref|reference|serial|serial no|boq no)$/.test(n)) return 'point';
-    if (/^(?:description|description of work|description of works|description of item|description of items|particulars|particulars of work|sub head|sub head item of work|item description|work description|activity|scope of work|item|material description)$/.test(n)) return 'description';
-    if (/^(?:unit|units|uom|measure|unit of measure|unit of measurement)$/.test(n)) return 'uom';
-    if (/^(?:qty|quantity|total qty|total quantity|estimated qty|estimated quantity|approx qty|count)$/.test(n)) return 'quantity';
-    if (/^(?:rate|rates|unit price|unit rate|unit rates|rate per unit|price|quoted rate)(?: in)?(?: rs| inr)?$/.test(n)) return 'rate';
-    if (/^(?:amount|total amount|total value|total price|value|extended amount|total|net amount|line total)(?: in)?(?: rs| inr)?$/.test(n)) return 'amount';
+    if (/^(?:s no|sr no|sl no|sno|slno|srno|point|point no|item no|item sl no|boq no|boq item no|boq sl no|ref|reference|serial|serial no|line no|pos|pos no)$/.test(n)) return 'point';
+    if (/^(?:description|description of work|description of works|description of item|description of items|description of goods|description of material|description of service|description of services|particulars|particulars of work|particulars of item|particulars of items|sub head|sub head item of work|item description|work description|activity|scope of work|item|item name|material description|service description|goods description|item specification|specification)$/.test(n)) return 'description';
+    if (/^(?:unit|units|uom|u o m|um|measure|unit of measure|unit of measurement|measurement unit|unit of qty)$/.test(n)) return 'uom';
+    if (/^(?:qty|quantity|total qty|total quantity|estimated qty|estimated quantity|approx qty|approximate quantity|order qty|ordered qty|ordered quantity|po qty|boq qty|boq quantity|tender qty|tender quantity|req qty|required qty|required quantity|net qty|count)$/.test(n)) return 'quantity';
+    if (/^(?:(?:basic|quoted|awarded|contract|supply|erection|ex works|unit|l1|final) )?(?:rate|rates|price)(?: per unit)?(?: in)?(?: rs| inr)?(?: each)?$/.test(n)) return 'rate';
+    if (/^(?:(?:total|basic|total basic|taxable|extended|net|line|quoted|order|item) )?(?:amount|value|price|total|cost)(?: in)?(?: rs| inr)?(?: excl(?:uding)? gst)?$/.test(n)) return 'amount';
     return null;
   };
 
-  const headerIndex = visualRows.findIndex(cells => {
+  const isHeaderCells = cells => {
     if (cells.length < 4 || cells.length > 16) return false;
     const matched = new Set(cells.map(c => role(c.text)).filter(Boolean));
     return matched.size >= 3 && (matched.has('description') || matched.size >= 4);
-  });
-  if (headerIndex < 0) return null;
+  };
 
-  const header = visualRows[headerIndex];
+  const mergeHeaderPair = (r1, r2) => {
+    const dy = Math.abs(r2.y - r1.y);
+    if (dy > Math.max(24, Math.max(r1.size, r2.size) * 2.6)) return null;
+    if (r1.cells.length > 16 || r2.cells.length > 16 || r1.cells.length + r2.cells.length < 4) return null;
+    const clusters = r1.cells.map(c => ({ left: c.left, right: c.right, text: c.text }));
+    for (const c of r2.cells) {
+      let bestIdx = -1, bestScore = Infinity;
+      for (let j = 0; j < clusters.length; j++) {
+        const cl = clusters[j];
+        const overlap = Math.min(cl.right, c.right) - Math.max(cl.left, c.left);
+        const dist = overlap >= -4 ? -overlap : Math.abs(((cl.left + cl.right) / 2) - ((c.left + c.right) / 2));
+        if (overlap >= -4 || dist <= 26) {
+          const prevRight = j > 0 ? clusters[j - 1].right : -Infinity;
+          const nextLeft = j + 1 < clusters.length ? clusters[j + 1].left : Infinity;
+          if (c.left >= prevRight - 2 && c.right <= nextLeft + 2 && dist < bestScore) {
+            bestScore = dist; bestIdx = j;
+          }
+        }
+      }
+      if (bestIdx >= 0) {
+        const cl = clusters[bestIdx];
+        cl.left = Math.min(cl.left, c.left);
+        cl.right = Math.max(cl.right, c.right);
+        cl.text = (cl.text + ' ' + c.text).trim();
+      } else {
+        clusters.push({ left: c.left, right: c.right, text: c.text });
+        clusters.sort((a, b) => a.left - b.left);
+      }
+    }
+    return isHeaderCells(clusters) ? clusters : null;
+  };
+
+  const roleCount = cells => new Set(cells.map(c => role(c.text)).filter(Boolean)).size;
+  let headerIndex = visualRows.findIndex(r => isHeaderCells(r.cells));
+  let headerSpan = 1;
+  let header = headerIndex >= 0 ? visualRows[headerIndex].cells : null;
+
+  if (headerIndex > 0) {
+    const mergedPrev = mergeHeaderPair(visualRows[headerIndex - 1], visualRows[headerIndex]);
+    if (mergedPrev && roleCount(mergedPrev) > roleCount(header)) {
+      headerIndex -= 1;
+      headerSpan = 2;
+      header = mergedPrev;
+    }
+  }
+  if (headerIndex >= 0 && headerSpan === 1 && headerIndex + 1 < visualRows.length) {
+    const mergedNext = mergeHeaderPair(visualRows[headerIndex], visualRows[headerIndex + 1]);
+    if (mergedNext && roleCount(mergedNext) > roleCount(header)) {
+      headerSpan = 2;
+      header = mergedNext;
+    }
+  }
+  if (headerIndex < 0) {
+    for (let i = 0; i < visualRows.length - 1; i++) {
+      const merged = mergeHeaderPair(visualRows[i], visualRows[i + 1]);
+      if (merged) {
+        headerIndex = i;
+        headerSpan = 2;
+        header = merged;
+        break;
+      }
+    }
+  }
+
+  const projectRows = (cols, startAt, mergedHeaderRow = null, span = 0) => {
+    const { width, L, sep, descCol } = cols;
+    const colAt = x => {
+      let j = 0;
+      while (j < sep.length && x >= sep[j]) j++;
+      return j;
+    };
+    const out = [];
+    for (let i = 0; i < visualRows.length; i++) {
+      const cells = visualRows[i].cells;
+      if (mergedHeaderRow && i < startAt) {
+        out.push(cells.map(c => c.text));
+        continue;
+      }
+      if (mergedHeaderRow && i === startAt) {
+        out.push(mergedHeaderRow.map(c => c.text));
+        i += span - 1;
+        continue;
+      }
+      if (cells.length === 1) {
+        const c = cells[0];
+        const firstCol = colAt(c.left + 2);
+        const lastCol = colAt(Math.max(c.left + 2, c.right - 2));
+        // A full-width spanning banner, horizontal rule, footer, or T&C prose paragraph stays single-cell.
+        if (lastCol - firstCol >= 2) {
+          out.push([c.text]);
+          continue;
+        }
+      }
+      const row = Array(width).fill('');
+      for (const c of cells) {
+        let j;
+        if (descCol >= 0 && Math.abs(c.left - L[descCol]) <= 14 && (descCol === width - 1 || c.right <= L[descCol + 1] - 4)) {
+          j = descCol;
+        } else {
+          j = colAt((c.left + c.right) / 2);
+        }
+        row[j] = row[j] ? row[j] + ' ' + c.text : c.text;
+      }
+      out.push(row);
+    }
+    Object.defineProperty(out, 'columns', { value: cols, enumerable: false });
+    return out;
+  };
+
+  if (headerIndex < 0) {
+    if (!prevColumns || prevColumns.width < 4) return null;
+    const candidate = projectRows(prevColumns, 0);
+    const numCell = s => /\d/.test(s) && /^[₹RsINR.,\d\s/-]+$/i.test(s.trim());
+    const dataRows = candidate.filter(r =>
+      r.length === prevColumns.width &&
+      r.filter(Boolean).length >= 4 &&
+      prevColumns.numericCols.filter(j => numCell(r[j] || '')).length >= 2
+    );
+    return dataRows.length >= 2 ? candidate : null;
+  }
+
   const width = header.length;
   const L = header.map(c => c.left);
   const R = header.map(c => c.right);
   const descCol = header.findIndex(c => role(c.text) === 'description');
+  const numericCols = header.map((c, j) => ['quantity', 'rate', 'amount'].includes(role(c.text)) ? j : -1).filter(j => j >= 0);
 
   // Expand column envelopes from matching full-width data rows below the header.
-  for (let i = headerIndex + 1; i < visualRows.length; i++) {
-    const cells = visualRows[i];
+  for (let i = headerIndex + headerSpan; i < visualRows.length; i++) {
+    const cells = visualRows[i].cells;
     if (cells.length !== width) continue;
     const nextL = L.map((v, j) => Math.min(v, cells[j].left));
     const nextR = R.map((v, j) => Math.max(v, cells[j].right));
@@ -237,44 +358,6 @@ export function textColumns(items, viewport = null, util = null) {
       sep.push((R[j] + L[j + 1]) / 2);
     }
   }
-  const colAt = x => {
-    let j = 0;
-    while (j < sep.length && x >= sep[j]) j++;
-    return j;
-  };
 
-  const out = [];
-  for (let i = 0; i < visualRows.length; i++) {
-    const cells = visualRows[i];
-    if (i < headerIndex) {
-      out.push(cells.map(c => c.text));
-      continue;
-    }
-    if (i === headerIndex) {
-      out.push(cells.map(c => c.text));
-      continue;
-    }
-    if (cells.length === 1) {
-      const c = cells[0];
-      const firstCol = colAt(c.left + 2);
-      const lastCol = colAt(Math.max(c.left + 2, c.right - 2));
-      // A full-width spanning banner, horizontal rule, footer, or T&C prose paragraph stays single-cell.
-      if (lastCol - firstCol >= 2) {
-        out.push([c.text]);
-        continue;
-      }
-    }
-    const row = Array(width).fill('');
-    for (const c of cells) {
-      let j;
-      if (descCol >= 0 && Math.abs(c.left - L[descCol]) <= 14 && (descCol === width - 1 || c.right <= L[descCol + 1] - 4)) {
-        j = descCol;
-      } else {
-        j = colAt((c.left + c.right) / 2);
-      }
-      row[j] = row[j] ? row[j] + ' ' + c.text : c.text;
-    }
-    out.push(row);
-  }
-  return out;
+  return projectRows({ width, L, R, sep, descCol, numericCols }, headerIndex, header, headerSpan);
 }

@@ -9,7 +9,7 @@ import { textColumns } from './grid.mjs';
 
 const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const bound = n => Math.max(0, Math.min(1, n));
-let doc;
+let doc, prevColumns = null;
 
 function visualRows(items, viewport, page) {
   const words = [];
@@ -68,7 +68,8 @@ async function readPage({number,preview}) {
       const broken = invalidHindi || /[\uFFFD\u0000-\u0008\uE000-\uF8FF]/u.test(body) || !/[\p{L}\d]/u.test(body);
       if (!embedded && !lost && !broken && !vertical && body.trim().length>=5) {
         if (Buffer.byteLength(body)>256000 || lines.length>3000) return {error:'dense'};
-        const gridRows = textColumns(text.items, view, Util);
+        const gridRows = textColumns(text.items, view, Util, prevColumns);
+        if (gridRows?.columns) prevColumns = gridRows.columns;
         return gridRows ? {lines, gridRows} : {lines};
       }
     }
@@ -90,6 +91,7 @@ async function readPage({number,preview}) {
 process.on('message', async message => {
   try {
     if (message.open) {
+      prevColumns = null;
       const task = getDocument({
         data:new Uint8Array(await readFile(process.argv[2])), password:message.password, verbosity:0,
         cMapUrl:join(root,'cmaps')+'/', cMapPacked:true, standardFontDataUrl:join(root,'standard_fonts')+'/',
