@@ -7,6 +7,15 @@ import { renderNationalHandoverEmail, nationalMailStatus } from '../../src/modul
 import { projectNotificationCondition } from '../../src/services/notifications/recordAccess.js';
 import { explicitCatalogueFloor } from '../../src/tenancy/shopfloorPolicy.js';
 import { createEquipmentProduct } from '../../src/modules/projects/portalSummary.js';
+import { prepareTender } from '../../src/modules/projects/tenderTables.js';
+import {
+  PRE_PRODUCTION_STEPS,
+  PRODUCTION_STEPS,
+  SUPERVISOR_DUTIES,
+  buildDefaultPreSteps,
+  buildDefaultProdSteps,
+  computeSopMetrics,
+} from '../../src/models/nationalOrderSop.js';
 
 import { AuditEvent } from '../../src/models/index.js';
 
@@ -244,3 +253,136 @@ test('createEquipmentProduct creates active SS/Clean Room FG item routed to CLEA
     AuditEvent.create = origAuditCreate;
   }
 });
+
+test('prepareTender parses dual-rate Supply + Installation BOQs (K_INDIA_BOQ format) with exact rupees and metadata', () => {
+  const sheet = {
+    name: 'BOQ',
+    rows: [
+      ['NATIONAL GROUP OF COMPANIES', '', '', '', '', '', '', ''],
+      ['TO: M/S K - INDIA', '', '', '', '', 'Qtn No.', '114/26-27', ''],
+      ['Sr. No.', 'Particullers/ Drawings', 'Qty.', 'UOM', 'Supply Price', 'Supply Amount', 'Installation Price', 'Installaton Amount'],
+      ['A', 'CLEAN ROOM PARTITION & CEILING SYSTEM', '', '', '', '', '', ''],
+      ['1', 'Modular Clean Room Wall Panel 50mm PUF GPSP', '120', 'SQM', '2450', '294000', '450', '54000'],
+      ['2', 'Dynamic Pass Box SS 304 Interlocked', '2', 'NOS', '145000', '290000', '12500', '25000'],
+      ['3', 'Testing, Commissioning & ISO Class 8 Validation', '1', 'JOB', '', '', '35000', '35000'],
+      ['', 'Specification Note: Silicone sealant food grade included', '0', 'LOT', '', '', '', ''],
+      ['', 'Total of Supply Part', '', '', '', '584000', '', ''],
+      ['', 'Total of Installation Part', '', '', '', '', '', '114000'],
+      ['', 'Net Total INR', '', '', '', '', '', '698000'],
+    ],
+  };
+
+  const out = prepareTender([sheet]);
+  assert.equal(out.metadata.tenderNo, '114/26-27');
+  assert.match(out.metadata.clientName || '', /K\s*-\s*INDIA/i);
+  assert.equal(out.declaredTotal, '698000');
+
+  // Row 1 & Row 2 split cleanly into Supply (PRODUCT) + Installation (WORK); Row 3 stays single WORK line; spec row skipped
+  assert.equal(out.rows.length, 5);
+  assert.equal(out.rows.filter(r => r.issues.length > 0).length, 0);
+
+  const byPoint = new Map(out.rows.map(r => [r.point, r]));
+  assert.equal(byPoint.get('1-S')?.kind, 'PRODUCT');
+  assert.equal(byPoint.get('1-S')?.amount, '294000');
+  assert.equal(byPoint.get('1-I')?.kind, 'WORK');
+  assert.equal(byPoint.get('1-I')?.amount, '54000');
+  assert.equal(byPoint.get('2-S')?.kind, 'PRODUCT');
+  assert.equal(byPoint.get('2-S')?.amount, '290000');
+  assert.equal(byPoint.get('2-I')?.kind, 'WORK');
+  assert.equal(byPoint.get('2-I')?.amount, '25000');
+  assert.equal(byPoint.get('3')?.kind, 'WORK');
+  assert.equal(byPoint.get('3')?.amount, '35000');
+
+  const grandSum = out.rows.reduce((sum, r) => sum + Number(r.amount), 0);
+  assert.equal(grandSum, 698000);
+});
+
+test('NationalOrderSop computeSopMetrics enforces 16+12 steps, 3-day Purchase SLA, 4-stakeholder QC, and payment-gated dispatch readiness', () => {
+  assert.equal(PRE_PRODUCTION_STEPS.length, 16);
+  assert.equal(PRODUCTION_STEPS.length, 12);
+  assert.equal(SUPERVISOR_DUTIES.length, 8);
+
+  const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const day = 24 * 60 * 60 * 1000;
+
+  // 1. AVAILABLE path skips shortage steps P13-P16 -> 12 applicable steps
+  const availPre = buildDefaultPreSteps().map(s => ({
+    ...s,
+    done: !['P13', 'P14', 'P15', 'P16'].includes(s.code),
+  }));
+  const availMetrics = computeSopMetrics({
+    materialAvailability: 'AVAILABLE',
+    preSteps: availPre,
+    prodSteps: buildDefaultProdSteps(),
+    qcSignoffs: {},
+    dispatchGate: {},
+  }, now);
+  assert.equal(availMetrics.preTotal, 12);
+  assert.equal(availMetrics.preDone, 12);
+  assert.equal(availMetrics.prePct, 100);
+  assert.equal(availMetrics.followUpOpen, false);
+  assert.equal(availMetrics.dispatchReady, false);
+
+  // 2. SHORTAGE path tracks 3-day Purchase Follow-Up SLA (on-time vs overdue vs completed)
+  const shortageOnTime = computeSopMetrics({
+    materialAvailability: 'SHORTAGE',
+    purchaseFollowUpDueAt: new Date(now + 2 * day),
+    preSteps: buildDefaultPreSteps(),
+    prodSteps: buildDefaultProdSteps(),
+  }, now);
+  assert.equal(shortageOnTime.preTotal, 16);
+  assert.equal(shortageOnTime.followUpOpen, true);
+  assert.equal(shortageOnTime.followUpOverdue, false);
+  assert.equal(shortageOnTime.followUpDaysLeft, 2);
+
+  const shortageOverdue = computeSopMetrics({
+    materialAvailability: 'SHORTAGE',
+    purchaseFollowUpDueAt: new Date(now - 2 * day),
+    preSteps: buildDefaultPreSteps(),
+    prodSteps: buildDefaultProdSteps(),
+  }, now);
+  assert.equal(shortageOverdue.followUpOpen, true);
+  assert.equal(shortageOverdue.followUpOverdue, true);
+
+  // 3. Dispatch readiness requires ALL 4 stakeholders + Packing List + Advance Paid + Against-PI Paid
+  const allProdDone = buildDefaultProdSteps().map(s => ({ ...s, status: 'DONE' }));
+  const threeQc = {
+    marketing: { signed: true },
+    designer: { signed: true },
+    customer: { signed: true },
+    supervisor: { signed: false },
+  };
+  const notReadyMissingQc = computeSopMetrics({
+    materialAvailability: 'AVAILABLE',
+    preSteps: availPre,
+    prodSteps: allProdDone,
+    qcSignoffs: threeQc,
+    dispatchGate: { advancePaymentVerified: true, againstPiPaymentVerified: true, packingListNo: 'PL-001' },
+  }, now);
+  assert.equal(notReadyMissingQc.qcCount, 3);
+  assert.equal(notReadyMissingQc.qcAllSigned, false);
+  assert.equal(notReadyMissingQc.dispatchReady, false);
+
+  const fourQc = { ...threeQc, supervisor: { signed: true } };
+  const notReadyMissingPayment = computeSopMetrics({
+    materialAvailability: 'AVAILABLE',
+    preSteps: availPre,
+    prodSteps: allProdDone,
+    qcSignoffs: fourQc,
+    dispatchGate: { advancePaymentVerified: true, againstPiPaymentVerified: false, packingListNo: 'PL-001' },
+  }, now);
+  assert.equal(notReadyMissingPayment.qcAllSigned, true);
+  assert.equal(notReadyMissingPayment.dispatchReady, false);
+
+  const ready = computeSopMetrics({
+    materialAvailability: 'AVAILABLE',
+    preSteps: availPre,
+    prodSteps: allProdDone,
+    qcSignoffs: fourQc,
+    dispatchGate: { advancePaymentVerified: true, againstPiPaymentVerified: true, packingListNo: 'PL-001' },
+  }, now);
+  assert.equal(ready.prodPct, 100);
+  assert.equal(ready.qcAllSigned, true);
+  assert.equal(ready.dispatchReady, true);
+});
+

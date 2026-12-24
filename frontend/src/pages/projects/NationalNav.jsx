@@ -1,10 +1,11 @@
 import { Link } from 'react-router-dom';
-import { Gauge, FolderKanban, Factory, BellRing } from 'lucide-react';
+import { Gauge, FolderKanban, Factory, ClipboardCheck, BellRing } from 'lucide-react';
 
 const LINKS = [
   { key: 'hub', to: '/projects/hub', label: 'National hub', icon: Gauge },
   { key: 'projects', to: '/projects', label: 'Tender projects', icon: FolderKanban },
   { key: 'equipment', to: '/projects/equipment', label: 'SS & Clean Room', icon: Factory },
+  { key: 'sop', to: '/projects/sop', label: 'SOP & Supervisor', icon: ClipboardCheck },
   { key: 'trail', to: '/projects/trail', label: 'Handovers & trail', icon: BellRing },
 ];
 

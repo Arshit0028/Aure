@@ -113,9 +113,10 @@ const DECIDES = (allowed) => [...allowed].some((p) => p === "admin.read" || p.en
 const ALL_MODULES = [
   {
     id: "projects",
+    nationalOnly: true,
     domains: ["projects"],
     label: "Projects",
-    caption: "National tenders, SS & Clean Room, handovers",
+    caption: "National tenders, SS & Clean Room, SOP & handovers",
     icon: BriefcaseBusiness,
     hue: "iris",
     home: "/projects",
@@ -129,6 +130,7 @@ const ALL_MODULES = [
           { to: "/projects", label: "Project register", icon: LayoutGrid, perm: "projects.read", end: true },
           { to: "/projects/new", label: "New tender project", icon: FileSpreadsheet, perm: "projects.create" },
           { to: "/projects/equipment", label: "SS & Clean Room", icon: Factory, perm: "projects.read" },
+          { to: "/projects/sop", label: "SOP & Supervisor", icon: ClipboardCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
           { to: "/projects/trail", label: "Handovers & trail", icon: Mail, perm: "projects.read" },
         ],
       },
@@ -200,6 +202,7 @@ const ALL_MODULES = [
 
   {
     id: "workflow",
+    nemrOnly: true,
     domains: [],
     label: "Plant flow",
     caption: "Every work order, end to end",
@@ -303,10 +306,18 @@ const ALL_MODULES = [
             perm: "sales.read",
           },
           {
+            to: "/sales/proforma",
+            label: "Proforma invoices (PI)",
+            icon: Receipt,
+            perm: ["sales.read", "accounts.read"],
+            nationalOnly: true,
+          },
+          {
             to: "/sales/complaints",
             label: "Complaints",
             icon: MessageSquareWarning,
             perm: "sales.read",
+            nemrOnly: true,
           },
           {
             /* Sales raises gate passes for material going out to a customer
@@ -315,6 +326,7 @@ const ALL_MODULES = [
             label: "Gate passes (RGP / NRGP)",
             icon: PackageCheck,
             perm: "sales.read",
+            nemrOnly: true,
           },
           {
             /* Approved terms & conditions templates every quotation takes its terms from. */
@@ -328,6 +340,7 @@ const ALL_MODULES = [
             label: "Orders at the Sales stage",
             icon: Workflow,
             perm: "sales.read",
+            nemrOnly: true,
           },
           {
             /* Sales' own screen: raising, following and receiving costings never leaves Sales. */
@@ -420,6 +433,7 @@ const ALL_MODULES = [
         label: "Order work",
         items: [
           { to: "/design/workspace", label: "Design work desk", hint: "Sales orders step by step: review, BOM, drawings, cost, hand over", icon: MessageSquareText, perm: "design.read" },
+          { to: "/production/boms", label: "Bills of material (BOM)", hint: "Create & revise SS / Clean Room / MS BOMs", icon: Layers, perm: ["design.read", "production.read"], nationalOnly: true },
           /* Listed here for the people in Design (design.read). Who may open the page is unchanged: the
              address keeps Production's rule (production.read or design.read), and Sales, who see this
              module for costing, keep the Design menu they had (Costing first, not this page). */
@@ -497,12 +511,14 @@ const ALL_MODULES = [
             label: "Reorder suggestions",
             icon: RefreshCw,
             perm: "purchase.read",
+            nemrOnly: true,
           },
           {
             to: "/purchase/wo-costing",
             label: "Work order material rates",
             icon: Calculator,
             perm: "purchase.update",
+            nemrOnly: true,
           },
         ],
       },
@@ -626,6 +642,7 @@ const ALL_MODULES = [
             label: "MRO issues",
             icon: Wrench,
             perm: "inventory.read",
+            nemrOnly: true,
           },
           {
             to: "/inventory/gate-passes",
@@ -639,6 +656,7 @@ const ALL_MODULES = [
             label: "Overdue returns",
             icon: AlarmClock,
             perm: "inventory.read",
+            nemrOnly: true,
           },
         ],
       },
@@ -668,6 +686,7 @@ const ALL_MODULES = [
             label: "Material groups",
             icon: Layers,
             perm: "inventory.read",
+            nemrOnly: true,
           },
         ],
       },
@@ -699,6 +718,7 @@ const ALL_MODULES = [
       {
         label: "Shop floor",
         items: [
+          { to: "/projects/sop", label: "SOP & Fabrication Tracker", icon: ClipboardCheck, perm: ["production.read", "projects.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"], nationalOnly: true },
           { to: "/dashboards/production", label: "Production overview", icon: ChartNoAxesColumn, perm: "production.read" },
           {
             /* One entry, three views (?view=list|board|incoming): the floor queue by shop floor, the
@@ -719,6 +739,7 @@ const ALL_MODULES = [
             label: "Panel orders",
             icon: LayoutGrid,
             perm: ["production.read", "design.read", "sales.read"],
+            nemrOnly: true,
           },
           {
             to: "/production/entries",
@@ -731,12 +752,14 @@ const ALL_MODULES = [
             label: "Material planning",
             icon: CalendarRange,
             perm: "production.read",
+            nemrOnly: true,
           },
           {
             to: "/costing/analysis",
             label: "Cost analysis",
             icon: CalendarRange,
             perm: "costing.read",
+            nemrOnly: true,
           },
         ],
       },
@@ -766,6 +789,7 @@ const ALL_MODULES = [
             label: "BOM where used",
             icon: Layers,
             perm: "production.read",
+            nemrOnly: true,
           },
         ],
       },
@@ -818,6 +842,7 @@ const ALL_MODULES = [
 
   {
     id: "upkeep",
+    nemrOnly: true,
     domains: ["maintenance"],
     label: "Maintenance",
     caption: "Machines and breakdowns",
@@ -892,7 +917,7 @@ const ALL_MODULES = [
     home: "/accounts/reports",
     match: (p) => p.startsWith("/accounts") || dash("finance", "expenses")(p),
     /* A receipt opened from an invoice or the receipts list, and the work order behind a profitability line. */
-    uses: ["/sales/receipts", "/production/work-orders", "/inventory/grns"],
+    uses: ["/sales/receipts", "/sales/proforma", "/production/work-orders", "/inventory/grns"],
     sections: [
       {
         items: [
@@ -904,6 +929,13 @@ const ALL_MODULES = [
             label: "Financial reports",
             icon: ChartNoAxesColumn,
             perm: "accounts.read",
+          },
+          {
+            to: "/sales/proforma",
+            label: "Proforma invoices (PI)",
+            icon: Receipt,
+            perm: ["accounts.read", "sales.read"],
+            nationalOnly: true,
           },
           {
             to: "/accounts/sales-invoices",
@@ -930,6 +962,7 @@ const ALL_MODULES = [
             label: "Overdue returns (RGP)",
             icon: AlarmClock,
             perm: "accounts.read",
+            nemrOnly: true,
           },
           {
             to: "/accounts/receivables",
@@ -942,6 +975,7 @@ const ALL_MODULES = [
             label: "PO amendments",
             icon: FileText,
             perm: ["accounts.read", "purchase.read"],
+            nemrOnly: true,
           },
           {
             to: "/accounts/journals",
