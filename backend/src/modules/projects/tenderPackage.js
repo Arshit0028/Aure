@@ -3,14 +3,14 @@ import { assistTender } from './tenderAssistant.js';
 import { splitTenders } from './tenderSelection.js';
 import {signInspection} from './sourceReview.js';
 import {suggestHeader,annexureKey} from './preview.js';
-import {digest,invalid} from './policy.js';
+import {digest,invalid,MAX_PROJECT_PACKAGE_BYTES} from './policy.js';
 import {inspectAnnexure,validateFile} from './import.js';
 
 export function sourceManifest(files){
   if(!files?.length||files.length>8)invalid('Select one to eight tender documents.');
   const hashes=files.map(file=>digest(validateFile(file).buffer));
   if(new Set(hashes).size!==files.length)invalid('The same file was selected twice. Remove the duplicate.');
-  if(files.reduce((s,f)=>s+f.buffer.length,0)>16*1024*1024)invalid('Select up to 16 MB of tender documents in total.');
+  if(files.reduce((s,f)=>s+f.buffer.length,0)>MAX_PROJECT_PACKAGE_BYTES)invalid('Select up to 64 MB of tender documents in total.');
   return {hashes,sourceHash:hashes.length===1?hashes[0]:digest(hashes)};
 }
 

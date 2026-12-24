@@ -14,7 +14,7 @@ const portableScript=fileURLToPath(new URL('../../../ocr/extract.mjs',import.met
 // Never expose ERP credentials to an untrusted document processor.
 const isolatedEnv=()=>({PATH:process.env.PATH||'',HOME:tmpdir(),TMPDIR:tmpdir(),LANG:'C.UTF-8',OMP_THREAD_LIMIT:'2',...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})});
 const portable=async(file)=>{
- const {stdout}=await run(process.execPath,['--max-old-space-size=256',portableScript,file],{...options,timeout:240000,maxBuffer:4*1024*1024,env:isolatedEnv(),killSignal:'SIGKILL'});
+ const {stdout}=await run(process.execPath,['--max-old-space-size=384',portableScript,file],{...options,timeout:240000,maxBuffer:4*1024*1024,env:isolatedEnv(),killSignal:'SIGKILL'});
  const {pages}=JSON.parse(stdout);
  if(!Array.isArray(pages)||!pages.length||pages.length>MAX_PAGES||pages.some(p=>typeof p.content!=='string'||!p.content.trim()))throw Error('Incomplete local PDF read');
  const ocrPages=pages.filter(p=>p.ocr).length;
@@ -95,7 +95,7 @@ export async function reviewImage(buffer,page,signal){
     const file=join(dir,'source.pdf');
     await writeFile(file,buffer,{mode:0o600});
     const script=fileURLToPath(new URL('../../../ocr/renderPage.mjs',import.meta.url));
-    const {stdout}=await run(process.execPath,['--max-old-space-size=256',script,file,String(page)],
+    const {stdout}=await run(process.execPath,['--max-old-space-size=384',script,file,String(page)],
       {...options,signal,encoding:'buffer',maxBuffer:2800000,env:isolatedEnv(),killSignal:'SIGKILL'});
     if(stdout[0]!==255||stdout[1]!==216)throw Error('Invalid render');
     return stdout;

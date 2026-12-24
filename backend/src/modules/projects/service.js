@@ -4,11 +4,55 @@ import { requireNationalPlant } from '../../services/civilBoq.js';
 import { postOutbound, UNUSABLE_STORE_TYPES } from '../../services/stockService.js';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
-import { digest, identity, text, number, paise, extendedPaise, qtyAdd, checkExcess, raValue, canTransition, allocateTax } from './policy.js';
+import { digest, identity, text, number, paise, extendedPaise, qtyAdd, checkExcess, raValue, canTransition, allocateTax, INLINE_DOCUMENT_BYTES, MAX_PROJECT_FILE_BYTES } from './policy.js';
 import { sourceManifest } from './tenderPackage.js';
 import { reviewMasters, ensureMasters } from './import.js';
 import { verifySourceReview } from './sourceReview.js';
 const M=n=>mongoose.model(n),same=(a,b)=>String(a?._id||a)===String(b?._id||b);
+let projectBucket=null,projectBucketDb=null;
+function getProjectBucket(){
+  const db=mongoose.connection?.db;
+  if(!db)throw conflict('Project document storage is not ready.');
+  if(!projectBucket||projectBucketDb!==db){
+    projectBucket=new mongoose.mongo.GridFSBucket(db,{bucketName:'national_project_files'});
+    projectBucketDb=db;
+  }
+  return projectBucket;
+}
+export async function stageLargeAttachments(files,plant){
+  const staged=new Map();
+  if(!Array.isArray(files)||!files.length)return staged;
+  try{
+    for(const [i,file] of files.entries()){
+      if(!file?.buffer?.length||file.buffer.length<=INLINE_DOCUMENT_BYTES||file.buffer.length>MAX_PROJECT_FILE_BYTES)continue;
+      const bucket=getProjectBucket();
+      const id=await new Promise((resolve,reject)=>{
+        const up=bucket.openUploadStream(String(file.originalname||'attachment').slice(0,200),{
+          metadata:{plant:String(plant),sha256:digest(file.buffer),bytes:file.buffer.length}
+        });
+        up.once('error',reject);
+        up.once('finish',()=>resolve(up.id));
+        up.end(file.buffer);
+      });
+      staged.set(i,id);
+    }
+    return staged;
+  }catch(error){
+    await dropLargeAttachments(staged);
+    throw error;
+  }
+}
+export async function dropLargeAttachments(staged){
+  if(!staged?.size)return;
+  for(const id of staged.values()){
+    try{await getProjectBucket().delete(id);}catch{}
+  }
+}
+async function readLargeAttachment(id){
+  const chunks=[];
+  for await(const chunk of getProjectBucket().openDownloadStream(id))chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
 const permit=(actor,key)=>actor.permissionSet?.has(key)||actor.permissionSet?.has('*');
 const admin=actor=>permit(actor,'admin.update');
 const internal=actor=>['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>permit(actor,k));
@@ -46,7 +90,7 @@ function assertApprover(p,a,e){
 }
 
 async function evidence(p,id,kind,session){validId(id,'Evidence');const d=await Doc.findOne({_id:id,plant:p.plant,project:p._id,kind}).select('_id').session(session).lean();if(!d)throw badRequest('Attach the required evidence in this project first.');return d._id;}
-export async function createProject({body,file,files=[file],actor,session}){
+export async function createProject({body,file,files=[file],large,actor,session}){
   const plant=await requireNationalPlant();
   const {hashes,sourceHash}=sourceManifest(files);
   if(body.confirmed!==true)throw badRequest('Explicitly verify the annexure rows and master identities.');
@@ -80,10 +124,13 @@ export async function createProject({body,file,files=[file],actor,session}){
   const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){
     const multi=files.length>1;
+    const gridfsId=large?.get(i);
+    if(original.buffer.length>INLINE_DOCUMENT_BYTES&&!gridfsId)throw conflict('Large attachment was not staged.');
     await Doc.create([{plant:p.plant,project:p._id,kind:multi?'TENDER_SOURCE':'ANNEXURE',
       documentKey:multi?'S'+(i+1):'DEFAULT',revision:1,status:'APPROVED',
       name:String(original.originalname).slice(0,200),mime:original.mimetype||'application/octet-stream',
-      checksum:hashes[i],bytes:original.buffer.length,content:original.buffer,
+      checksum:hashes[i],bytes:original.buffer.length,
+      ...(gridfsId?{gridfsId}:{content:original.buffer}),
       createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
   }
   await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.',session);return p.toObject();
@@ -151,20 +198,22 @@ export async function detail(plant,id,actor,{page=1}={}){
   for(const pay of payments)for(const a of pay.allocations||[])if(billSet.has(String(a.bill))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
   return {project:p.toObject(),events,docs,moneyFlow,vendorCash,purchaseOrders:purchaseOrders.slice(0,500),purchaseTruncated,pendingPurchaseBills,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
-export async function uploadDocument({plant,id,actor,body,file,session}){
+export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
   const kind=String(body.kind);
   if(!['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
   if(!['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))requireManager(p,actor);
   else if(!isManager(p,actor)&&!p.points.some(x=>same(x.manager,actor._id)))throw forbidden('You are not assigned to a BOQ point.');
-  if(!file?.buffer?.length||file.buffer.length>5*1024*1024||!/\.(pdf|xlsx|xls|csv|png|jpe?g)$/i.test(file.originalname))throw badRequest('Attach a PDF, Excel, CSV or image up to 5 MB.');
+  if(!file?.buffer?.length||file.buffer.length>MAX_PROJECT_FILE_BYTES||!/\.(pdf|xlsx|xls|csv|png|jpe?g)$/i.test(file.originalname))throw badRequest('Attach a PDF, Excel, CSV or image up to 32 MB.');
+  const gridfsId=large?.get(0);
+  if(file.buffer.length>INLINE_DOCUMENT_BYTES&&!gridfsId)throw conflict('Large attachment was not staged.');
   const documentKey=identity(kind==='BG'?text(body.bgNumber,'BG number'):['DRAWING','GTP'].includes(kind)?text(body.clientReference,'Stable drawing or GTP identity'):text(body.clientReference||'DEFAULT','Document identity',200,false));
   const latest=await Doc.findOne({plant,project:p._id,kind,documentKey}).sort({revision:-1}).session(session).lean();const checksum=digest(file.buffer);
   if(await Doc.exists({plant,project:p._id,kind,checksum}).session(session))throw conflict('This exact evidence already exists for this document type.');
   const fields=kind==='BG'?{bgNumber:text(body.bgNumber,'BG number'),bank:text(body.bank,'Bank'),bgValue:paise(body.bgValue,'BG value'),validityDate:date(body.validityDate,'BG expiry',true)}:{};
-  const [doc]=await Doc.create([{plant,project:p._id,kind,documentKey,revision:(latest?.revision||0)+1,status:'DRAFT',name:String(file.originalname).slice(0,200),mime:file.mimetype||'application/octet-stream',checksum,bytes:file.buffer.length,content:file.buffer,clientReference:text(body.clientReference||'','Reference',200,false),createdBy:actor._id,...fields}],{session});
+  const [doc]=await Doc.create([{plant,project:p._id,kind,documentKey,revision:(latest?.revision||0)+1,status:'DRAFT',name:String(file.originalname).slice(0,200),mime:file.mimetype||'application/octet-stream',checksum,bytes:file.buffer.length,...(gridfsId?{gridfsId}:{content:file.buffer}),clientReference:text(body.clientReference||'','Reference',200,false),createdBy:actor._id,...fields}],{session});
   p.version++;await p.save({session});await audit(p,actor,'UPDATE','Attached project document '+kind,session);
-  const obj=doc.toObject();delete obj.content;return obj;
+  const obj=doc.toObject();delete obj.content;delete obj.gridfsId;return obj;
 }
 export async function documentAction({plant,id,docId,actor,action,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
@@ -174,12 +223,14 @@ export async function documentAction({plant,id,docId,actor,action,session}){
   p.version++;await p.save({session});await d.save({session});await audit(p,actor,'UPDATE','Document '+action+' '+d.kind+' revision '+d.revision,session);return d;
 }
 export async function downloadDocument({plant,id,docId,actor}){
-  const p=await project(id,plant);assertViewer(p,actor);const d=await Doc.findOne({plant,project:p._id,_id:validId(docId)}).select('+content').lean();
+  const p=await project(id,plant);assertViewer(p,actor);const d=await Doc.findOne({plant,project:p._id,_id:validId(docId)}).select('+content +gridfsId').lean();
   if(!d)throw notFound('Document not found.');
   if(!internal(actor)){if(d.status!=='APPROVED'||!['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE'].includes(d.kind))throw notFound('Document not found.');const latest=await Doc.findOne({plant,project:p._id,kind:d.kind,documentKey:d.documentKey,status:'APPROVED'}).sort({revision:-1}).select('_id').lean();if(!same(latest?._id,d._id))throw notFound('Document not found.');}
   if(['GTP','DRAWING'].includes(d.kind)&&!isManager(p,actor)&&!permit(actor,'projects.approve')){
     const latest=await Doc.findOne({plant,project:p._id,kind:d.kind,documentKey:d.documentKey,status:'APPROVED'}).sort({revision:-1}).select('_id').lean();if(!same(latest?._id,d._id))throw notFound('Approved document not found.');
-  }return d;
+  }
+  if(d.gridfsId&&!d.content)d.content=await readLargeAttachment(d.gridfsId);
+  return d;
 }
 
 export async function actionProject({plant,id,body,actor,session}){

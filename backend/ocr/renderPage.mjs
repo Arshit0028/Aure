@@ -8,10 +8,10 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 const root=dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const input=await fs.readFile(process.argv[2]);
 const index=Number(process.argv[3]);
-if(input.length>5*1024*1024 || !Number.isInteger(index) || index<1 || index>24) throw Error('Invalid page');
+if(input.length>32*1024*1024 || !Number.isInteger(index) || index<1 || index>24) throw Error('Invalid page');
 const task=getDocument({verbosity:0,data:new Uint8Array(input),cMapUrl:join(root,'cmaps')+'/',cMapPacked:true,
   standardFontDataUrl:join(root,'standard_fonts')+'/',useSystemFonts:false,isEvalSupported:false,
-  stopAtErrors:true,maxImageSize:20000000,disableFontFace:true});
+  stopAtErrors:true,maxImageSize:40000000,disableFontFace:true});
 try {
   const doc=await task.promise;
   if(doc.numPages>24) throw Error('Page limit');

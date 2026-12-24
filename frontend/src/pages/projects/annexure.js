@@ -1,7 +1,7 @@
 export function fileProblem(file) {
   if (!/\.(pdf|xlsx|xls|csv)$/i.test(file.name)) return 'Choose a PDF, Excel (.xlsx or .xls) or CSV annexure.';
   if (!file.size) return 'This file is empty. Save a complete copy and retry.';
-  if (file.size > 5 * 1024 * 1024) return 'The annexure exceeds 5 MB. Compress it or export the complete schedule as Excel or CSV.';
+  if (file.size > 32 * 1024 * 1024) return 'The annexure exceeds 32 MB. Compress it or export the complete schedule as Excel or CSV.';
   return '';
 }
 
@@ -26,7 +26,7 @@ export function tenderProblem(files) {
   if (!files?.length || files.length>8) return 'Select one to eight tender documents.';
   const issue=files.map(fileProblem).find(Boolean);
   if (issue) return issue;
-  if (files.reduce((n,f)=>n+f.size,0)>16*1024*1024) return 'Keep the combined tender under 16 MB.';
+  if (files.reduce((n,f)=>n+f.size,0)>64*1024*1024) return 'Keep the combined tender under 64 MB.';
   return '';
 }
 

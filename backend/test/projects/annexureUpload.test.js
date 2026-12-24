@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import PDFDocument from 'pdfkit';
+import mongoose from 'mongoose';
 import { inspectAnnexure, validateFile } from '../../src/modules/projects/import.js';
-import { normalizeRows, summary } from '../../src/modules/projects/policy.js';
+import { sourceManifest } from '../../src/modules/projects/tenderPackage.js';
+import { normalizeRows, summary, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_PACKAGE_BYTES, INLINE_DOCUMENT_BYTES } from '../../src/modules/projects/policy.js';
+import { NationalProjectDocument } from '../../src/models/nationalProject.js';
 import express from 'express';
 import {once} from 'node:events';
 import {annexureUpload} from '../../src/middleware/annexureUpload.js';
@@ -36,9 +39,9 @@ test('wide Excel formatting is harmless but actual out-of-range cells still bloc
 });
 
 test('project file size boundary and empty files',()=>{
-  const file={originalname:'contract.csv',buffer:Buffer.alloc(5*1024*1024)};
+  const file={originalname:'contract.csv',buffer:Buffer.alloc(32*1024*1024)};
   assert.equal(validateFile(file),file);
-  for(const size of [0,file.buffer.length+1])assert.throws(()=>validateFile({...file,buffer:Buffer.alloc(size)}),/5 MB/);
+  for(const size of [0,file.buffer.length+1])assert.throws(()=>validateFile({...file,buffer:Buffer.alloc(size)}),/32 MB/);
 });
 
 test('read a complete selectable PDF schedule without a provider',async()=>{
@@ -58,7 +61,7 @@ test('read a complete selectable PDF schedule without a provider',async()=>{
 
 test('multipart accepts the inclusive boundary and reports the correct per-module limit',async t=>{
   const app=express();
-  const limits={projects:5*1024*1024,quotations:ANNEXURE_MAX_BYTES};
+  const limits={projects:MAX_PROJECT_FILE_BYTES,quotations:ANNEXURE_MAX_BYTES};
   for(const [name,bytes] of Object.entries(limits)){
     app.post('/'+name,annexureUpload(name,bytes),(req,res)=>res.json({size:req.file.size}));
   }
@@ -77,4 +80,40 @@ test('multipart accepts the inclusive boundary and reports the correct per-modul
       else assert.equal(data.size,bytes);
     }
   }
+});
+
+test('sourceManifest enforces 32 MB per-file and 64 MB aggregate package limits',()=>{
+  assert.equal(MAX_PROJECT_FILE_BYTES,32*1024*1024);
+  assert.equal(MAX_PROJECT_PACKAGE_BYTES,64*1024*1024);
+  assert.equal(INLINE_DOCUMENT_BYTES,15*1024*1024);
+  const pdf=(size,tag)=>{const b=Buffer.alloc(size);Buffer.from('%PDF-1.4\n').copy(b);b[b.length-1]=tag;return b;};
+  const full={originalname:'a.pdf',buffer:pdf(MAX_PROJECT_FILE_BYTES,1)};
+  const second={originalname:'b.pdf',buffer:pdf(MAX_PROJECT_FILE_BYTES,2)};
+  const exact=sourceManifest([full,second]);
+  assert.equal(exact.hashes.length,2);
+  assert.throws(()=>sourceManifest([full,second,{originalname:'c.pdf',buffer:pdf(10,3)}]),/64 MB/);
+});
+
+test('NationalProjectDocument accepts GridFS reference without inline buffer and requires a payload',async()=>{
+  const oid=()=>new mongoose.Types.ObjectId();
+  const base={plant:oid(),project:oid(),kind:'ANNEXURE',documentKey:'DEFAULT',revision:1,name:'schedule.pdf',mime:'application/pdf',checksum:'abc',bytes:16*1024*1024};
+  await new NationalProjectDocument({...base,content:Buffer.from('pdf')}).validate();
+  await new NationalProjectDocument({...base,gridfsId:oid()}).validate();
+  await assert.rejects(()=>new NationalProjectDocument(base).validate(),err=>Boolean(err?.errors?.content));
+});
+
+test('read a selectable PDF larger than 5 MB without a provider',async()=>{
+  const buffer=await new Promise((resolve,reject)=>{
+    const doc=new PDFDocument({compress:false}),parts=[];
+    doc.on('data',x=>parts.push(x)).on('end',()=>resolve(Buffer.concat(parts))).on('error',reject);
+    doc.fontSize(10);
+    [['Point','Description','Unit','Quantity','Rate','Amount'],['A1','Install wiring','NOS','2','125','250']].forEach((row,i)=>
+      row.forEach((value,j)=>doc.text(value,[40,110,260,320,410,490][j],60+i*24,{lineBreak:false})));
+    doc.addContent('% '+'A'.repeat(5*1024*1024+4096));
+    doc.end();
+  });
+  assert.ok(buffer.length>5*1024*1024);
+  const draft=await inspectAnnexure({originalname:'large.pdf',buffer});
+  assert.equal(draft.rows.length,1,JSON.stringify(draft.warnings));
+  assert.equal(summary(normalizeRows(draft.rows)),25000);
 });
