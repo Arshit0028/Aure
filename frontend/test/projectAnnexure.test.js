@@ -117,3 +117,45 @@ test('a vision flag always needs a page note and cannot be cleared by amount rec
     assert.equal(confirmedCoverage(checked,true)[0].reason,reason);
   }
 });
+
+import { awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, duplicateRowAt } from '../src/pages/projects/annexure.js';
+
+test('award vs BOQ totals compute unattached annexure scope accurately by GST basis', () => {
+  assert.equal(awardBasisLabel('INCL_GST'), 'Incl. GST');
+  assert.equal(awardBasisLabel('EXCL_GST'), 'Excl. GST');
+  assert.equal(awardBasisLabel('UNSPECIFIED'), '');
+  const hpsebl = {
+    contractValue: 4130854741,
+    contractTax: 743553853,
+    taxComplete: true,
+    awardValue: 25715862500,
+    awardTaxBasis: 'INCL_GST',
+  };
+  assert.equal(boqTotalPaise(hpsebl), 4874408594);
+  assert.equal(unattachedScopePaise(hpsebl), 20841453906);
+  // Excl. GST compares against basic BOQ subtotal
+  assert.equal(unattachedScopePaise({ ...hpsebl, awardTaxBasis: 'EXCL_GST' }), 25715862500 - 4130854741);
+  // No unattached scope when award matches BOQ total
+  assert.equal(unattachedScopePaise({ ...hpsebl, awardValue: 4874408594 }), null);
+});
+
+test('duplicate point auto-numbering and row duplication keep all lines with collision-free point codes', () => {
+  const rows = [
+    { point: '1', description: 'Earthwork', uom: 'CUM', quantity: '10', rate: '100', amount: '1000', issues: ['Duplicate point reference.'] },
+    { point: '1', description: 'Earthwork', uom: 'CUM', quantity: '20', rate: '125', amount: '2500', issues: ['Duplicate point reference.'] },
+    { point: '1-2', description: 'Existing sub', uom: 'CUM', quantity: '5', rate: '90', amount: '450', issues: [] },
+    { point: '1', description: 'Earthwork', uom: 'CUM', quantity: '15', rate: '150', amount: '2250', issues: ['Duplicate point reference.'] },
+  ];
+  const renumbered = renumberDuplicatePoints(rows);
+  assert.deepEqual(renumbered.map(r => r.point), ['1', '1-3', '1-2', '1-4']);
+  assert.equal(renumbered[1].rate, '125');
+  assert.equal(renumbered[3].rate, '150');
+  assert.equal(renumbered[1].issues.length, 0);
+
+  const duped = duplicateRowAt(renumbered, 0);
+  assert.equal(duped.length, 5);
+  assert.equal(duped[1].point, '1-5');
+  assert.equal(duped[1].description, 'Earthwork');
+  assert.equal(nextPointCode([{ point: 'S1-9' }, { point: 'S1-10' }]), 'S1-11');
+});
+

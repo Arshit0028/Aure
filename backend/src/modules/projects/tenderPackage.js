@@ -128,10 +128,13 @@ export function combineTender(parts,sourceHash){
     }
   }
   const mentioned=new Set();
+  const taxBases=new Set();
   for(const {name,role,result} of parts)if(role==='AWARD'){
     const docExact=new Set(), docRounded=new Set();
     for(const sheet of result.sheets||[]){
       const raw=sheet.rawText||'';
+      if(/\b(?:all\s+taxes\s+(?:and|&)\s+duties\s+are\s+included|inclusive\s+of\s+(?:all\s+)?(?:applicable\s+)?(?:gst|taxes|duties)|incl\.?\s*(?:of\s+)?gst|including\s+(?:all\s+)?(?:gst|taxes))\b/i.test(raw))taxBases.add('INCL_GST');
+      if(/\b(?:exclusive\s+of\s+(?:all\s+)?(?:gst|taxes)|excl\.?\s*(?:of\s+)?gst|excluding\s+(?:all\s+)?(?:gst|taxes)|gst\s+(?:shall\s+be\s+)?extra|taxes?\s+(?:and\s+duties\s+)?(?:are|shall\s+be)\s+extra)\b/i.test(raw))taxBases.add('EXCL_GST');
       for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
         for(const label of match[1].split(/\s*(?:,|&|and)\s*/i)){
           if (!isValidAnnex(label)) {
@@ -156,6 +159,7 @@ export function combineTender(parts,sourceHash){
   out.suppliedAnnexures=[...supplied];
   out.missingAnnexures=[...mentioned].filter(id=>!supplied.has(id));
   out.awardTotal=awardTotals.size===1?[...awardTotals][0]:null;
+  out.awardTaxBasis=taxBases.size===1?[...taxBases][0]:'UNSPECIFIED';
   if(awardItems.length>=2 && awardTotals.size===awardItems.length){
     const sumPaise=awardItems.reduce((s,item)=>s+Math.round(Number(item.amount)*100),0);
     if(Number.isSafeInteger(sumPaise))out.awardBreakdown={items:awardItems,combined:(sumPaise/100).toFixed(2)};
@@ -189,6 +193,10 @@ export function combineTender(parts,sourceHash){
     (schedules.reduce((n,s)=>n+Math.round(Number(String(s[key]).replace(/,/g,''))*100),0)/100).toFixed(2):'';
   out.declaredTotal=multi?sum('declaredTotal'):schedules[0]?.declaredTotal||'';
   out.declaredTax=multi?sum('declaredTax'):schedules[0]?.declaredTax||'';
+  if(/^\d+(?:\.\d{1,2})?$/.test(String(out.declaredTotal).replace(/,/g,''))&&/^\d+(?:\.\d{1,2})?$/.test(String(out.declaredTax).replace(/,/g,''))){
+    const grandPaise=Math.round(Number(String(out.declaredTotal).replace(/,/g,''))*100)+Math.round(Number(String(out.declaredTax).replace(/,/g,''))*100);
+    if(Number.isSafeInteger(grandPaise))out.boqGrandTotal=(grandPaise/100).toFixed(2);
+  }
   if(schedules.length&&schedules.every(s=>s.taxMethod==='LINE'))out.taxMethod='LINE';
   out.metadata=suggestHeader(parts,out.metadata);
   if(!multi)return {...parts[0].result,...out};

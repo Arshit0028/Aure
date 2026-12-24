@@ -32,7 +32,7 @@ export function extendedPaise(q,rate) {
 }
 export function qtyAdd(a,b){return Number((Number(a)+Number(b)).toFixed(6));}
 export function unit(v){const k=identity(v).replace(/\./g,'');return ({'M2':'SQM','M²':'SQM','SQ M':'SQM','SQ METER':'SQM','SQUARE METRE':'SQM','M3':'CUM','M³':'CUM','CU M':'CUM','CUBIC METRE':'CUM','M':'MTR','METER':'MTR','METRE':'MTR','METERS':'MTR','NO':'NOS','NUMBER':'NOS','NUMBERS':'NOS','LS':'JOB','LUMP SUM':'JOB','KGS':'KG','KILOGRAM':'KG','LITRE':'LTR','LITRES':'LTR','HOUR':'HR','HOURS':'HR','RMT':'MTR','RM':'MTR','RUNNING METRE':'MTR','RUNNING METER':'MTR','EACH':'NOS','EA':'NOS','UNIT':'NOS','SQMETER':'SQM','SQ METRE':'SQM','CU METRE':'CUM'}[k]||k);}
-export function masterSku(row) { return 'NILS002-PRJ-'+digest([row.kind==='MATERIAL'?'MATERIAL':'PRODUCT',identity(row.description),row.uom]).slice(0,24).toUpperCase(); }
+export function masterSku(row, distinctKind = false) { const scope = distinctKind ? row.kind : (row.kind==='MATERIAL'?'MATERIAL':'PRODUCT'); return 'NILS002-PRJ-'+digest([scope,identity(row.description),row.uom]).slice(0,24).toUpperCase(); }
 export function normalizeRows(input) {
   if (!Array.isArray(input) || !input.length || input.length>MAX_POINTS) invalid('Provide 1–'+MAX_POINTS+' reviewed lines.');
   const seen=new Set();
@@ -61,9 +61,10 @@ export function normalizeRows(input) {
       }
     }
     const source=text(r.source||label,label+' source',180);
+    const hsnSac=text(r.hsnSac||'',label+' HSN/SAC',30,false);
     const gst=!parent&&r.gst!==undefined&&r.gst!==null&&String(r.gst).trim()!==''?number(String(r.gst).replace(/%$/,'').trim(),label+' GST rate',{zero:true,decimals:4,max:100}):null;
     const tax=gst===null?null:Math.round(amount*gst/100);
-    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,...(rateBasis?{printedRate,rateBasis}:{}),sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
+    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,...(hsnSac?{hsnSac}:{}),...(rateBasis?{printedRate,rateBasis}:{}),sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
   });
   const points=new Set(rows.filter(r=>!r.parent).map(r=>identity(r.point)));
   if(!points.size) invalid('No priced BOQ points.');

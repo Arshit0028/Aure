@@ -100,11 +100,27 @@ export async function createProject({body,file,files=[file],large,actor,session}
   await Promise.all([Project.init(),Event.init(),Doc.init()]);
   const idx=await M('Item').collection.indexes();if(!idx.some(i=>i.unique&&i.key?.sku===1&&Object.keys(i.key).length===1))throw conflict('Global item SKU uniqueness index must be ready before import.');
   const sourceReview=verifySourceReview({body,plant:plant._id,sourceHash});
-  const review=await reviewMasters({plant:plant._id,rows:body.rows,sourceHash,taxMethod:body.taxMethod||"GROUP",session});
+  const review=await reviewMasters({plant:plant._id,rows:body.rows,sourceHash,taxMethod:body.taxMethod||"GROUP",allowDistinctKinds:Boolean(body.allowDistinctKinds),session});
   if(!review.ready||review.token!==body.token)throw conflict('The annexure or master identities changed. Review again.');
   if(paise(body.declaredTotal,'Independently verified base contract subtotal',true)!==review.total)throw conflict('Independent contract subtotal does not match reviewed BOQ.');
   if(sourceReview.detectedTax&&Number(String(sourceReview.detectedTax).replace(/,/g,''))>0&&!review.taxComplete&&!sourceReview.totalsNote)throw conflict('The source has GST. Verify GST for every priced row before locking the project.');
   if(review.taxComplete&&paise(body.declaredTax,'Independently verified GST amount',true)!==review.taxTotal)throw conflict('Independent tax subtotal does not match reviewed BOQ.');
+  const hasAwardValue=body.awardValue!==undefined&&body.awardValue!==null&&String(body.awardValue).trim()!=='';
+  const awardValue=hasAwardValue?paise(body.awardValue,'Award / PO contract value',true):undefined;
+  const rawBasis=String(body.awardTaxBasis||'UNSPECIFIED').trim().toUpperCase();
+  const awardTaxBasis=['INCL_GST','EXCL_GST','UNSPECIFIED'].includes(rawBasis)?rawBasis:'UNSPECIFIED';
+  let awardBreakdown;
+  if(Array.isArray(body.awardBreakdown)&&body.awardBreakdown.length){
+    if(body.awardBreakdown.length>20)throw badRequest('At most 20 award breakdown entries.');
+    awardBreakdown=body.awardBreakdown
+      .filter(item=>item&&item.amount!==undefined&&item.amount!==null&&String(item.amount).trim()!=='')
+      .map((item,idx)=>({
+        label:text(item.label||item.name||('Award '+(idx+1)),'Award breakdown label',200),
+        source:text(item.source||item.name||'','Award breakdown source',200,false),
+        amount:paise(item.amount,'Award breakdown amount',true)
+      }));
+    if(!awardBreakdown.length)awardBreakdown=undefined;
+  }
   if(await Project.exists({plant:plant._id,contractKey}).session(session))throw conflict('A project already exists for this contract and schedule.');
   // Prevent accidental duplication even if the operator enters a different award number.
   const sourceSelectionKey=digest([sourceHash,review.rows.map(r=>[identity(r.point),identity(r.parent),identity(r.source)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
@@ -119,9 +135,9 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(new Set(related.map(m=>m.id)).size!==related.length)throw badRequest('Repeated material identity under point '+r.point+'. Consolidate quantities explicitly.');
     const materials=related.map(m=>({item:m.id,sku:m.sku,name:m.description,uom:m.uom,planned:m.quantity,source:m.source}));
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
-    return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
+    return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
-  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
+  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){
     const multi=files.length>1;
     const gridfsId=large?.get(i);
@@ -133,13 +149,18 @@ export async function createProject({body,file,files=[file],large,actor,session}
       ...(gridfsId?{gridfsId}:{content:original.buffer}),
       createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
   }
-  await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.',session);return p.toObject();
+  const createdNotes=[];
+  if(review.newCount)createdNotes.push(review.newCount+' item master'+(review.newCount===1?'':'s'));
+  if(review.newUoms?.length)createdNotes.push(review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s')+' ('+review.newUoms.map(u=>u.code).join(', ')+')');
+  if(review.newTaxes?.length)createdNotes.push(review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s'));
+  const masterSuffix=createdNotes.length?' Auto-created '+createdNotes.join(', ')+'.':'';
+  await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.'+masterSuffix,session);return p.toObject();
 }
 export async function listProjects(plant,query,actor){
   const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=Math.min(100,Math.max(1,Math.floor(Number(query.limit)||30)));
   const condition={plant,...(!internal(actor)?{viewers:actor._id}:{})};
   if(typeof query.q==='string'&&query.q.trim()){const rx=new RegExp(query.q.trim().slice(0,100).replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');condition.$or=[{name:rx},{number:rx},{clientName:rx},{awardNo:rx},{poNo:rx},{tenderNo:rx}];}
-  const publicFields='number name clientName tenderNo awardNo poNo site status completionDate contractValue totalBilled';
+  const publicFields='number name clientName tenderNo awardNo poNo site status completionDate contractValue contractTax taxComplete awardValue awardTaxBasis totalBilled';
   const fields=!internal(actor) ? publicFields : query.view==='cards'
     ? publicFields+' totalMaterial totalExpense' : '-points -approvalMatrix -viewers';
   const [rows,count]=await Promise.all([Project.find(condition).select(fields).sort({updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),Project.countDocuments(condition)]);
@@ -248,7 +269,19 @@ export async function actionProject({plant,id,body,actor,session}){
     const award=text(body.awardNo||p.awardNo||'','Award no.',120,false),po=text(body.poNo||p.poNo||'','PO no.',120,false);
     if(body.salesOrder){await owned('SalesOrder',body.salesOrder,plant,session,'_id');if(p.salesOrder&&!same(p.salesOrder,body.salesOrder))throw conflict('Existing sales order link is locked.');p.salesOrder=body.salesOrder;}
     const aDate=date(body.awardDate,'Award date')||p.awardDate,cDate=date(body.completionDate,'Completion date')||p.completionDate;if(aDate&&cDate&&cDate<aDate)throw badRequest('Completion cannot precede award.');
-    p.contractKey=digest([identity(p.clientName),identity(award||po||p.tenderNo),identity(p.schedule)]);p.awardNo=award;p.poNo=po;p.awardDate=aDate;p.completionDate=cDate;e=await add('STATUS',{header:true,awardNo:award,poNo:po});
+    if(body.awardValue!==undefined){
+      if(String(body.awardValue).trim()===''){
+        p.awardValue=undefined;p.awardTaxBasis='UNSPECIFIED';
+      }else{
+        p.awardValue=paise(body.awardValue,'Award / PO contract value',true);
+      }
+    }
+    if(body.awardTaxBasis!==undefined&&p.awardValue!==undefined){
+      const basis=String(body.awardTaxBasis||'UNSPECIFIED').trim().toUpperCase();
+      if(!['INCL_GST','EXCL_GST','UNSPECIFIED'].includes(basis))throw badRequest('Choose a valid award GST basis.');
+      p.awardTaxBasis=basis;
+    }
+    p.contractKey=digest([identity(p.clientName),identity(award||po||p.tenderNo),identity(p.schedule)]);p.awardNo=award;p.poNo=po;p.awardDate=aDate;p.completionDate=cDate;e=await add('STATUS',{header:true,awardNo:award,poNo:po,...(p.awardValue!==undefined?{awardValue:p.awardValue,awardTaxBasis:p.awardTaxBasis}:{})});
   }else if(action==='VIEWER'){
     need('projects.update');requireManager(p,actor);const viewer=await assignedUser(body.viewer,plant,session);if(body.remove===true)p.viewers=p.viewers.filter(id=>!same(id,viewer));else if(!p.viewers.some(id=>same(id,viewer))){if(p.viewers.length>=100)throw badRequest('Maximum 100 assigned viewers.');p.viewers.push(viewer);}e=await add('ASSIGNMENT',{viewer,remove:body.remove===true});
   }else if(action==='STATUS'){
