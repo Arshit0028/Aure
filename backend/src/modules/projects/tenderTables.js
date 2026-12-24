@@ -34,6 +34,11 @@ function mapping(row){
  }
  return out;
 }
+const hsnAliases=['hsn','sac','hsn sac','hsn code','sac code','hsn sac code','hsn no','sac no','tariff code'];
+function hsnColumn(row){
+ const j=row.findIndex(x=>hsnAliases.includes(norm(value(x))));
+ return j>=0?j:undefined;
+}
 // For damaged repeated headers use only positions supported by intact matching cells.
 // Never infer a price column from numeric values.
 function repairHeader(cells,known){
@@ -274,13 +279,13 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
   }
   for(const [k,n] of counts)if(n>=3)repeatingFooters.add(k);
  }
- const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0,lastItem=null;
+ const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0,lastPdfHsnCol=undefined,lastItem=null;
  for(const [sheetIndex,sheet] of sheets.entries()){
   const learned=[];let reread=0;
-  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf){sections.length=0;lastItem=null;}let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0,afterHeader=false;const sectionEvidence=[];
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf){sections.length=0;lastItem=null;}let m=null,hsnCol=undefined,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0,afterHeader=false;const sectionEvidence=[];
   const next=sheets[sheetIndex+1];const nextHeader=next?.grid&&next?.page?next.rows.slice(0,8).map((_,i)=>headerAt(next.rows,i)).find(Boolean):null;
   const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
-  if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i)||numberedHeader(a,i))){m=recovery;headerFound=true;inherited=true;tableCount++;}
+  if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i)||numberedHeader(a,i))){m=recovery;hsnCol=recovery===lastPdfMap?lastPdfHsnCol:undefined;headerFound=true;inherited=true;tableCount++;}
   const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
   // Extraction is independent of the BOQ geometry; only actionable fields.
   const sheetMetadata=extractProjectMetadata(sheet);
@@ -318,7 +323,7 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      uncertainSections++;
      sectionEvidence.push({source:source(i),point:'Header',description:cells.map(value).join(' | ')});
    }
-   if(h){m=h.map;headerFound=true;afterHeader=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(h){m=h.map;const detectedHsn=hsnColumn(cells)??(h.skip===2?hsnColumn(Array.from({length:Math.max(cells.length,(a[i+1]||[]).length)},(_,j)=>[value(cells[j]),value(a[i+1]?.[j])].filter(Boolean).join(' '))):undefined);hsnCol=detectedHsn!==undefined?detectedHsn:(pdf&&cells.length===lastPdfWidth?lastPdfHsnCol:undefined);headerFound=true;afterHeader=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;lastPdfHsnCol=hsnCol;}i+=h.skip-1;continue;}
    if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
    if(afterHeader){afterHeader=false;if(isHeaderUnitRow(cells)){recognized++;continue;}}
    if(isRuleLine(cells)){recognized++;continue;}
@@ -449,7 +454,9 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    const formula=Object.entries(m).filter(([,j])=>cells[j]&&typeof cells[j]==='object');if(formula.length)issues.push('Cached formula or spreadsheet error: verify '+formula.map(([k])=>k).join(', ')+'.');
    let desc=d;const section=[...sections].reverse().find(s=>childOf(p,s.point));if(section&&d&&!d.startsWith(section.description))desc=section.description+' — '+d;
    const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)||!rawKind&&/^supply(?: of|$)/i.test(schedule)&&!/erection|install|commission|service|work|construction/i.test(schedule)?'PRODUCT':'WORK';
-   const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
+   const rawHsn=hsnCol!==undefined?get(cells,hsnCol).replace(/\s+/g,''):'';
+   const hsnSac=/^\d{4,10}$/.test(rawHsn)?rawHsn:'';
+   const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0,...(hsnSac?{hsnSac}:{}),...(alt?.some(Boolean)?{ocrAlternatives:alt}:{})};
    if(evidenceRead?.pointChanged)row.referenceCheck=true;
    // OCR can lose the leftmost digit on multiple successive children. A matching
    // amount does not confirm a reference. Show the actual heading, never renumber.

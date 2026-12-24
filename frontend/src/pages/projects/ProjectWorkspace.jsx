@@ -6,7 +6,7 @@ import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Sear
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
-import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise } from './annexure.js';
+import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, duplicateRowAt } from './annexure.js';
 import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPreview } from './tenderReview.js';
 import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
@@ -20,7 +20,7 @@ const err=e=>e?.response?.data?.error?.message||e?.message||'Request failed. Ref
 const date=v=>v?String(v).slice(0,10):'—';
 const statuses=['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
 const display=v=>String(v||'').replaceAll('_',' ');
-const blank=()=>({point:'',description:'',kind:'WORK',sku:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
+const blank=()=>({point:'',description:'',kind:'WORK',sku:'',hsnSac:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
 function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();const counts=new Map(),points=new Set(rows.filter(r=>!r.parent).map(r=>key(r.point)));const ref=r=>JSON.stringify([key(r.parent),key(r.point)]);
  for(const [i,r] of rows.entries()){
    if(!key(r.point))continue;
@@ -42,7 +42,7 @@ function editDraft(r,key,value){const next={...r,[key]:value};
  if(key==='source')next.pointVerified=false;
  if(['quantity','rate','amount','point','description','uom','source'].includes(key))next.scanVerified=false;
  if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
-const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
+const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['hsnSac','HSN / SAC'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
 const aliases={point:['point','point no','sr no','s no','sl no','item no','boq no','line no','serial no','serial','ref','reference','ss no'],description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','activity supply'],sku:['product code','material code','item code','sku'],uom:['unit','uom','unit of measure'],quantity:['qty','quantity','boq quantity','estimated quantity','count','aty'],rate:['rate','rate each','unit rate','rate rs','rate inr','price','unit rates rs','unit rate rs','unit rates'],amount:['amount','total amount','total value','value','extended amount','total amount rs','total'],gst:['gst','gst percentage','gst rate','tax rate','tax percentage'],parent:['parent point','work point','parent'],kind:['kind','type','line type']};
 const norm=v=>String(v??'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 function suggest(row){const out=Object.fromEntries(Object.entries(aliases).map(([k,arr])=>[k,row.findIndex(x=>arr.includes(norm(x)))]));if(out.point<0&&out.sku>=0)out.point=out.sku;return out;}
@@ -85,26 +85,32 @@ function LineDetails({children}){
   </details>;
 }
 function Lookup({kind,label,value,onChange}){const [q,setQ]=useState(''),{data,error}=useList('/projects/lookup/'+kind,{q});return <Field label={label}><input value={q} onChange={e=>setQ(e.target.value)} placeholder={'Search '+label.toLowerCase()}/><select value={value||''} onChange={e=>onChange(e.target.value)}><option value="">Select…</option>{(data||[]).map(x=><option key={x._id} value={x._id}>{x.sku||x.number||x.code||''} {x.name||x.supplierBillNo||''} {x.uom?.code||''}</option>)}</select>{error&&<small>{error}</small>}</Field>;}
-function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{can,user}=useAuth(),{data,error,loading}=useProjectCards(user?.id||user?._id,q,page);const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');return <>
+function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{can,user}=useAuth(),{data,error,loading}=useProjectCards(user?.id||user?._id,q,page);const rows=data?.rows||[];const viewer=!can('projects.update')&&!can('projects.approve')&&!can('projects.post')&&!can('projects.export')&&!can('admin.read');
+ const effectiveValue=p=>Number.isSafeInteger(p.awardValue)?p.awardValue:(boqTotalPaise(p)??p.contractValue);
+ return <>
   <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Contracts, execution, materials and money flow.</p></div><div className="np-row">{can('projects.import')&&<Link to="/projects/new?reader=pdf" className="np-btn np-btn-secondary"><FileText size={18}/> Tender reader</Link>}{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={18}/> New project</Link>}</div></div>
-  <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="BOQ on this page" value={money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Expenses + material on this page" value={money(rows.reduce((s,p)=>s+p.totalExpense+p.totalMaterial,0))}/>}</div>
+  <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="Contract value on this page" value={money(rows.reduce((s,p)=>s+effectiveValue(p),0))} detail={'BOQ basic '+money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Expenses + material on this page" value={money(rows.reduce((s,p)=>s+p.totalExpense+p.totalMaterial,0))}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
   {error&&<Notice error>{error}</Notice>}
   {loading&&<p role="status">{q?'Searching projects…':'Loading projects…'}</p>}
-  <div className="np-project-grid">{rows.map(p=><Link className="np-project-card" key={p._id} to={'/projects/'+p._id}><div className="np-card-top"><span className="np-icon"><FolderKanban size={22}/></span><Status status={p.status}/></div><h2>{p.name}</h2><p>{p.clientName} · {p.awardNo||p.poNo||p.tenderNo}</p><div className="np-card-money">{money(p.contractValue)}<span>Contract value</span></div><div className="np-progress"><span style={{width:Math.min(100,p.contractValue?100*p.totalBilled/p.contractValue:0)+'%'}}/></div><div className="np-card-bottom"><span>Billed {money(p.totalBilled)}</span><ArrowUpRight size={18}/></div><p><CalendarDays size={13}/> Completion {date(p.completionDate)}</p>{p.bgAlerts?.length>0&&<span className="np-warning">BG expiry: review contract</span>}</Link>)}</div>
+  <div className="np-project-grid">{rows.map(p=>{const boqGrand=boqTotalPaise(p);const hasAward=Number.isSafeInteger(p.awardValue);const primaryVal=hasAward?p.awardValue:(boqGrand??p.contractValue);const primaryLabel=hasAward?('Award / PO value'+(awardBasisLabel(p.awardTaxBasis)?' ('+awardBasisLabel(p.awardTaxBasis)+')':'')):boqGrand!==null?'Contract value (incl. GST)':'Contract BOQ value';return <Link className="np-project-card" key={p._id} to={'/projects/'+p._id}><div className="np-card-top"><span className="np-icon"><FolderKanban size={22}/></span><Status status={p.status}/></div><h2>{p.name}</h2><p>{p.clientName} · {p.awardNo||p.poNo||p.tenderNo}</p><div className="np-card-money">{money(primaryVal)}<span>{primaryLabel}</span></div>{(hasAward||boqGrand!==null)&&<small>BOQ {money(boqGrand??p.contractValue)}{boqGrand!==null?' incl. GST':' excl. GST'}</small>}<div className="np-progress"><span style={{width:Math.min(100,p.contractValue?100*p.totalBilled/p.contractValue:0)+'%'}}/></div><div className="np-card-bottom"><span>Billed {money(p.totalBilled)}</span><ArrowUpRight size={18}/></div><p><CalendarDays size={13}/> Completion {date(p.completionDate)}</p>{p.bgAlerts?.length>0&&<span className="np-warning">BG expiry: review contract</span>}</Link>;})}</div>
   {data&&!rows.length&&<div className="np-empty"><FolderKanban size={34}/><h2>No projects found</h2><p>Import a tender annexure to create your first project.</p></div>}
   <div className="np-pager"><Button secondary disabled={page===1} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={16}/> Previous</Button><span>Page {page}</span><Button secondary disabled={!data||page*data.limit>=data.count} onClick={()=>setPage(p=>p+1)}>Next <ChevronRight size={16}/></Button></div>
 </>;}
 
-function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''}),[file,setFile]=useState(null),[inspection,setInspection]=useState(null),[rows,setRows]=useState([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(1),[lastRow,setLastRow]=useState(0),[mapping,setMapping]=useState({}),[kind,setKind]=useState('WORK'),[allowCached,setAllowCached]=useState(false),[review,setReview]=useState(null),[total,setTotal]=useState(''),[tax,setTax]=useState(''),[taxMethod,setTaxMethod]=useState('GROUP'),[confirmed,setConfirmed]=useState(false),[onlyBlocked,setOnlyBlocked]=useState(false),[sourceReasons,setSourceReasons]=useState({}),[totalsNote,setTotalsNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''}),[awardValue,setAwardValue]=useState(''),[awardTaxBasis,setAwardTaxBasis]=useState('UNSPECIFIED'),[awardBreakdown,setAwardBreakdown]=useState([]),[allowDistinctKinds,setAllowDistinctKinds]=useState(false),[file,setFile]=useState(null),[inspection,setInspection]=useState(null),[rows,setRows]=useState([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(1),[lastRow,setLastRow]=useState(0),[mapping,setMapping]=useState({}),[kind,setKind]=useState('WORK'),[allowCached,setAllowCached]=useState(false),[review,setReview]=useState(null),[total,setTotal]=useState(''),[tax,setTax]=useState(''),[taxMethod,setTaxMethod]=useState('GROUP'),[confirmed,setConfirmed]=useState(false),[onlyBlocked,setOnlyBlocked]=useState(false),[sourceReasons,setSourceReasons]=useState({}),[totalsNote,setTotalsNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const setH=(k,v)=>{setHeader(h=>({...h,[k]:v}));setConfirmed(false);};const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);setError('');invalidate();};
  const [selection,setSelection]=useState(null);
  const decisionRef=useRef(null),coverageRef=useRef(null);
  const checks=useMemo(()=>draftChecks(rows),[rows]);const blocked=checks.filter((errors,i)=>errors.length||review?.rows[i]?.errors?.length).length;
+ const duplicatePointCount=checks.filter(errors=>errors.some(e=>e.startsWith('Duplicate point'))).length;
+ const hasKindConflict=Boolean(review&&!review.ready&&review.rows?.some(r=>r.errors?.some(e=>/conflicting unit or classification|different item type or status/i.test(e))));
  const pendingRounding=rows.filter(r=>r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT').length;
  const headerReady=!!(header.name.trim()&&header.clientName.trim()&&[header.tenderNo,header.awardNo,header.poNo].some(v=>v.trim()));
  const essentialColumns=columns.filter(([k])=>['point','description','uom','quantity','rate','amount'].includes(k));
  const n=v=>Number(String(v??'').replace(/,/g,''));
+ const awardRaw=awardValue.trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').trim();
+ const awardValueInvalid=awardRaw!==''&&!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(awardRaw);
  const draftAmount=rows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
  const verifiedTotalsMatch=!!review&&total.trim()!==''&&Math.round(n(total)*100)===review.total&&(!review.taxComplete||tax.trim()!==''&&Math.round(n(tax)*100)===review.taxTotal);
  const totalsChanged=!!(inspection?.declaredTotal&&n(total)!==n(inspection.declaredTotal)||inspection?.declaredTax&&n(tax)!==n(inspection.declaredTax));
@@ -117,7 +123,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  const noteRequired=totalsChanged||taxMissing;
  const roundedCount=rows.filter(r=>r.rateBasis==='PRINTED_AMOUNT').length;
  const formulasPending=rows.some(r=>r.needsFormulaReview)&&!allowCached;
- const canLock=!!(headerReady&&review?.ready&&!blocked&&verifiedTotalsMatch&&sourcePlan.ready&&
+ const canLock=!!(headerReady&&!awardValueInvalid&&review?.ready&&!blocked&&verifiedTotalsMatch&&sourcePlan.ready&&
    (!noteRequired||totalsNote.trim().length>=5)&&!formulasPending&&!selection);
  const selected=inspection?.sheets?.find(s=>s.name===sheet);const heading=selected?.rows?.[headerRow-1]||[];
  function changeSheet(name,source=inspection){const s=source?.sheets?.find(x=>x.name===name);setSheet(name);setHeaderRow(1);setLastRow(s?.rows?.length||0);setMapping(suggest(s?.rows[0]||[]));}
@@ -199,6 +205,10 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      const previous=previousMetadata.current;
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
+     setAwardValue(data.awardBreakdown?.combined||data.awardTotal||'');
+     setAwardTaxBasis(data.awardTaxBasis||'UNSPECIFIED');
+     setAwardBreakdown((data.awardBreakdown?.items||[]).map(i=>({label:i.name.replace(/\.pdf$/i,''),source:i.name,amount:i.amount})));
+     setAllowDistinctKinds(false);
      setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
      const method=data.taxMethod||(input.length>1?'SCHEDULE':'GROUP');
      setTaxMethod(method);
@@ -209,7 +219,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      requestAnimationFrame(()=>reveal(previewRef));
      if(draft.length&&!needsCorrection&&!draft.some(r=>r.needsFormulaReview)){
        setProgress(null);
-       await checkMasters(draft,data.sourceHash,method);
+       await checkMasters(draft,data.sourceHash,method,false);
      }
    }catch(e){
      setUploadError(err(e)+(inspection?' The previous annexure and draft are still selected.':''));
@@ -220,22 +230,24 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    const id=sheet.split(' / ')[0];
    r.point=id+'-'+r.point;if(r.parent)r.parent=id+'-'+r.parent;
  }next.push(r);}if(rows.length+next.length>1000)throw Error('At most 1000 lines per project; choose a smaller schedule.');setFilterSource('');setOnlyBlocked(false);setR([...rows,...next]);setError('');}catch(e){setError(err(e));}}
- async function checkMasters(lines,sourceHash,method){
+ async function checkMasters(lines,sourceHash,method,distinctKinds=allowDistinctKinds){
    try{
-     const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method},{silent:true});
+     const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method,allowDistinctKinds:distinctKinds},{silent:true});
      setReview(data);
      if(!data.ready){setFilterSource('');setOnlyBlocked(true);}
    }catch(e){setError(err(e));}
  }
- async function validate(){
+ async function validate(distinctKindsOverride){
    if(!rows.length||busy)return;
    if(formulasPending){setError('Verify the workbook formula values before validation.');reveal(boqRef);return;}
    if(checks.some(x=>x.length)){
      setFilterSource('');setOnlyBlocked(true);reveal(boqRef);return;
    }
+   const nextDistinct=typeof distinctKindsOverride==='boolean'?distinctKindsOverride:allowDistinctKinds;
+   if(typeof distinctKindsOverride==='boolean')setAllowDistinctKinds(distinctKindsOverride);
    const lines=prepareRates(rows);
    setBusy(true);setR(lines);
-   try{await checkMasters(lines,inspection.sourceHash,taxMethod);}
+   try{await checkMasters(lines,inspection.sourceHash,taxMethod,nextDistinct);}
    finally{setBusy(false);requestAnimationFrame(()=>reveal(decisionRef));}
  }
  async function create(){
@@ -246,7 +258,10 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      file.forEach(source=>fd.append('file',source));
      fd.append('payload',JSON.stringify({...header,receipt:inspection.receipt,
        coverageReview:confirmedCoverage(sourcePlan,confirmed),totalsNote,rows,
-       token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,confirmed:true}));
+       token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,allowDistinctKinds,
+       ...(awardValue.trim()?{awardValue:awardValue.trim(),awardTaxBasis}:{}),
+       ...(awardBreakdown.length?{awardBreakdown}:{}),
+       confirmed:true}));
      const {data}=await upload('/projects',fd,undefined,{silent:true});
      navigate('/projects/'+data._id);
    }catch(e){setError(err(e));setConfirmed(false);}
@@ -263,7 +278,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/></>}
  {uploadError&&<Notice error>{uploadError}</Notice>}
  {inspection&&!selection&&<div ref={previewRef} tabIndex={-1}>
-   <ProjectPreview inspection={inspection} header={header} rows={rows} blocked={blocked} pendingRounding={pendingRounding} busy={busy}
+   <ProjectPreview inspection={inspection} header={header} awardValue={awardValue} awardTaxBasis={awardTaxBasis} rows={rows} blocked={blocked} pendingRounding={pendingRounding} busy={busy}
      edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
    {inspection.vision&&<section className="np-panel" role="status">
      <strong>{inspection.vision.mode==='vision'?'Groq Vision read ':'Groq checked '}{inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
@@ -303,6 +318,8 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    {error&&<Notice error>{error}</Notice>}
    {!headerReady&&<div className="tp-rounding"><strong>Complete the project name, client and one contract reference.</strong>
      <Button secondary onClick={()=>reveal(detailsRef)}>Complete details</Button></div>}
+   {awardValueInvalid&&<div className="tp-rounding"><strong>Enter a valid Award / PO contract value in INR (or leave blank).</strong>
+     <Button secondary onClick={()=>reveal(detailsRef)}>Edit award value</Button></div>}
    {!rows.length&&<Notice>Add a priced schedule or map the source rows. Award totals alone cannot create a BOQ.</Notice>}
    {alignedScans.length>1&&<div className="tp-check-pages">
      <strong>{alignedScans.length} OCR amounts match the printed subtotal together</strong>
@@ -315,18 +332,34 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        I checked these {alignedScans.length} amounts against the PDF
      </Button>
    </div>}
+   {duplicatePointCount>0&&<div className="tp-rounding">
+     <strong>{duplicatePointCount} lines share a duplicate point number</strong>
+     <Button secondary onClick={()=>setR(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
+   </div>}
+   {hasKindConflict&&!allowDistinctKinds&&<div className="tp-rounding">
+     <strong>Some repeated BOQ descriptions use different item types (WORK / PRODUCT / MATERIAL)</strong>
+     <Button secondary onClick={()=>validate(true)}>Allow separate masters per item type & re-check</Button>
+   </div>}
    {(blocked>0||formulasPending)&&<div className="tp-rounding">
      <strong>{blocked?blocked+' lines need attention':'Check spreadsheet formula values'}</strong>
      <Button secondary onClick={()=>{setFilterSource('');setOnlyBlocked(!!blocked);reveal(boqRef);}}>Check lines</Button>
    </div>}
-   {!review&&!busy&&!!rows.length&&!blocked&&!formulasPending&&<Button onClick={validate}>Check BOQ and masters</Button>}
+   {!review&&!busy&&!!rows.length&&!blocked&&!formulasPending&&<Button onClick={()=>validate()}>Check BOQ and masters</Button>}
    {review&&<>
      <div className="np-metrics">
-       <Metric label="BOQ subtotal" value={money(review.total)}/>
-       {review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}
-       <Metric label="New distinct masters" value={review.newCount}/>
+       {awardRaw&&!awardValueInvalid&&<Metric label="Award / PO contract value" value={money(Math.round(n(awardRaw)*100))} detail={awardBasisLabel(awardTaxBasis)||'From award / PO'}/>}
+       <Metric label="BOQ subtotal" value={money(review.total)} detail="Excluding GST"/>
+       {review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)} detail={'BOQ total '+money(review.total+review.taxTotal)}/>}
+       <Metric label="Auto-create masters" value={review.newCount+(review.newCount===1?' item':' items')} detail={[review.newUoms?.length&&review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s')+' ('+review.newUoms.map(u=>u.code).join(', ')+')',review.newTaxes?.length&&review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s')].filter(Boolean).join(' · ')||'All UOMs & GST active'}/>
        <Metric label="Rounded rates" value={roundedCount}/>
      </div>
+     {(review.newUoms?.length>0||review.newTaxes?.length>0||review.newCount>0)&&<p>
+       On project creation, the ERP will atomically {[
+         review.newUoms?.length&&'add '+review.newUoms.map(u=>u.code).join(', ')+' to Unit Master',
+         review.newTaxes?.length&&'add '+review.newTaxes.map(t=>t.name).join(', ')+' to Tax Master',
+         review.newCount>0&&'create '+review.newCount+' BOQ item master'+(review.newCount===1?'':'s')+' in Item Master'
+       ].filter(Boolean).join(', ')}.
+     </p>}
      {roundedCount>0&&<p>Using printed amounts on {roundedCount} {roundedCount===1?'line with a rounded unit rate':'lines with rounded unit rates'}. The ERP keeps the original rates for audit.</p>}
      <details className="np-map" open={!verifiedTotalsMatch||noteRequired}>
        <summary>{verifiedTotalsMatch?'Contract totals match · Review amounts':'Check the printed contract totals'}</summary>
@@ -358,15 +391,25 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
     {[['tenderNo','Tender no.'],['awardNo','Award no.'],['poNo','PO no.']].map(([k,l])=><Input key={k} label={l} value={header[k]} onChange={v=>setH(k,v)}/>)}
    </div>
    <small>Project name, client and at least one contract reference are required.</small>
-   <details className="np-map"><summary>Site, schedule and optional contract details</summary>
-    <div className="np-fields">{[['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}<Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/></div>
+   <details className="np-map" open={!!awardValue}><summary>Site, award value, schedule and optional contract details</summary>
+    <div className="np-fields">
+     <Input label="Award / PO contract value (INR, optional)" value={awardValue} placeholder="Full LOA / PO total across all annexures" onChange={v=>{setAwardValue(v);setConfirmed(false)}}/>
+     <Field label="Award / PO GST basis"><select value={awardTaxBasis} onChange={e=>{setAwardTaxBasis(e.target.value);setConfirmed(false)}}><option value="UNSPECIFIED">Unspecified</option><option value="INCL_GST">Including GST</option><option value="EXCL_GST">Excluding GST</option></select></Field>
+     {[['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}
+     <Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/>
+    </div>
+    {awardValueInvalid&&<Notice error>Enter a valid Award / PO amount in INR (for example 257158625.00).</Notice>}
    </details>
  </div>
  {inspection&&<div className="np-panel" tabIndex={-1} ref={boqRef}>
-  <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);setR([...rows,{...blank(),source:filterSource?filterSource+'manual':''}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button></div>
+  <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);const prefix=filterSource?filterSource.split(' / ')[0]+'-':'';setR([...rows,{...blank(),point:nextPointCode(rows,prefix),source:filterSource?filterSource+'manual':(inspection.coverage?.[0]?.name?inspection.coverage[0].name+' / manual':'')}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button></div>
   {inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
   {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}
   <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>
+  {duplicatePointCount>0&&<div className="tp-rounding">
+    <strong>{duplicatePointCount} rows share duplicate point numbers (common in multi-section government tenders). Keep all lines with distinct point numbers?</strong>
+    <Button secondary onClick={()=>setR(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
+  </div>}
   {pendingRounding>0&&<p>Checking the BOQ will reconcile {pendingRounding} rounded rates against the printed amounts.</p>}
   {inspection.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Current BOQ amount differs from the printed subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Check the highlighted rows and source coverage.</Notice>}
   <div className="tp-review-strip">
@@ -409,16 +452,19 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      <LineDetails>{()=><>
       {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
       <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
-      {columns.filter(([k])=>['sku','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
+      {columns.filter(([k])=>['sku','hsnSac','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
       {r.issues?.length>0&&<details><summary>Source checks</summary><p>{r.issues.join(' ')}</p>{r.ocrAlternatives&&<p>Other OCR reading: {r.ocrAlternatives.filter(Boolean).join(' | ')}</p>}</details>}
       {r.roundedRate&&<p>Effective rate from printed amount · {r.roundedRate}</p>}
-      <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
+      <div className="np-row">
+       <Button secondary disabled={rows.length>=1000} onClick={()=>setR(duplicateRowAt(rows,i))}>Duplicate row</Button>
+       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
+      </div>
      </>}</LineDetails>
     </td></tr>;
   })}</tbody></table></div></div>}
   <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>
   {review?.ready?<Button onClick={()=>reveal(decisionRef)}>Go to final review</Button>:
-    <Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>}
+    <Button disabled={busy||!rows.length} onClick={()=>validate()}>Validate BOQ and master identities</Button>}
  </div>}
  </fieldset>{!inspection&&error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
 }
@@ -431,7 +477,7 @@ function Documents({id,docs,canManage,closed,run}){const {can}=useAuth();const [
 }
 const actionLabels={HEADER:'Update contract award details',VIEWER:'Assign or remove client viewer',STATUS:'Advance project stage',ASSIGN:'Assign point manager',BUDGET:'Set point cost budget',POLICY:'Approval policy',MATERIAL_PLAN:'Request material takeoff',EXCESS:'Request excess approval',ISSUE:'Issue material (MIS)',EXECUTION:'Record executed quantity',EXPENSE:'Record project expense',PAYMENT:'Record money flow',RA_BILL:'Prepare RA / final bill',REVISION:'Request BOQ revision',CLOSE:'Request final closure'};
 function ActionForm({p,docs,events,canManage,run,busy}){
- const {can}=useAuth();const [a,setA]=useState(''),[f,setF]=useState({}),[lines,setLines]=useState({}),[requestKey,setRequestKey]=useState(()=>crypto.randomUUID());const pt=p.points.find(x=>x._id===f.point);const set=(k,v)=>setF(x=>({...x,[k]:v}));const choose=v=>{setA(v);setF(v==='POLICY'?{...p.approvalMatrix,expenseLimit:(p.approvalMatrix?.expenseLimit||0)/100}:{});setLines({});setRequestKey(crypto.randomUUID());};
+ const {can}=useAuth();const [a,setA]=useState(''),[f,setF]=useState({}),[lines,setLines]=useState({}),[requestKey,setRequestKey]=useState(()=>crypto.randomUUID());const pt=p.points.find(x=>x._id===f.point);const set=(k,v)=>setF(x=>({...x,[k]:v}));const choose=v=>{setA(v);setF(v==='POLICY'?{...p.approvalMatrix,expenseLimit:(p.approvalMatrix?.expenseLimit||0)/100}:v==='HEADER'?{awardNo:p.awardNo||'',poNo:p.poNo||'',awardDate:p.awardDate?String(p.awardDate).slice(0,10):'',completionDate:p.completionDate?String(p.completionDate).slice(0,10):'',awardValue:Number.isSafeInteger(p.awardValue)?(p.awardValue/100).toFixed(2):'',awardTaxBasis:p.awardTaxBasis||'UNSPECIFIED'}:{});setLines({});setRequestKey(crypto.randomUUID());};
  const enabled=Object.keys(actionLabels).filter(k=>k==='POLICY'?can('projects.approve')&&can('admin.update'):k==='ISSUE'?can('projects.post')&&can('inventory.post'):k==='PAYMENT'?can('projects.post')&&can('accounts.post'):can('projects.update')&&(!['HEADER','VIEWER','STATUS','ASSIGN','BUDGET','RA_BILL','REVISION','CLOSE'].includes(k)||canManage));
  const missing=pendingDocuments(p.status,docs);
  const needsPoint=['ASSIGN','BUDGET','MATERIAL_PLAN','EXCESS','ISSUE','EXECUTION','EXPENSE'].includes(a);
@@ -444,7 +490,7 @@ function ActionForm({p,docs,events,canManage,run,busy}){
  async function submit(e){e.preventDefault();const data={...f,action:requestExcess?'EXCESS':a,requestKey};if(a==='RA_BILL')data.lines=Object.entries(lines).filter(([,v])=>v.quantity).map(([point,v])=>({point,quantity:v.quantity}));if(a==='REVISION')data.changes=Object.entries(lines).filter(([,v])=>v.quantity!==undefined||v.rate!==undefined).map(([point,v])=>{const old=p.points.find(x=>x._id===point);return {point,quantity:v.quantity??old.quantity,rate:v.rate??old.rate}});if(a==='POLICY')data.approvers=f.approvers||[];if(await run('/actions',data)){setA('');setF({});setLines({});setRequestKey(crypto.randomUUID());}}
  return <div className="np-panel"><h2>Project actions</h2><form onSubmit={submit}><Field label="Action"><select value={a} onChange={e=>choose(e.target.value)}><option value="">Select an action…</option>{enabled.map(k=><option key={k} value={k}>{actionLabels[k]}</option>)}</select></Field>
  {a&&<div className="np-fields">{needsPoint&&<Field label="BOQ point"><select required value={f.point||''} onChange={e=>setF(x=>({...x,point:e.target.value,item:''}))}><option value="">Choose point…</option>{p.points.map(x=><option key={x._id} value={x._id}>{x.code} · {x.description.slice(0,100)}</option>)}</select></Field>}
- {a==='HEADER'&&<>{[['awardNo','Award no.'],['poNo','PO no.'],['awardDate','Award date','date'],['completionDate','Completion date','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={f[k]} onChange={v=>set(k,v)}/>)}<Lookup kind="salesOrders" label="Verified sales order" value={f.salesOrder} onChange={v=>set('salesOrder',v)}/></>}
+ {a==='HEADER'&&<>{[['awardNo','Award no.'],['poNo','PO no.'],['awardValue','Award / PO contract value (INR, optional)'],['awardDate','Award date','date'],['completionDate','Completion date','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={f[k]} onChange={v=>set(k,v)}/>)}<Field label="Award / PO GST basis"><select value={f.awardTaxBasis||'UNSPECIFIED'} onChange={e=>set('awardTaxBasis',e.target.value)}><option value="UNSPECIFIED">Unspecified</option><option value="INCL_GST">Including GST</option><option value="EXCL_GST">Excluding GST</option></select></Field><Lookup kind="salesOrders" label="Verified sales order" value={f.salesOrder} onChange={v=>set('salesOrder',v)}/></>}
  {a==='VIEWER'&&<><Lookup kind="users" label="National viewer" value={f.viewer} onChange={v=>set('viewer',v)}/><label className="np-check"><input type="checkbox" checked={!!f.remove} onChange={e=>set('remove',e.target.checked)}/> Remove viewer access</label></>}
  {a==='STATUS'&&<Field label="Next stage"><select required value={f.target||''} onChange={e=>set('target',e.target.value)}><option value="">Select…</option>{statuses.slice(statuses.indexOf(p.status)+1,statuses.indexOf(p.status)+2).filter(s=>s!=='CLOSED').map(s=><option key={s} value={s}>{display(s)}</option>)}</select></Field>}
  {a==='ASSIGN'&&<Lookup kind="users" label="National employee" value={f.manager} onChange={v=>set('manager',v)}/>}
@@ -485,14 +531,15 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  async function run(path,body){if(!path){refresh();return true;}setBusy(true);setActionError('');try{await post('/projects/'+id+path,body,{silent:true});refresh();return true;}catch(e){setActionError(err(e));return false;}finally{setBusy(false);}}
  if(error&&!p)return <Notice error>{error}</Notice>;if(!p)return <p>Loading project…</p>;
  const metrics=progressFigures(p);
+ const boqGrand=boqTotalPaise(p), unattached=unattachedScopePaise(p);
  const viewer=data.viewer===true,closed=p.status==='CLOSED',executed=p.points.reduce((s,x)=>s+linePaise(x.executed,x.rate),0),budget=p.points.reduce((s,x)=>s+x.budget,0),actual=p.totalMaterial+p.totalExpense,plannedCount=p.points.filter(x=>(x.materials||[]).length).length,issuedCount=p.points.filter(x=>(x.materials||[]).length&&(x.materials||[]).every(m=>m.issued>=m.planned)).length;
  return <><Link className="np-back" to="/projects"><ChevronLeft size={17}/> All projects</Link><div className="np-head"><div><div className="np-kicker">{p.number}</div><h1>{p.name}</h1><p>{p.clientName} · {p.site||'Site not specified'} · BOQ rev {p.revision}</p><Status status={p.status}/></div>{can('projects.export')&&<div className="flex flex-wrap gap-2"><Button secondary onClick={()=>download('/projects/'+id+'/report',p.number+'.xlsx').catch(e=>setActionError(err(e)))}><Download size={17}/> Export XLSX</Button><Button secondary onClick={()=>download('/projects/'+id+'/report.pdf',p.number+'-summary.pdf').catch(e=>setActionError(err(e)))}><Download size={17}/> PDF summary</Button></div>}</div>
- <div className="np-metrics"><Metric label="Contract BOQ" value={money(p.contractValue)} detail={p.taxComplete?"GST "+money(p.contractTax)+" · total "+money(p.contractValue+p.contractTax):p.points.length+" points · GST not fully supplied"}/><Metric label="Executed value" value={money(executed)} detail={p.contractValue?(executed/p.contractValue*100).toFixed(1)+'% of BOQ':'—'}/>{!viewer&&<Metric label="Actual project cost" value={money(actual)} detail={'Budget '+money(budget)+(budget?' · '+(actual*100/budget).toFixed(1)+'% used':'')}/>}<Metric label="Completion" value={metrics.completion}/><Metric label="Billing vs BOQ" value={metrics.billing}/><Metric label="Net billed" value={money(p.totalBilled)} detail={'Discount '+money(p.totalDiscount)}/>{!viewer&&<><Metric label="Margin on billed value" value={money(p.totalBilled-actual)}/><Metric label="Material issued" value={metrics.materials} detail="Average fulfilment per planned material line"/><Metric label="Materials fulfilled" value={issuedCount+' / '+plannedCount} detail="Points with planned quantities"/><Metric label="Cash paid" value={money(p.cashOut+data.vendorCash)} detail="Tracked + posted vendor allocations"/><Metric label="Cash received (tracked)" value={money(p.cashIn)} detail={p.completionDate?'Completion '+date(p.completionDate):'No completion date'}/></>}</div>
- <div className="np-panel"><h2>Contract details</h2><div className="np-fields"><Metric label="Tender" value={p.tenderNo||"—"}/><Metric label="Award" value={p.awardNo||"—"}/><Metric label="PO" value={p.poNo||"—"}/><Metric label="Schedule" value={p.schedule||"—"}/><Metric label="Award date" value={date(p.awardDate)}/><Metric label="Completion date" value={date(p.completionDate)}/></div></div>
+ <div className="np-metrics">{Number.isSafeInteger(p.awardValue)&&<Metric label="Award / PO contract value" value={money(p.awardValue)} detail={[awardBasisLabel(p.awardTaxBasis),unattached?'Unattached annexure scope '+money(unattached):null].filter(Boolean).join(' · ')||'Full awarded contract'}/>}<Metric label="Contract BOQ" value={money(p.contractValue)} detail={p.taxComplete?"GST "+money(p.contractTax)+" · total "+money(p.contractValue+p.contractTax):p.points.length+" points · GST not fully supplied"}/>{boqGrand!==null&&<Metric label="BOQ total (incl. GST)" value={money(boqGrand)} detail={'Basic '+money(p.contractValue)+' + GST '+money(p.contractTax)}/>}<Metric label="Executed value" value={money(executed)} detail={p.contractValue?(executed/p.contractValue*100).toFixed(1)+'% of BOQ':'—'}/>{!viewer&&<Metric label="Actual project cost" value={money(actual)} detail={'Budget '+money(budget)+(budget?' · '+(actual*100/budget).toFixed(1)+'% used':'')}/>}<Metric label="Completion" value={metrics.completion}/><Metric label="Billing vs BOQ" value={metrics.billing}/><Metric label="Net billed" value={money(p.totalBilled)} detail={'Discount '+money(p.totalDiscount)}/>{!viewer&&<><Metric label="Margin on billed value" value={money(p.totalBilled-actual)}/><Metric label="Material issued" value={metrics.materials} detail="Average fulfilment per planned material line"/><Metric label="Materials fulfilled" value={issuedCount+' / '+plannedCount} detail="Points with planned quantities"/><Metric label="Cash paid" value={money(p.cashOut+data.vendorCash)} detail="Tracked + posted vendor allocations"/><Metric label="Cash received (tracked)" value={money(p.cashIn)} detail={p.completionDate?'Completion '+date(p.completionDate):'No completion date'}/></>}</div>
+ <div className="np-panel"><h2>Contract details</h2><div className="np-fields"><Metric label="Tender" value={p.tenderNo||"—"}/><Metric label="Award" value={p.awardNo||"—"}/><Metric label="PO" value={p.poNo||"—"}/><Metric label="Schedule" value={p.schedule||"—"}/><Metric label="Award date" value={date(p.awardDate)}/><Metric label="Completion date" value={date(p.completionDate)}/></div>{p.awardBreakdown?.length>0&&<div className="np-fields">{p.awardBreakdown.map((item,idx)=><Metric key={idx} label={item.label} value={money(item.amount)} detail={item.source&&item.source!==item.label?item.source:awardBasisLabel(p.awardTaxBasis)}/>)}</div>}</div>
  <div className="np-tabs" role="tablist">{[['boq','BOQ & materials'],['docs','Documents'],['actions','Actions'],...(can('purchase.read')?[['purchases','Purchase orders']]:[]),['activity','Activity & approvals'],['money','Money flow']].filter(([k])=>!viewer||['boq','docs'].includes(k)).map(([k,l])=><button type="button" role="tab" aria-selected={tab===k} key={k} onClick={()=>setTab(k)}>{l}</button>)}</div>
  {actionError&&<Notice error>{actionError}</Notice>}{closed&&<Notice>Project is closed. All entries and documents are read-only.</Notice>}
  {!viewer&&pendingDocuments(p.status,data.docs).length>0&&<Notice>Awaiting approval before the next stage · {pendingDocuments(p.status,data.docs).map(display).join(' · ')}</Notice>}
- {tab==='boq'&&<div className="np-panel"><h2>BOQ points</h2><div className="np-table-scroll"><table><thead><tr><th>Point / activity</th><th>Master SKU</th><th>BOQ qty</th><th>Unit</th><th>Rate</th><th>BOQ value</th><th>Executed / billed</th><th>Executed value</th>{!viewer&&<th>Budget / actual</th>}</tr></thead><tbody>{p.points.map(x=><tr key={x._id}><td><strong>{x.code}</strong><p>{x.description}</p><small>{x.source}</small>{(x.materials||[]).length?<details><summary><Package size={14}/> {(x.materials||[]).length} material lines</summary>{(x.materials||[]).map(m=><p key={m.item}><b>{m.sku}</b> {m.name}: {qty(m.issued)} / {qty(m.planned)} {m.uom}{m.approvedLimit>m.planned?' · approved limit '+qty(m.approvedLimit):''}</p>)}</details>:<small>No approved material takeoff</small>}</td><td>{x.sku}</td><td>{qty(x.quantity)}</td><td>{x.uom}</td><td>{money(x.rate*100)}</td><td>{money(x.amount)}</td><td>{qty(x.executed)} / {qty(x.billed)}</td><td>{money(linePaise(x.executed,x.rate))}</td>{!viewer&&<td>{money(x.budget)} / {money(x.materialCost+x.expenses)}</td>}</tr>)}</tbody></table></div></div>}
+ {tab==='boq'&&<div className="np-panel"><h2>BOQ points</h2><div className="np-table-scroll"><table><thead><tr><th>Point / activity</th><th>Master SKU</th><th>BOQ qty</th><th>Unit</th><th>Rate</th><th>BOQ value</th><th>Executed / billed</th><th>Executed value</th>{!viewer&&<th>Budget / actual</th>}</tr></thead><tbody>{p.points.map(x=><tr key={x._id}><td><strong>{x.code}</strong><p>{x.description}</p><small>{x.source}</small>{(x.materials||[]).length?<details><summary><Package size={14}/> {(x.materials||[]).length} material lines</summary>{(x.materials||[]).map(m=><p key={m.item}><b>{m.sku}</b> {m.name}: {qty(m.issued)} / {qty(m.planned)} {m.uom}{m.approvedLimit>m.planned?' · approved limit '+qty(m.approvedLimit):''}</p>)}</details>:<small>No approved material takeoff</small>}</td><td>{x.sku}{x.hsnSac&&<small className="tp-row-no">HSN {x.hsnSac}</small>}</td><td>{qty(x.quantity)}</td><td>{x.uom}</td><td>{money(x.rate*100)}</td><td>{money(x.amount)}</td><td>{qty(x.executed)} / {qty(x.billed)}</td><td>{money(linePaise(x.executed,x.rate))}</td>{!viewer&&<td>{money(x.budget)} / {money(x.materialCost+x.expenses)}</td>}</tr>)}</tbody></table></div></div>}
  {tab==='purchases'&&<div className="np-panel"><div className="np-head-small"><div><h2>Project purchase orders</h2><p>Vendor commitments, receipts and billing status. Actual costs remain based on stock issues and approved expenses.</p></div>{!closed&&can('purchase.create')&&<div className="flex flex-wrap gap-2"><Link className="np-btn np-btn-primary" to={'/purchase/orders/new?project='+id}>New material PO</Link><Link className="np-btn np-btn-secondary" to={'/purchase/service-orders/new?project='+id}>New service PO</Link></div>}</div>{data.purchaseTruncated&&<Notice>Showing the latest 500 orders. Use the purchase register for older orders.</Notice>}<div className="np-table-scroll"><table><thead><tr><th>PO / supplier</th><th>BOQ point</th><th>Type</th><th>Status</th><th>Receipt</th><th>Billing</th><th>Total incl. tax</th></tr></thead><tbody>{(data.purchaseOrders||[]).map(po=><tr key={po._id}><td><Link to={'/purchase/orders/'+po._id}>{po.number}</Link><p>{po.supplier?.name}</p></td><td>{po.projectPointCode||'Project-wide'}</td><td>{po.poType}</td><td><Status status={po.status}/></td><td>{display(po.receiptStatus)}</td><td>{display(po.billingStatus)}</td><td>{money(Math.round(po.grandTotal*100))}</td></tr>)}</tbody></table></div>{!data.purchaseOrders?.length&&<p>No linked vendor purchase orders yet.</p>}{data.pendingPurchaseBills?.length>0&&<Notice>{data.pendingPurchaseBills.length} posted vendor bill(s) await project expense allocation/approval. Supplier payments are already pulled from Accounts; book the approved expense once using its existing bill.</Notice>}</div>}
  {tab==='docs'&&<Documents id={id} docs={data.docs} canManage={data.canManage} closed={closed} run={run}/>}
  {tab==='actions'&&(!closed?<ActionForm p={p} docs={data.docs} events={data.events} canManage={data.canManage} run={run} busy={busy}/>:<Notice>Closed project cannot be changed.</Notice>)}

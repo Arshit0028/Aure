@@ -64,3 +64,96 @@ export function matchesPrintedRate(quantity, paise, rate, digits) {
   const scaled = globalThis.BigInt(paise) * 10000n * 10n ** globalThis.BigInt(digits);
   return (scaled * 2n + q) / (2n * q) === globalThis.BigInt(rate.toFixed(digits).replace('.', ''));
 }
+
+export function awardBasisLabel(basis) {
+  return basis === 'INCL_GST' ? 'Incl. GST' : basis === 'EXCL_GST' ? 'Excl. GST' : '';
+}
+
+export function boqTotalPaise(project) {
+  return project?.taxComplete && Number.isSafeInteger(project.contractTax)
+    ? project.contractValue + project.contractTax
+    : null;
+}
+
+export function unattachedScopePaise(project) {
+  if (!Number.isSafeInteger(project?.awardValue)) return null;
+  const boqGrand = boqTotalPaise(project);
+  const comparable = project.awardTaxBasis === 'EXCL_GST' ? project.contractValue : (boqGrand ?? project.contractValue);
+  return project.awardValue > comparable ? project.awardValue - comparable : null;
+}
+
+const normPointKey = v => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+
+export function nextPointCode(rows, prefix = '') {
+  const used = new Set(rows.filter(r => !r.parent).map(r => normPointKey(r.point)));
+  const last = [...rows].reverse().find(r => !r.parent && String(r.point || '').trim());
+  if (last) {
+    const m = String(last.point).trim().match(/^(.*?)(\d+)$/);
+    if (m) {
+      let n = Number(m[2]) + 1;
+      while (used.has(normPointKey(m[1] + n))) n++;
+      return m[1] + n;
+    }
+  }
+  let n = rows.length + 1;
+  while (used.has(normPointKey(prefix + n))) n++;
+  return prefix + n;
+}
+
+export function renumberDuplicatePoints(rows) {
+  const used = new Set();
+  const seen = new Set();
+  for (const r of rows) {
+    used.add(JSON.stringify([normPointKey(r.parent), normPointKey(r.point)]));
+  }
+  return rows.map(r => {
+    const pt = String(r.point ?? '').trim();
+    if (!pt) return r;
+    const baseKey = JSON.stringify([normPointKey(r.parent), normPointKey(pt)]);
+    if (!seen.has(baseKey)) {
+      seen.add(baseKey);
+      return r;
+    }
+    let suffix = 2;
+    let candidate = pt + '-' + suffix;
+    while (
+      used.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)])) ||
+      seen.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]))
+    ) {
+      suffix++;
+      candidate = pt + '-' + suffix;
+    }
+    const nextKey = JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]);
+    seen.add(nextKey);
+    used.add(nextKey);
+    return {
+      ...r,
+      point: candidate,
+      issues: (r.issues || []).filter(msg => !/Duplicate point reference/i.test(msg)),
+    };
+  });
+}
+
+export function duplicateRowAt(rows, index) {
+  const orig = rows[index];
+  if (!orig) return rows;
+  const used = new Set(rows.map(r => JSON.stringify([normPointKey(r.parent), normPointKey(r.point)])));
+  const base = String(orig.point || index + 1).trim();
+  let suffix = 2;
+  let candidate = base + '-' + suffix;
+  while (used.has(JSON.stringify([normPointKey(orig.parent), normPointKey(candidate)]))) {
+    suffix++;
+    candidate = base + '-' + suffix;
+  }
+  const copy = {
+    ...orig,
+    point: candidate,
+    scanConflict: false,
+    scanChoices: undefined,
+    referenceCheck: false,
+    referenceHint: undefined,
+    issues: [],
+  };
+  return [...rows.slice(0, index + 1), copy, ...rows.slice(index + 1)];
+}
+

@@ -31,7 +31,7 @@ r.use(asyncHandler(async(req,res,next)=>{req.nationalPlant=await requireNational
 r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nationalPlant._id,req.query,req.user))));
 r.use('/reader',tenderReader);
 r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
-r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP"}))));
+r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP",allowDistinctKinds:Boolean(req.body.allowDistinctKinds)}))));
 r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>{
   sourceManifest(req.files);
   const large=await stageLargeAttachments(req.files,req.nationalPlant._id);
@@ -105,8 +105,28 @@ r.get('/:id/report.pdf',requirePermission('projects.export'),asyncHandler(async(
  doc.fontSize(19).fillColor('#172033').text('Project summary').moveDown(.5);
  doc.fontSize(11).text(p.number+' / '+p.name).text('Client: '+p.clientName).text('Status: '+p.status).text('BOQ revision: '+p.revision).moveDown();
  const fmt=v=>Number.isSafeInteger(v)?'INR '+(v/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Not available';
- const amounts=[['BOQ value',p.contractValue],['Contract GST',p.taxComplete?p.contractTax:null],['Executed value',p.points.reduce((sum,x)=>sum+extendedPaise(x.executed,x.rate),0)],['RA billed gross',p.totalBilled+p.totalDiscount],['RA billed net',p.totalBilled],['Margin on net billed',p.totalBilled-p.totalExpense-p.totalMaterial],['Discount',p.totalDiscount],['Material issued',p.totalMaterial],['Expenses',p.totalExpense],['Cash received (tracked)',p.cashIn],['Cash paid (direct tracked)',p.cashOut],['Vendor payments linked from Accounts',vendorCash]];
+ const boqGrand=p.taxComplete&&Number.isSafeInteger(p.contractTax)?p.contractValue+p.contractTax:null;
+ const basisLabel=p.awardTaxBasis==='INCL_GST'?'incl. GST':p.awardTaxBasis==='EXCL_GST'?'excl. GST':'tax basis unspecified';
+ const comparableBoq=p.awardTaxBasis==='EXCL_GST'?p.contractValue:(boqGrand??p.contractValue);
+ const unattachedScope=Number.isSafeInteger(p.awardValue)&&p.awardValue>comparableBoq?p.awardValue-comparableBoq:null;
+ const amounts=[
+  ...(Number.isSafeInteger(p.awardValue)?[['Award / PO contract value ('+basisLabel+')',p.awardValue]]:[]),
+  ['BOQ value (excl. GST)',p.contractValue],
+  ['Contract GST',p.taxComplete?p.contractTax:null],
+  ...(boqGrand!==null?[['BOQ total (incl. GST)',boqGrand]]:[]),
+  ...(unattachedScope!==null?[['Unattached annexure / remaining award scope',unattachedScope]]:[]),
+  ['Executed value',p.points.reduce((sum,x)=>sum+extendedPaise(x.executed,x.rate),0)],
+  ['RA billed gross',p.totalBilled+p.totalDiscount],['RA billed net',p.totalBilled],
+  ['Margin on net billed',p.totalBilled-p.totalExpense-p.totalMaterial],['Discount',p.totalDiscount],
+  ['Material issued',p.totalMaterial],['Expenses',p.totalExpense],
+  ['Cash received (tracked)',p.cashIn],['Cash paid (direct tracked)',p.cashOut],
+  ['Vendor payments linked from Accounts',vendorCash]
+ ];
  for(const [label,value] of amounts)doc.fontSize(11).text(label+': '+fmt(value),{lineGap:4});
+ if(p.awardBreakdown?.length){
+  doc.moveDown(.4).fontSize(10).fillColor('#334155').text('Award / PO breakdown:');
+  for(const item of p.awardBreakdown)doc.fontSize(10).text('  - '+item.label+': '+fmt(item.amount));
+ }
  doc.moveDown().fontSize(9).fillColor('#475569').text('Internal project summary. Refer to the complete XLSX register for BOQ lines, material issues, expenses, bills and money flow. Not a statutory invoice.').moveDown().text(NATIONAL_WEBSITE+' | '+req.nationalPlant.code);
  doc.end();const bytes=await output;
  res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="national-project-summary.pdf"','Cache-Control':'private, no-store'}).send(bytes);
@@ -115,7 +135,7 @@ r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,
  const {project:p,moneyFlow,vendorCash}=await detail(req.nationalPlant._id,req.params.id,req.user);
  const events=await NationalProjectEvent.find({plant:req.nationalPlant._id,project:p._id}).sort({createdAt:1}).limit(10001).lean();if(events.length>10000)throw badRequest('Report exceeds 10,000 entries; ask the administrator for a date-bounded export.');
  const sheets=[],sheet=(name,rows)=>sheets.push([name,rows]);
- sheet('BOQ status',[['Point','Description','SKU','UOM','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source','Printed rounded rate INR','Rate basis','Executed INR','Budget remaining INR'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source,x.printedRate??null,x.rateBasis||'CONTRACT_RATE',extendedPaise(x.executed,x.rate)/100,(x.budget-x.materialCost-x.expenses)/100])]);
+ sheet('BOQ status',[['Point','Description','SKU','UOM','HSN/SAC','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source','Printed rounded rate INR','Rate basis','Executed INR','Budget remaining INR'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.hsnSac||'',x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source,x.printedRate??null,x.rateBasis||'CONTRACT_RATE',extendedPaise(x.executed,x.rate)/100,(x.budget-x.materialCost-x.expenses)/100])]);
  sheet('Material plan',[['Point','Material','UOM','Planned','Issued','Approved limit','Remaining within limit'],...p.points.flatMap(x=>x.materials.map(m=>[x.code,m.sku,m.uom,m.planned,m.issued,Math.max(m.planned,m.approvedLimit||0),Number((Math.max(m.planned,m.approvedLimit||0)-m.issued).toFixed(6))]))]);
  sheet('Store issue register',[['Slip','Date','Point ID','Material','Qty','UOM','Actual cost INR','Ledger references'],...events.filter(e=>e.kind==='ISSUE').map(e=>[e.description,e.date,String(e.point),e.data.sku,e.data.quantity,e.data.uom,e.amount/100,(e.data.ledger||[]).map(l=>String(l.id)).join(', ')])]);
  sheet('Expense register',[['Date','Point ID','Status','Category','Description','Cost INR','Reference','After expense'],...events.filter(e=>e.kind==='EXPENSE').map(e=>[e.date,String(e.point),e.status,e.data.category,e.description,e.amount/100,e.data.billNumber||e.data.expenseNumber||e.data.reference,e.data.afterExpense])]);
@@ -126,7 +146,19 @@ r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,
   sheet('Purchase orders',[['PO','Date','Supplier','BOQ point','Type','Status','Receipt','Billing','Value incl GST INR'],...orders.map(o=>[o.number,o.date,o.supplier?.name,o.projectPointCode||'Project-wide',o.poType,o.status,o.receiptStatus,o.billingStatus,o.grandTotal])]);
  }
  sheet('Money flow',[['Date','Reference','Direction','Amount INR','Source'],...events.filter(e=>e.kind==='PAYMENT').map(e=>[e.date,e.data.reference,e.data.direction,e.cash/100,'Tracked evidence']),...moneyFlow.map(m=>[m.date,m.payment,'OUT',m.amount/100,'Posted ERP supplier allocation'])]);
- sheet('Project summary',[['Company',NATIONAL_NAME],['Website',NATIONAL_WEBSITE],['Plant',req.nationalPlant.code],['Project',p.number],['BOQ INR',p.contractValue/100],['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],['Contract total INR',p.taxComplete?(p.contractValue+p.contractTax)/100:'Not fully provided'],['Billed gross INR',(p.totalBilled+p.totalDiscount)/100],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]]);
+ const boqGrandXlsx=p.taxComplete&&Number.isSafeInteger(p.contractTax)?p.contractValue+p.contractTax:null;
+ const comparableXlsx=p.awardTaxBasis==='EXCL_GST'?p.contractValue:(boqGrandXlsx??p.contractValue);
+ const unattachedXlsx=Number.isSafeInteger(p.awardValue)&&p.awardValue>comparableXlsx?p.awardValue-comparableXlsx:null;
+ sheet('Project summary',[
+  ['Company',NATIONAL_NAME],['Website',NATIONAL_WEBSITE],['Plant',req.nationalPlant.code],['Project',p.number],
+  ...(Number.isSafeInteger(p.awardValue)?[['Award / PO contract value INR',p.awardValue/100],['Award GST basis',p.awardTaxBasis||'UNSPECIFIED']]:[]),
+  ...(p.awardBreakdown||[]).map(item=>['Award portion — '+item.label+' INR',item.amount/100]),
+  ['BOQ basic (excl. GST) INR',p.contractValue/100],
+  ['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],
+  ['BOQ total (incl. GST) INR',boqGrandXlsx!==null?boqGrandXlsx/100:'Not fully provided'],
+  ...(unattachedXlsx!==null?[['Unattached annexure scope INR',unattachedXlsx/100]]:[]),
+  ['Billed gross INR',(p.totalBilled+p.totalDiscount)/100],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]
+ ]);
  const buf=await encodeWorkbook(sheets,res);res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="national-project-report.xlsx"','Cache-Control':'private, no-store'}).send(buf);
 }));
 export default r;

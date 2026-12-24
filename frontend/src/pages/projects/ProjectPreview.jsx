@@ -51,7 +51,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
   </div>;
 }
 
-export default function ProjectPreview({inspection,header,rows,blocked,pendingRounding,openFiles,edit,review,showSource,busy}){
+export default function ProjectPreview({inspection,header,awardValue='',awardTaxBasis='UNSPECIFIED',rows,blocked,pendingRounding,openFiles,edit,review,showSource,busy}){
   const sources=inspection.sources||[];
   const scanned=inspection.coverage?.filter(page=>page.ocr).length||0;
   const inferred=inspection.coverage?.reduce((n,page)=>n+(page.learned?.length||0),0)||0;
@@ -60,6 +60,15 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
   const total=inspection.awardTotal;
   const breakdown=inspection.awardBreakdown;
   const printed=inspection.declaredTotal;
+  const parseNum=v=>{const s=String(v??'').replace(/,/g,'').trim();return s!==''&&Number.isFinite(Number(s))?Number(s):NaN;};
+  const awardNum=parseNum(awardValue||breakdown?.combined||total);
+  const effectiveBasis=awardTaxBasis&&awardTaxBasis!=='UNSPECIFIED'?awardTaxBasis:(inspection.awardTaxBasis||'UNSPECIFIED');
+  const basisLabel=effectiveBasis==='INCL_GST'?'Incl. GST':effectiveBasis==='EXCL_GST'?'Excl. GST':'From award / PO';
+  const boqBasic=parseNum(printed);
+  const boqTax=parseNum(inspection.declaredTax);
+  const boqTotalIncl=Number.isFinite(boqBasic)&&Number.isFinite(boqTax)?boqBasic+boqTax:NaN;
+  const comparableBoq=effectiveBasis==='EXCL_GST'?boqBasic:(Number.isFinite(boqTotalIncl)?boqTotalIncl:boqBasic);
+  const unattachedScope=Number.isFinite(awardNum)&&Number.isFinite(comparableBoq)&&awardNum-comparableBoq>0.01?awardNum-comparableBoq:NaN;
   const title=header.name||header.tenderNo||header.awardNo||header.poNo||'Project name required';
   return <section className="tp-preview" aria-label="Project preview" data-testid="project-preview">
     <header className="tp-heading">
@@ -69,12 +78,26 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
     <h1>{title}</h1>
     <p className="tp-client">{[header.clientName,header.site].filter(Boolean).join(' · ')||'Add the client and site in project details.'}</p>
     <div className="tp-stats">
-      {total?<div><span>Award value</span><strong>{format.format(total)}</strong><small>From award letter</small></div>
-        :breakdown?.items?.length?<div><span>Combined award value</span><strong>{format.format(breakdown.combined)}</strong><small>{breakdown.items.map(i=>i.name.replace(/\.pdf$/i,'').slice(0,28)+' '+format.format(i.amount)).join(' · ')}</small></div>:null}
-      <div><span>Printed BOQ subtotal</span><strong>{printed?format.format(String(printed).replace(/,/g,'')):'Check source'}</strong><small>Excluding GST</small></div>
+      {Number.isFinite(awardNum)&&<div>
+        <span>{breakdown?.items?.length?'Combined award / PO value':'Award / PO value'}</span>
+        <strong>{format.format(awardNum)}</strong>
+        <small>{basisLabel}{breakdown?.items?.length?' · '+breakdown.items.map(i=>i.name.replace(/\.pdf$/i,'').slice(0,26)+' '+format.format(i.amount)).join(' + '):''}</small>
+      </div>}
+      <div>
+        <span>Printed BOQ subtotal</span>
+        <strong>{Number.isFinite(boqBasic)?format.format(boqBasic):'Check source'}</strong>
+        <small>Excluding GST{Number.isFinite(boqTax)?' · GST '+format.format(boqTax):''}</small>
+      </div>
+      {Number.isFinite(boqTotalIncl)&&<div>
+        <span>Imported BOQ total</span>
+        <strong>{format.format(boqTotalIncl)}</strong>
+        <small>Including GST{Number.isFinite(unattachedScope)?' · Remaining scope '+format.format(unattachedScope):''}</small>
+      </div>}
       <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
     <AssistantResult assistant={inspection.assistant}/>
+    {Number.isFinite(unattachedScope)&&<div className="tp-note" role="status"><Info size={19}/><div><strong>Award / PO value includes additional annexure scope ({format.format(unattachedScope)})</strong>
+      <p>Full Award / PO value ({format.format(awardNum)}, {basisLabel}) will be saved on the project alongside the attached BOQ schedule ({format.format(comparableBoq)}).</p></div></div>}
     {(scanned>0||inferred>0)&&<div className="tp-scan-summary">
       <ListChecks size={18} aria-hidden="true"/>
       <div><strong>PDF and table checks</strong>

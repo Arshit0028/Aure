@@ -9,17 +9,19 @@ const positive={type:Number,required:true,min:0.000001,max:1e12};
 const takeoff=new Schema({item:oid('Item'),sku:String,name:String,uom:String,planned:positive,issued:{type:Number,default:0},approvedLimit:{type:Number,default:0},source:String},{_id:false});
 const point=new Schema({
   code:{type:String,required:true}, description:{type:String,required:true},kind:{type:String,enum:['WORK','PRODUCT','MATERIAL']},
-  item:oid('Item'),sku:String,uom:String, quantity:positive,rate:{type:Number,required:true,min:0},amount:cents(),printedRate:{type:Number,min:0},rateBasis:{type:String,enum:['PRINTED_AMOUNT']},gst:{type:Number,min:0,max:100},tax:cents(false),
+  item:oid('Item'),sku:String,uom:String,hsnSac:String, quantity:positive,rate:{type:Number,required:true,min:0},amount:cents(),printedRate:{type:Number,min:0},rateBasis:{type:String,enum:['PRINTED_AMOUNT']},gst:{type:Number,min:0,max:100},tax:cents(false),
   source:String, manager:oid('User',false),budget:{...cents(false),default:0},executed:{type:Number,default:0},billed:{type:Number,default:0},
   executedLimit:{type:Number,default:0},materialCost:{...cents(false),default:0},expenses:{...cents(false),default:0},
   materials:{type:[takeoff],default:[]}
 });
+const awardItem=new Schema({label:{type:String,required:true},source:String,amount:cents()},{_id:false});
 const projectSchema=makeSchema({
   plant:oid('Plant'),number:{type:String,required:true},contractKey:{type:String,required:true},name:{type:String,required:true},
   clientName:{type:String,required:true},tenderNo:String,awardNo:String,poNo:String,schedule:String,site:String,awardDate:Date,completionDate:Date,
   salesOrder:oid('SalesOrder',false),manager:oid('User'),viewers:[oid('User',false)],status:{type:String,enum:STATUSES,default:'TENDERING'},
   revision:{type:Number,default:1},version:{type:Number,default:0},sourceHash:String,sourceSelectionKey:{type:String,required:true},sourceName:String,sourceReview:Schema.Types.Mixed,
   points:{type:[point],validate:v=>v.length>0&&v.length<=MAX_POINTS},contractValue:cents(),contractTax:cents(false),taxComplete:Boolean,taxMethod:{type:String,enum:["GROUP","LINE","SCHEDULE"],default:"GROUP"},
+  awardValue:cents(false),awardTaxBasis:{type:String,enum:['INCL_GST','EXCL_GST','UNSPECIFIED'],default:'UNSPECIFIED'},awardBreakdown:{type:[awardItem],default:undefined},
   totalBilled:{...cents(false),default:0},totalDiscount:{...cents(false),default:0},totalExpense:{...cents(false),default:0},totalMaterial:{...cents(false),default:0},cashOut:{...cents(false),default:0},cashIn:{...cents(false),default:0},
   approvalMatrix:{revisionApprover:oid('User',false),excessApprover:oid('User',false),expenseApprover:oid('User',false),finalApprover:oid('User',false),expenseLimit:{...cents(false),default:0},approvers:[oid('User',false)]},closedAt:Date,closedBy:oid('User',false)
 });
