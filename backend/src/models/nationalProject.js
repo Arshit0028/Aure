@@ -46,7 +46,7 @@ export const NationalProjectEvent=model('NationalProjectEvent',eventSchema);
 const docSchema=makeSchema({
   plant:oid('Plant'),project:oid('NationalProject'),kind:{type:String,enum:DOCUMENT_TYPES,required:true},documentKey:{type:String,required:true,default:'DEFAULT'},revision:{type:Number,required:true},
   status:{type:String,enum:['DRAFT','SUBMITTED','APPROVED','REVISE'],default:'DRAFT'},name:{type:String,required:true},mime:{type:String,required:true},checksum:{type:String,required:true},
-  bytes:{type:Number,required:true},content:{type:Buffer,required:true,select:false},clientReference:String,
+  bytes:{type:Number,required:true},content:{type:Buffer,select:false,required:function(){return !this.gridfsId;}},gridfsId:{type:Schema.Types.ObjectId,select:false},clientReference:String,
   bgNumber:String,bank:String,bgValue:cents(false),validityDate:Date,approvedBy:oid('User',false),approvedAt:Date
 });
 docSchema.index({plant:1,project:1,kind:1,documentKey:1,revision:1},{unique:true});

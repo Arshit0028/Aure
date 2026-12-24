@@ -14,13 +14,14 @@ import { requireNationalPlant } from '../../services/civilBoq.js';
 import { NationalProject,NationalProjectEvent } from '../../models/nationalProject.js';
 import { inspectPackage } from './tenderPackage.js';
 import { reviewMasters } from './import.js';
-import { digest, extendedPaise } from './policy.js';
+import { digest, extendedPaise, MAX_PROJECT_FILE_BYTES } from './policy.js';
 import { accountingHandoff } from './accounting.js';
-import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent } from './service.js';
+import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent,stageLargeAttachments,dropLargeAttachments } from './service.js';
+import { sourceManifest } from './tenderPackage.js';
 
 const r=Router();
-const upload=annexureUpload('Project files',5*1024*1024,{fields:3,fieldSize:3*1024*1024});
-const tenderUpload=annexureUpload('Each tender file',5*1024*1024,{fields:3,fieldSize:3*1024*1024},8);
+const upload=annexureUpload('Project files',MAX_PROJECT_FILE_BYTES,{fields:3,fieldSize:3*1024*1024});
+const tenderUpload=annexureUpload('Each tender file',MAX_PROJECT_FILE_BYTES,{fields:3,fieldSize:3*1024*1024},8);
 const read=requirePermission('projects.read');
 const M=n=>mongoose.model(n);
 const body=req=>{try{return JSON.parse(req.body?.payload||'{}');}catch{throw badRequest('Invalid project review payload.');}};
@@ -31,7 +32,16 @@ r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nation
 r.use('/reader',tenderReader);
 r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
 r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP"}))));
-r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>created(res,await tx(session=>createProject({body:body(req),files:req.files,actor:req.user,session})))));
+r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>{
+  sourceManifest(req.files);
+  const large=await stageLargeAttachments(req.files,req.nationalPlant._id);
+  try{
+    created(res,await tx(session=>createProject({body:body(req),files:req.files,large,actor:req.user,session})));
+  }catch(error){
+    await dropLargeAttachments(large);
+    throw error;
+  }
+}));
 r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  if(!['projects.update','projects.create','projects.post','projects.approve'].some(k=>req.user.permissionSet?.has(k)))throw badRequest('Project lookup requires an operational project permission.');
  const plant=req.nationalPlant._id,q=String(req.query.q||'').trim().slice(0,100),regex=new RegExp(q.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');
@@ -51,7 +61,15 @@ r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  ok(res,rows);
 }));
 r.get('/:id',read,asyncHandler(async(req,res)=>ok(res,await detail(req.nationalPlant._id,req.params.id,req.user,{page:Math.max(1,Math.min(10000,Math.floor(Number(req.query.page)||1)))}))));
-r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler(async(req,res)=>created(res,await tx(session=>uploadDocument({plant:req.nationalPlant._id,id:req.params.id,actor:req.user,body:body(req),file:req.file,session})))));
+r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler(async(req,res)=>{
+  const large=await stageLargeAttachments(req.file?[req.file]:[],req.nationalPlant._id);
+  try{
+    created(res,await tx(session=>uploadDocument({plant:req.nationalPlant._id,id:req.params.id,actor:req.user,body:body(req),file:req.file,large,session})));
+  }catch(error){
+    await dropLargeAttachments(large);
+    throw error;
+  }
+}));
 r.post('/:id/documents/:docId/submit',requirePermission('projects.update'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:'SUBMIT',session})))));
 r.post('/:id/documents/:docId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:req.body.action,session})))));
 r.get('/:id/documents/:docId/download',read,asyncHandler(async(req,res)=>{

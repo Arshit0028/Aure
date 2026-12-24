@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {fileProblem,mergeHeader,linePaise} from '../src/pages/projects/annexure.js';
 
 test('project preflight accepts the exact limit and rejects empty, large and unsupported files',()=>{
-  for(const ext of ['CSV','xls','xlsx','PDF'])assert.equal(fileProblem({name:'a.'+ext,size:5242880}),'');
-  assert.match(fileProblem({name:'a.pdf',size:5242881}),/5 MB/);
+  for(const ext of ['CSV','xls','xlsx','PDF'])assert.equal(fileProblem({name:'a.'+ext,size:33554432}),'');
+  assert.match(fileProblem({name:'a.pdf',size:33554433}),/32 MB/);
   assert.match(fileProblem({name:'a.xls',size:0}),/empty/);
   assert.ok(fileProblem({name:'a.doc',size:12}));
 });
@@ -24,9 +24,9 @@ test('paise calculations agree with contract rounding at half a paise',()=>{
 
 import {progressFigures,tenderProblem} from '../src/pages/projects/annexure.js';
 test('multi-file selection checks per-file and aggregate limits',()=>{
- const f={name:'a.pdf',size:5*1024*1024};
+ const f={name:'a.pdf',size:32*1024*1024};
  assert.equal(tenderProblem([f,f]),'');
- assert.match(tenderProblem([f,f,f,f]),/16 MB/);
+ assert.match(tenderProblem([f,f,{name:'c.pdf',size:1}]),/64 MB/);
  assert.match(tenderProblem(Array(9).fill(f)),/eight/);
 });
 test('mixed-unit progress, net billing and India-date deadline',()=>{

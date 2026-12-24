@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 
 export const MAX_POINTS = 500;
+export const MAX_PROJECT_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_PROJECT_PACKAGE_BYTES = 64 * 1024 * 1024;
+export const INLINE_DOCUMENT_BYTES = 15 * 1024 * 1024;
 export const STATUSES = ['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
 export const DOCUMENT_TYPES = ['TENDER_SOURCE','AWARD','FREE_SUPPLY','ANNEXURE','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
 export const normalize = v => String(v ?? '').trim().replace(/\s+/g, ' ');
