@@ -542,3 +542,64 @@ test('inspectPackageWithGroqVision handles fenced JSON, blank pages, 1-item subt
   assert.equal(res.parts[0].result.coverage[1].tableDetected, false);
 });
 
+test('production visionPdfCache preserves 64-hex sourceHash across default path, serializes fallbacks, and extractPdfLocal queues concurrent reads', async () => {
+  const { extractPdfLocal } = await import('../../src/modules/projects/pdfLocal.js');
+  const makeDigitalBoq = (tag, price) => makePdf(d => {
+    const xs = [35, 95, 290, 350, 420, 500];
+    d.addPage({ size: 'A4' }).fontSize(9);
+    ['Sl.No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'].forEach((t, j) => d.text(t, xs[j], 50, { lineBreak: false }));
+    ['1', 'Equipment ' + tag, 'NOS', '2', price, String(Number(price) * 2) + '.00'].forEach((v, j) => d.text(v, xs[j], 75, { lineBreak: false }));
+    d.text('Sub Total', xs[1], 105, { lineBreak: false });
+    d.text(String(Number(price) * 2) + '.00', xs[5], 105, { lineBreak: false });
+  });
+  const pdfA = { originalname: 'wo-a.pdf', buffer: await makeDigitalBoq('A', '100.00') };
+  const pdfB = { originalname: 'wo-b.pdf', buffer: await makeDigitalBoq('B', '250.00') };
+
+  // Exercise the exact default production visionPdfCache path (no injected mocks)
+  const prevKey = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'fixture-default-key';
+  try {
+    const first = await inspectPackageWithGroqVision([pdfA, pdfB], 'plant-cache-test');
+    assert.equal(first.usedVision, true);
+    assert.equal(first.parts.length, 2);
+    assert.ok(first.visionReport.notes.some(n => n.includes('selectable text')));
+    assert.ok(!first.visionReport.notes.some(n => /fell back/i.test(n)));
+    for (const part of first.parts) {
+      assert.match(part.result.sourceHash, /^[a-f\d]{64}$/);
+      assert.equal(part.result.rows.length, 1);
+    }
+    // Second run hits visionPdfCache cleanly and keeps pure 64-hex sourceHash
+    const cached = await inspectPackageWithGroqVision([pdfA], 'plant-cache-test');
+    assert.match(cached.parts[0].result.sourceHash, /^[a-f\d]{64}$/);
+    assert.equal(cached.parts[0].result.rows.length, 1);
+  } finally {
+    if (prevKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevKey;
+  }
+
+  // Fallback path must serialize across multiple PDFs (peak === 1)
+  let fbActive = 0, fbPeak = 0;
+  const fbRes = await inspectPackageWithGroqVision(
+    [{ originalname: 's1.pdf', buffer: Buffer.from('%PDF-1.4 f1') }, { originalname: 's2.pdf', buffer: Buffer.from('%PDF-1.4 f2') }],
+    'plant-fb-test',
+    {
+      key: 'bad-key',
+      openDoc: async () => ({ total: 1, read: async () => ({ image: Buffer.from('img') }), close: () => {} }),
+      request: async () => new Response('unauthorized', { status: 401 }),
+      fallback: async (file) => {
+        fbActive++;
+        fbPeak = Math.max(fbPeak, fbActive);
+        await new Promise(r => setTimeout(r, 25));
+        fbActive--;
+        return { sheets: [{ name: 'PDF page 1', page: 1, ocr: true, rows: [], rawText: file.originalname }], rows: [] };
+      }
+    }
+  );
+  assert.equal(fbPeak, 1);
+  assert.equal(fbRes.parts.length, 2);
+
+  // Concurrent extractPdfLocal calls queue cleanly instead of failing with busy
+  const concurrent = await Promise.all([extractPdfLocal(pdfA.buffer), extractPdfLocal(pdfB.buffer)]);
+  assert.ok(concurrent.every(r => !r.busy && r.sheets?.length === 1));
+});
+

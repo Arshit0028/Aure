@@ -372,11 +372,11 @@ async function extractPdfCore(file, plant, sourceHash, { key, request, openDoc, 
   }
 }
 
-const activeVisionJobs = new Map();
-const visionPdfCache = pdfReader(async (_buffer, plant, sourceHash) => {
-  const ctx = activeVisionJobs.get(String(plant) + ':' + sourceHash);
+const activeVisionJobs = new WeakMap();
+const visionPdfCache = pdfReader(async (buffer) => {
+  const ctx = activeVisionJobs.get(buffer);
   if (!ctx) throw new VisionImportError('provider', true);
-  return extractPdfCore(ctx.file, plant, sourceHash, ctx.opts);
+  return extractPdfCore(ctx.file, ctx.plant, ctx.sourceHash, ctx.opts);
 }, 15 * 60_000, { maxEntries: 8, maxBytes: 4 * 1024 * 1024 });
 
 export async function inspectPackageWithGroqVision(files, plant, {
@@ -399,8 +399,10 @@ export async function inspectPackageWithGroqVision(files, plant, {
   }
 
   const gate = semaphore(concurrency);
-  const pdfConcurrency = Math.min(2, Math.max(1, files.filter(f => /\.pdf$/i.test(f.originalname)).length));
-  const pdfGate = semaphore(pdfConcurrency);
+  // Keep one PDF.js child worker active at a time so 512 MB containers never OOM,
+  // while Groq Vision HTTP requests still run concurrently across pages via `gate`.
+  const pdfGate = semaphore(1);
+  const fallbackGate = semaphore(1);
 
   const visionReport = { eligible: 0, checked: 0, flagged: 0, notes: [], checkedPages: [], mode: 'vision' };
   let fallbackUsed = false;
@@ -408,21 +410,20 @@ export async function inspectPackageWithGroqVision(files, plant, {
   const parts = await Promise.all(files.map(async (file, index) => {
     const isPdf = /\.pdf$/i.test(file.originalname || '');
     if (!isPdf) {
-      const result = await fallback(file, plant);
+      const result = await fallbackGate(() => fallback(file, plant));
       return { file, result };
     }
     validateFile(file);
     const sourceHash = digest(file.buffer);
     const modelTag = (process.env.GROQ_VISION_MODEL || '').trim();
-    const jobKey = String(plant) + ':' + sourceHash + ':' + modelTag;
     try {
       const result = await pdfGate(async () => {
         if (!isDefault) return extractPdfCore(file, plant, sourceHash, { key, request, openDoc, sleep, gate, signal });
-        activeVisionJobs.set(jobKey, { file, opts: { key, request, openDoc, sleep, gate, signal } });
+        activeVisionJobs.set(file.buffer, { file, plant, sourceHash, opts: { key, request, openDoc, sleep, gate, signal } });
         try {
           return await visionPdfCache(file.buffer, plant, sourceHash + ':' + modelTag);
         } finally {
-          activeVisionJobs.delete(jobKey);
+          activeVisionJobs.delete(file.buffer);
         }
       });
       const meta = result.visionMeta || { eligible: 0, checked: 0, checkedSheets: [], notes: [] };
@@ -436,7 +437,7 @@ export async function inspectPackageWithGroqVision(files, plant, {
       const reason = error instanceof VisionImportError ? error.reason : null;
       if (!reason && error?.status === 400) throw error;
       fallbackUsed = true;
-      const result = await fallback(file, plant);
+      const result = await fallbackGate(() => fallback(file, plant));
       const localOcrPages = (result.sheets || []).filter(s => s.ocr && Number.isInteger(s.page)).length;
       visionReport.eligible += localOcrPages;
       visionReport.notes.push((files.length > 1 ? 'S' + (index + 1) + ' · ' : '') + (reasonMessages[reason] || 'Groq vision fell back to local OCR.') + ' Local readings retained.');
