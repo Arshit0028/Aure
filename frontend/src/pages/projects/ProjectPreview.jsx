@@ -44,7 +44,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
       <small>Groq receives selected PDF text and table headings from the {compact?'whole draft, including retained files':'chosen files'} for project and BOQ suggestions. Drag and drop uses local OCR only.</small>
       <label className="np-check">
         <input type="checkbox" disabled={busy} checked={vision} onChange={e=>setVision(e.target.checked)}/>
-        Also read scanned PDF pages with Groq Vision (fast AI reading for up to 24 pages per file{compact?' including retained PDFs':''}; uncheck for local scan OCR only). Use only for documents approved for external review.
+        Also read scanned PDF pages with Groq Vision (fast AI reading for up to 60 pages per file{compact?' including retained PDFs':''}; uncheck for local scan OCR only). Use only for documents approved for external review.
       </label>
       <small>PDF, Excel or CSV · Up to 8 files · 32 MB each · 64 MB total</small>
     </>}

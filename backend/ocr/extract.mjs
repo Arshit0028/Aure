@@ -7,22 +7,28 @@ import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
 import { cellReader,expandCells,serialColumn,mergePointReads } from './cellReader.mjs';
 import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid,textColumns } from './grid.mjs';
-import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { getDocument, OPS, Util } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const require=createRequire(import.meta.url);
 const root=dirname(require.resolve('pdfjs-dist/package.json'));
-const MAX_PAGES=24, MAX_EDGE=2300, MAX_TEXT=1024*1024;
-function layout(items){
+const MAX_PAGES=60, MAX_OCR_PAGES=24, MAX_EDGE=2300, MAX_TEXT=4*1024*1024;
+function layout(items, viewport = null, util = null){
  const lines=[];
  for(const item of items){
   if(typeof item.str!=='string'||!item.str.trim())continue;
-  const [,,,h,x,y]=item.transform;
-  const size=Math.abs(h)||10;
+  let x, y, size, w;
+  if(viewport&&util){
+   const [,,c,d,vx,vy]=util.transform(viewport.transform,item.transform);
+   x=vx; y=vy; size=Math.hypot(c,d)||10; w=Math.abs(item.width||0)*viewport.scale;
+  }else{
+   const [,,,h,tx,ty]=item.transform;
+   x=tx; y=ty; size=Math.abs(h)||10; w=Math.abs(item.width||0);
+  }
   let row=lines.find(r=>Math.abs(r.y-y)<=Math.max(1.5,Math.min(size,r.size)*0.35));
   if(!row){row={y,size,items:[]};lines.push(row);}
-  row.items.push({x,w:item.width,size,text:item.str});
+  row.items.push({x,w,size,text:item.str});
  }
- return lines.sort((a,b)=>b.y-a.y).map(r=>{
+ return lines.sort((a,b)=>viewport?a.y-b.y:b.y-a.y).map(r=>{
   const cells=r.items.sort((a,b)=>a.x-b.x);let previous=null, text='';
   for(const c of cells){
    if(previous){const gap=c.x-(previous.x+previous.w);if(gap>Math.max(6,c.size*.9))text+='   ';else if(gap>c.size*.12&&!text.endsWith(' ')&&!c.text.startsWith(' '))text+=' ';}
@@ -38,19 +44,21 @@ try{
  const task=getDocument({verbosity:0,data:new Uint8Array(input),cMapUrl:join(root,'cmaps')+'/',cMapPacked:true,standardFontDataUrl:join(root,'standard_fonts')+'/',useSystemFonts:false,isEvalSupported:false,stopAtErrors:true,maxImageSize:40000000,disableFontFace:true});
  doc=await task.promise;
  if(doc.numPages<1||doc.numPages>MAX_PAGES)throw Error('PDF page limit');
- const pages=[];let total=0;
+ const pages=[];let total=0,ocrCount=0,prevColumns=null;
  for(let i=1;i<=doc.numPages;i++){
   const page=await doc.getPage(i);
+  const view=page.getViewport({scale:1});
+  if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||Math.min(view.width,view.height)<=0)throw Error('Invalid page dimensions');
   const text=await page.getTextContent();
   const cellReads=[];
-  let content=layout(text.items),ocr=false,gridRows,alternatives,topMatter;
+  let content=layout(text.items,view,Util),ocr=false,empty=false,gridRows,alternatives,topMatter;
   const ops=await page.getOperatorList();
   const largeImage=ops.fnArray.some((fn,j)=>fn===OPS.paintImageXObject&&Number(ops.argsArray[j]?.[1])*Number(ops.argsArray[j]?.[2])>180000||fn===OPS.paintInlineImageXObject&&Number(ops.argsArray[j]?.[0]?.width)*Number(ops.argsArray[j]?.[0]?.height)>180000);
   // A small selectable header does not prove that the scanned schedule is selectable.
   // For a mixed image/text page the reviewer must compare the full printed page.
   if(content.replace(/\s/g,'').length<40||largeImage){
-   const view=page.getViewport({scale:1});
-   if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||Math.min(view.width,view.height)<=0)throw Error('Invalid page dimensions');
+   ocrCount++;
+   if(ocrCount>MAX_OCR_PAGES)throw Error('Offline OCR page limit');
    const viewport=page.getViewport({scale:MAX_EDGE/Math.max(view.width,view.height)});
    const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height)),ctx=canvas.getContext('2d');
    await page.render({canvasContext:ctx,viewport,canvas}).promise;
@@ -150,17 +158,18 @@ try{
    }
    canvas.width=1;canvas.height=1;
   }else if(text.items.length>10){
-   const view=page.getViewport({scale:1}),viewport=page.getViewport({scale:1600/Math.max(view.width,view.height)});
+   const viewport=page.getViewport({scale:1600/Math.max(view.width,view.height)});
    const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height)),ctx=canvas.getContext('2d');await page.render({canvasContext:ctx,viewport,canvas}).promise;
    const bounds=gridBounds(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
    if(bounds){const candidate=textGrid(text.items,viewport,bounds);if(candidate.some(row=>row.filter(Boolean).length>=4))gridRows=candidate;}
-   if(!gridRows){const cols=textColumns(text.items);if(cols?.some(row=>row.filter(Boolean).length>=4))gridRows=cols;}
+   if(!gridRows){const cols=textColumns(text.items,view,Util,prevColumns);if(cols?.some(row=>row.filter(Boolean).length>=4)){gridRows=cols;if(cols.columns)prevColumns=cols.columns;}}
    canvas.width=1;canvas.height=1;
   }
-  if(!content.trim())throw Error('Unreadable PDF page');
+  if(!content.trim()){content='[No readable text on page]';empty=true;gridRows=undefined;}
   total+=Buffer.byteLength(content)+Buffer.byteLength(topMatter||'');if(total>MAX_TEXT)throw Error('PDF text limit');
-  pages.push({content,ocr,...(topMatter?{topMatter}:{}),...(gridRows?{gridRows,alternatives,cellReads}: {})});page.cleanup();
+  pages.push({content,ocr,...(empty?{empty:true}:{}),...(topMatter?{topMatter}:{}),...(gridRows?{gridRows,alternatives,cellReads}: {})});page.cleanup();
  }
+ if(pages.every(p=>p.empty))throw Error('Unreadable PDF');
  process.stdout.write(JSON.stringify({pages}));
 }catch{
  process.stderr.write('Offline PDF processing failed or exceeded a review limit.\n');process.exitCode=1;

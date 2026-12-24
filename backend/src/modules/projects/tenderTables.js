@@ -3,14 +3,14 @@ import { unit,extendedPaise,matchesPrintedRate,identity,MAX_POINTS } from './pol
 import { inferLayout } from './layoutModel.js';
 import { combineCells,reconcileScans,checkReferences } from './cellEvidence.js';
 const aliases={
- point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
- description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
+ point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'item sl no', 'boq no', 'boq item no', 'boq sl no', 'schedule item no', 'line no', 'line item', 'pos', 'pos no', 'ref', 'reference', 'sl', 'no', 'sn'],
+ description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'description of goods', 'description of material', 'description of service', 'description of services', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'particulars of item', 'particulars of items', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'item name', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'scope', 'material description', 'product description', 'service description', 'goods description', 'material name', 'product name', 'item specification', 'specification', 'brief description', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
  sku:['sku', 'product code', 'material code', 'item code', 'stock code'],
- uom:['unit', 'uom', 'unit of measure', 'measure', 'units', 'unit no', 'unit of measurement', 'measurement unit'],
- quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy', 'estimated qty', 'req qty', 'required quantity', 'contract quantity'],
- rate:['rate', 'rate per unit', 'rate per unit rs', 'rate in rs', 'unit price rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each', 'quoted unit rate', 'quoted rate', 'rate per unit inr'],
- amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'value', 'extended amount', 'total', 'amount rs', 'amount inr', 'total price', 'line total', 'total cost', 'total amount inr', 'extended price', 'quoted amount', 'net amount', 'amount excluding tax'],
- gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
+ uom:['unit', 'uom', 'u o m', 'um', 'unit of measure', 'measure', 'units', 'unit no', 'unit of measurement', 'measurement unit', 'unit of qty', 'units of measure', 'unit measure'],
+ quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq qty', 'boq quantity', 'order qty', 'ordered qty', 'ordered quantity', 'po qty', 'tender qty', 'tender quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy', 'estimated qty', 'req qty', 'required qty', 'required quantity', 'net qty', 'contract quantity'],
+ rate:['rate', 'rate per unit', 'rate per unit rs', 'rate per unit in rs', 'rate in rs', 'rate in inr', 'unit price rs', 'unit price in rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each', 'basic rate', 'basic rate rs', 'basic rate inr', 'basic price', 'basic unit price', 'basic unit rate', 'ex works rate', 'unit basic price', 'unit basic rate', 'item rate', 'supply rate', 'erection rate', 'quoted unit rate', 'quoted unit price', 'quoted rate', 'awarded rate', 'contract rate', 'l1 rate', 'final rate', 'rate per unit inr'],
+ amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'total value rs', 'total value inr', 'value', 'extended amount', 'total', 'total rs', 'total inr', 'amount rs', 'amount inr', 'total price', 'total price rs', 'total price inr', 'line total', 'item total', 'total cost', 'total cost rs', 'total cost inr', 'total amount inr', 'extended price', 'quoted amount', 'net amount', 'net value', 'net total', 'basic amount', 'basic value', 'basic total', 'total basic amount', 'total basic value', 'total basic price', 'taxable value', 'taxable amount', 'order value', 'amount excl gst', 'amount excluding tax', 'total amount excl gst', 'total amount excluding gst'],
+ gst:['gst','igst','gst percentage','gst rate','gst pct','igst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
  kind:['kind','type','line type','item type'],source:['source','source reference']
 };
@@ -22,7 +22,11 @@ function mapping(row){
    const j=row.findIndex(x=>{
      const label=norm(value(x));
      if(aa.includes(label))return true;
-     if(k==='rate')return /^(?:total |unit )?rate per (?:month|day|week|year|hour|annum|km|metre|meter)s?(?: rs| inr)?$/.test(label);
+     if(k==='rate'||k==='amount'){
+       const base=label.replace(/(?: in)?(?: rs| inr)(?: each)?$/,'').trim();
+       if(base&&aa.includes(base))return true;
+     }
+     if(k==='rate')return /^(?:total |unit |basic )?rate per (?:month|day|week|year|hour|annum|km|metre|meter)s?(?: rs| inr)?$/.test(label);
      if(k==='amount')return /^(?:total )?amount for (?:\d+ )?(?:months?|days?|weeks?|years?|hours?)(?: rs| inr)?$/.test(label);
      return false;
    });
@@ -54,7 +58,8 @@ const pointKey=v=>String(v||'').replace(/[^a-z0-9()/-]/gi,'').toUpperCase();
 const cleanPoint=v=>{const s=String(v||'').trim().replace(/[.\s]+$/,'').replace(/^["'~\s]+/,'');return s.replace(/\s+/g,'');};
 const isNumber=s=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(s);
 function numeric(raw,ocr){
- let s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/%$/,'').trim();
+ let s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').replace(/%$/,'').trim();
+ if(/^\.\d+$/.test(s))s='0'+s;
  if(!s||isNumber(s))return {v:s,changed:false};
  if(!ocr)return {v:s,changed:false};
  const decimal=s.match(/^[^\da-z]*?(\d+):(\d{2})[^\da-z]*$/i);
@@ -74,7 +79,7 @@ function cleanUnit(s,ocr){
 // An OCR token is numeric evidence only if it is a numeric cell, not prose
 // containing a number (voltage, date, page number, or a tender reference).
 function measuredNumber(raw){
- const s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').trim();
+ const s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').trim();
  return /^[\s"'|~*©:;._-]*\d[\d,.]*\s*["'|~*©:;._-]*$/.test(s)&&Number.isFinite(number(numeric(s,true).v));
 }
 function measuredUnit(raw){const s=cleanUnit(raw,true);return /^[A-Z][A-Z0-9²³ /-]{0,11}$/.test(s)&&s.split(/ +/).length<=3&&/[A-Z]/.test(s);}
@@ -148,16 +153,22 @@ function childOf(point,section){const k=pointKey(point),p=pointKey(section);retu
 // independently recognized layout with the same column count and multiple priced-row
 // anchors. Any contradictory recognized header rejects inheritance.
 function continuationMap(sheet,rows,previous,width){
- if(!sheet.grid||!previous||!width||!rows.length||rows.some(r=>r.length!==width))return null;
+ if(!previous||!width||!rows.length)return null;
  if(['point','description','uom','quantity','rate','amount'].some(k=>previous[k]===undefined))return null;
- const anchors=rows.filter(r=>{
+ const allowMixed=!sheet.ocr;
+ if(sheet.grid&&!allowMixed&&rows.some(r=>r.length!==width))return null;
+ if(!sheet.grid&&!allowMixed)return null;
+ if(allowMixed&&rows.some(r=>r.length!==width&&r.length!==1&&!blankRow(r)))return null;
+ const wideRows=rows.filter(r=>r.length===width);
+ if(!wideRows.length)return null;
+ const anchors=wideRows.filter(r=>{
   const p=cleanPoint(get(r,previous.point)),d=get(r,previous.description),u=get(r,previous.uom);
   const ns=['quantity','rate','amount'].map(k=>number(numeric(get(r,previous[k]),!!sheet.ocr).v));
   return printedPoint(p)&&d.length>=3&&/[a-z]/i.test(d)&&measuredUnit(u)&&['quantity','rate','amount'].every(k=>measuredNumber(get(r,previous[k])))&&ns.every(Number.isFinite)&&ns[0]>0;
  });
- const partial=rows.slice(0,5).map(mapping).find(m=>Object.keys(m).length>=2);
+ const partial=wideRows.slice(0,5).map(mapping).find(m=>Object.keys(m).length>=2);
  if(partial&&Object.entries(partial).some(([k,j])=>previous[k]!==undefined&&previous[k]!==j))return null;
- return anchors.length>=2||anchors.length===1&&partial&&Object.entries(partial).length>=2?previous:null;
+ return anchors.length>=2||(!allowMixed&&anchors.length===1&&partial&&Object.entries(partial).length>=2)?previous:null;
 }
 function isRuleLine(cells){
  const joined=cells.map(value).filter(Boolean).join('').trim();
@@ -195,17 +206,22 @@ function summaryRow(a,m){
  // A priced line can itself contain a standalone label such as GST.
  if(get(a,m.uom)&&isNumber(get(a,m.quantity))&&get(a,m.description))return null;
  const joined=a.map(value).join(' ').replace(/\s+/g,' ').trim();
- // Summary labels must stand alone in a cell, or be a short merged-cell label.
  const labels=a.map(value).filter(Boolean);
- if(!get(a,m.uom)&&labels.some(s=>/^(?:gst|cgst|sgst|igst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!isNumber(get(a,m.amount)))return {kind:'tax',value:'',label:joined};
- const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|utgst|tax)\s*@?\s*(?:\d+(?:\.\d+)?\s*%)?$/i.test(s));
- const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
- if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
- if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|total\s+order\s+value|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const amounts=labels.filter(v=>!v.endsWith('%')).map(v=>numeric(v,false).v);
  const last=amounts.slice().reverse().find(v=>isNumber(v));const n=last??'';
+ // Page carry-forward / brought-forward / page-subtotal lines are neither BOQ items nor contract subtotals.
+ if(!isNumber(get(a,m.quantity))&&/\b(?:carried\s+(?:forward|over)|brought\s+(?:forward|over)|c\s*\/\s*f|b\s*\/\s*f|page\s+(?:sub[\s-]*)?total|sub[\s-]*total\s*(?:\(\s*|\s*-\s*)?page\s*\d+)\b/i.test(joined)){
+  return {kind:'pageSubtotal',value:n,rate:'',label:joined};
+ }
+ // Summary labels must stand alone in a cell, or be a short merged-cell label.
+ if(!get(a,m.uom)&&labels.some(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!n)return {kind:'tax',value:'',label:joined};
+ const taxLabel=labels.find(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst|tax|total\s+(?:gst|tax)|(?:i|c|s|ut)?gst\s+amount)\s*@?\s*(?:\d+(?:\.\d+)?\s*%)?$/i.test(s));
+ const totalLabel=labels.find(s=>/^(?:sub\s*total|basic\s+(?:amount|value|total|price)|total\s+basic\s+(?:amount|value|price)|net\s+basic\s+(?:amount|value)|(?:total\s+)?taxable\s+(?:value|amount)|total\s+before\s+tax|total\s+(?:excl\.?|excluding)\s+gst|total\s+value\s*\(\s*excl\.?\s*gst\s*\)|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract\s+total|total\s+(?:incl\.?|including)\s+gst|total\s+value\s*\(\s*incl\.?\s*gst\s*\)|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
+ if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
+ if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|total\s+order\s+value|total\s+basic\s+(?:value|amount)|taxable\s+(?:value|amount)|(?:add\s*:?\s*)?(?:i|c|s|ut)?gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const raw=taxLabel||totalLabel||joined;
- return {kind:taxLabel||/^(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|including|contract total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
+ const rate=taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||labels.find(v=>/^\d+(?:\.\d+)?\s*%$/.test(v))?.replace(/%$/,'').trim()||joined.match(/\b(?:i|c|s|ut)?gst\s*@?\s*(\d+(?:\.\d+)?)\s*%/i)?.[1]||'';
+ return {kind:taxLabel||/^(?:(?:add|plus|output)\s*:?\s*)?(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|incl(?:uding)?\.?\s+gst|contract\s+total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic\s+(?:amount|value|total|price)|taxable\s+(?:value|amount)|before\s+tax|excl(?:uding)?\.?\s+gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate,label:raw};
 }
 // A scan can lose a decimal or pick up a stray margin mark. Keep the
 // original, and suggest a repair only when the other two cells support it.
@@ -465,9 +481,19 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
  }
  if(rows.length>MAX_POINTS)throw Object.assign(Error('More than '+MAX_POINTS+' possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
  const summaries=totals.filter(t=>t.value&&isNumber(t.value));
- // A single explicit overall subtotal and GST rate can be suggested, never fabricated.
+ // A single explicit overall subtotal and GST (or split CGST + SGST/UTGST pair) can be suggested, never fabricated.
  const base=summaries.filter(t=>t.kind==='subtotal'),gst=summaries.filter(t=>t.kind==='tax'),grand=summaries.filter(t=>t.kind==='grand');
- let declaredTotal=base.length===1?base[0].value:'',declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))?number(gst[0].value).toFixed(2):'',taxMethod=undefined;
+ const splitGstPair=gst.length===2&&
+   ((/\bcgst\b/i.test(gst[0].label)&&/\b(?:s|ut)gst\b/i.test(gst[1].label))||
+    (/\b(?:s|ut)gst\b/i.test(gst[0].label)&&/\bcgst\b/i.test(gst[1].label)))&&
+   Number.isFinite(number(gst[0].value))&&Number.isFinite(number(gst[1].value));
+ let declaredTotal=base.length===1?base[0].value:'';
+ let declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))
+   ? number(gst[0].value).toFixed(2)
+   : splitGstPair
+     ? ((Math.round(number(gst[0].value)*100)+Math.round(number(gst[1].value)*100))/100).toFixed(2)
+     : '';
+ let taxMethod=undefined;
  if(!declaredTotal&&!declaredTax&&grand.length===1){
   const priced=rows.filter(r=>!r.parent);
   if(priced.length&&priced.every(r=>r._lineTaxes?.length&&isNumber(r.amount))){
@@ -481,11 +507,27 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    }
   }
  }
+ if(!declaredTotal&&declaredTax&&grand.length===1){
+  const priced=rows.filter(r=>!r.parent);
+  if(priced.length&&priced.every(r=>isNumber(r.amount))){
+   const basicPaise=priced.reduce((s,r)=>s+Math.round(number(r.amount)*100),0);
+   const taxPaise=Math.round(number(declaredTax)*100);
+   const grandPaise=Math.round(number(grand[0].value)*100);
+   if(Number.isSafeInteger(basicPaise)&&Math.abs((basicPaise+taxPaise)-grandPaise)<=1){
+    declaredTotal=(basicPaise/100).toFixed(2);
+   }
+  }
+ }
  for(const r of rows){delete r._lineTaxes;delete r._openSubCode;}
  if(declaredTax&&gst.length===1&&String(gst[0].value).split('.')[1]?.length>2)warnings.push('Printed GST has more than two decimal places; suggested currency amount is rounded to paise. Verify the printed total.');
- if(declaredTotal&&gst.length===1&&gst[0].rate&&rows.some(r=>!r.parent)&&rows.every(r=>r.parent||!r.gst)){
-  const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
-  if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
+ if(declaredTotal&&rows.some(r=>!r.parent)&&rows.every(r=>r.parent||!r.gst)){
+  if(gst.length===1&&gst[0].rate){
+   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
+   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
+  }else if(splitGstPair&&gst[0].rate&&gst[1].rate){
+   const rate=Number((number(gst[0].rate)+number(gst[1].rate)).toFixed(4)),tax=number(declaredTax),subtotal=number(declaredTotal);
+   if(Number.isFinite(rate)&&rate>0&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<=0.021)for(const r of rows)if(!r.parent)r.gst=String(rate);
+  }
  }
  reconcileScans(rows,declaredTotal,roundedRateCandidate);
  checkReferences(rows);

@@ -507,3 +507,38 @@ test('providerClient supports Groq concurrency > 1 and readTender pipelines look
   assert.match(seenCtx[3], /P3-L1/);
 });
 
+test('inspectPackageWithGroqVision handles fenced JSON, blank pages, 1-item subtotal promotion, and transient single-page retry', async () => {
+  let p1Calls = 0;
+  const dummyPdf = { originalname: 'scanned-mixed.pdf', buffer: Buffer.from('%PDF-1.4 scan-mix') };
+  const res = await inspectPackageWithGroqVision([dummyPdf], 'plant-1', {
+    key: 'fake-groq',
+    openDoc: async () => ({ total: 2, read: async p => ({ image: Buffer.from('pg-' + p) }), close: () => {} }),
+    request: async (_u, opts) => {
+      const tag = Buffer.from(JSON.parse(opts.body).messages[0].content[1].image_url.url.split(',')[1], 'base64').toString();
+      if (tag === 'pg-1') {
+        p1Calls++;
+        if (p1Calls === 1) return Response.json({ choices: [{ finish_reason: 'length', message: { content: 'truncated' } }] });
+        return Response.json({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: '```json\n' + JSON.stringify({
+                lines: ['Taxable Value: Rs. 200.00/-'],
+                headers: ['Sl.No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+                rows: [['1', 'Switch', 'NOS', '2', '100.00', '200.00']]
+              }) + '\n```'
+            }
+          }]
+        });
+      }
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ lines: [], headers: [], rows: [] }) } }] });
+    }
+  });
+  assert.equal(res.usedVision, true);
+  assert.equal(p1Calls, 2);
+  assert.equal(res.parts[0].result.rows.length, 1);
+  assert.equal(res.parts[0].result.declaredTotal, '200.00');
+  assert.equal(res.parts[0].result.coverage.length, 2);
+  assert.equal(res.parts[0].result.coverage[1].tableDetected, false);
+});
+
