@@ -1,3 +1,4 @@
+import { customerLookup } from '../../services/customerPlant.js';
 import { Router } from 'express';
 import dayjs from 'dayjs';
 import {
@@ -21,8 +22,8 @@ router.get('/sales-by-customer', asyncHandler(async (req, res) => {
   const { from, to } = range(req);
   const rows = await SalesInvoice.aggregate([
     { $match: { status: { $in: ['POSTED', 'CLOSED', 'PARTIAL'] }, date: { $gte: from, $lte: to } } },
-    { $group: { _id: '$customer', invoices: { $sum: 1 }, revenue: { $sum: '$subTotal' }, tax: { $sum: '$taxTotal' }, total: { $sum: '$grandTotal' }, outstanding: { $sum: '$outstanding' } } },
-    { $lookup: { from: 'customers', localField: '_id', foreignField: '_id', as: 'customer' } },
+    { $group: { _id: '$customer', owners: { $addToSet: { $ifNull: ['$plant', null] } }, invoices: { $sum: 1 }, revenue: { $sum: '$subTotal' }, tax: { $sum: '$taxTotal' }, total: { $sum: '$grandTotal' }, outstanding: { $sum: '$outstanding' } } },
+    customerLookup('_id', 'customer'),
     { $unwind: '$customer' },
     { $project: { code: '$customer.code', name: '$customer.name', invoices: 1, revenue: 1, tax: 1, total: 1, outstanding: 1 } },
     { $sort: { total: -1 } }

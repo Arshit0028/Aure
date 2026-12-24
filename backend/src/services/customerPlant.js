@@ -23,3 +23,13 @@ export async function adjustCustomerBalance(customer, plant, amount, options = {
   if (result.matchedCount !== 1) throw conflict();
   return result;
 }
+
+// MongoDB joins do not run the joined model's query middleware.
+export function customerLookup(localField, as) {
+  const lookup = { from: 'customers', localField, foreignField: '_id', as };
+  if (mongoose.models.Customer?.schema.$plantScoped) {
+    lookup.let = { owners: localField === '_id' ? '$owners' : ['$plant'] };
+    lookup.pipeline = [{ $match: { plant: { $type: 'objectId' }, $expr: { $setEquals: [['$plant'], '$$owners'] } } }];
+  }
+  return { $lookup: lookup };
+}

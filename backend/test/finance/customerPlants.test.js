@@ -18,7 +18,7 @@ test('same GSTIN at two plants has independent customer links and balances', {sk
   const {plantContext}=await import('../../src/tenancy/plantScope.js');
   await import('../../src/models/index.js');
   const {ensureCustomerForLead}=await import('../../src/services/customerLink.js');
-  const {adjustCustomerBalance}=await import('../../src/services/customerPlant.js');
+  const {adjustCustomerBalance,customerLookup}=await import('../../src/services/customerPlant.js');
   const id=()=>new mongoose.Types.ObjectId();
   await mongoose.connect(uri,{dbName:'aure_ci_customer_'+id(),autoIndex:false});
   t.after(async()=>{await mongoose.connection.dropDatabase();await mongoose.disconnect();});
@@ -48,6 +48,8 @@ test('same GSTIN at two plants has independent customer links and balances', {sk
   await assert.rejects(at(null,()=>Customer.find().exec()),{code:'PLANT_FORBIDDEN'});
   await assert.rejects(adjustCustomerBalance(ca,b,500),{code:'CUSTOMER_PLANT_MISMATCH'});
   await at(b,async()=>assert.equal((await Customer.findById(cb)).outstanding,0));
+  const joined=await Lead.collection.aggregate([{$match:{plant:a}},{$set:{customer:cb._id}},customerLookup('customer','party')]).toArray();
+  assert.deepEqual(joined[0].party,[]);
   const report=await auditOwners(mongoose.connection.db,mongoose.models,{['ACCOUNTS_EMAIL_'+a]:'test@example.invalid'});
   assert.deepEqual(report.review,[]);
   assert.equal(report.plants.filter(p=>p.configured).length,1);
