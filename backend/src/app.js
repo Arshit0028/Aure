@@ -54,7 +54,7 @@ import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/rout
 import designLibraryRouter from "./modules/designLibrary/routes.js";
 import nationalProjectsRouter from "./modules/projects/routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
-import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
+import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured, isGroqConfigured } from "./config/env.js";
 import { cloudinaryStatus } from "./services/fileService.js";
 import { installWebApp } from "./web/serveWebApp.js";
 import { localFiles } from "./modules/files/routes.js";
@@ -246,6 +246,7 @@ export function createApp() {
             : "local-fallback",
           openai: isOpenAIConfigured() ? "configured" : "offline-mode",
           claude: isAnthropicConfigured() ? "configured" : "offline-mode",
+          groq: isGroqConfigured() ? "configured" : "offline-mode",
           /* "per-user-gmail": each person sends from their own Gmail once an administrator has
              verified their address. "off": nobody can send mail (Google is not set up). */
           mail: mailState(),

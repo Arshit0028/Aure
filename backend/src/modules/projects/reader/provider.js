@@ -34,6 +34,20 @@ function queue(fn) {
 const failure = message => badRequest(message);
 const invalid = () => failure('Invalid or incomplete reader JSON. Retry this page.');
 const limit = () => failure('Provider rate limit reached. Resume after your quota resets.');
+export const providerStatus = (keys = process.env) => ({
+  groq: Boolean(keys.GROQ_API_KEY?.trim()),
+  openai: Boolean((keys.TENDER_OPENAI_API_KEY || keys.OPENAI_API_KEY)?.trim())
+});
+function parseResetMs(value) {
+  if (!value) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(String(value).trim())) return Number(value) * 1000;
+  let ms = 0;
+  for (const [, amount, unit] of String(value).matchAll(/(\d+(?:\.\d+)?)\s*(ms|s|m|h)/gi)) {
+    const n = Number(amount);
+    ms += unit.toLowerCase() === 'ms' ? n : unit.toLowerCase() === 's' ? n * 1000 : unit.toLowerCase() === 'm' ? n * 60000 : n * 3600000;
+  }
+  return Math.ceil(ms);
+}
 export function providerClient(provider, {request=fetch, sleep=wait, signal, keys=process.env}={}) {
   if (!['openai','groq'].includes(provider)) throw failure('Choose a supported tender reader.');
   const openai = provider==='openai';
@@ -42,10 +56,12 @@ export function providerClient(provider, {request=fetch, sleep=wait, signal, key
   const url = openai ? 'https://api.openai.com/v1/responses' : 'https://api.groq.com/openai/v1/chat/completions';
   if (!key?.trim()) throw failure((openai?'OpenAI':'Groq')+' is not configured on the server. Ask an administrator to set the API key.');
   async function completion(payload, schema) {
-    const body = JSON.stringify(openai ? payload : {temperature:0, ...payload});
-    if (Buffer.byteLength(body)>5_000_000) throw failure('Encoded page exceeds the vision upload limit.');
+    let current = openai ? payload : {temperature:0, ...payload};
+    let fellBack = false;
     return queue(async () => {
       for (let attempt=0; attempt<4; attempt++) {
+        const body = JSON.stringify(current);
+        if (Buffer.byteLength(body)>5_000_000) throw failure('Encoded page exceeds the vision upload limit.');
         signal?.throwIfAborted();
         const timeout = AbortSignal.timeout(90000);
         let response;
@@ -60,11 +76,23 @@ export function providerClient(provider, {request=fetch, sleep=wait, signal, key
           throw failure('Provider connection failed or timed out. Resume this page.');
         }
         if (!response.ok) {
-          await response.body?.cancel?.();
           const {status} = response;
+          if (!openai && !fellBack && status===400 && current.response_format?.type==='json_schema') {
+            try {
+              const errData = JSON.parse(await response.text());
+              if (errData?.error?.code === 'json_validate_failed') {
+                fellBack = true;
+                current = {...current, response_format:{type:'json_object'}};
+                continue;
+              }
+            } catch {}
+          } else {
+            await response.body?.cancel?.();
+          }
           if (status===429 || status>=500) {
             const retry = response.headers?.get('retry-after');
-            const delay = Math.max(1000*2**attempt, Number(retry)*1000 || Date.parse(retry)-Date.now() || 0);
+            const reset = status===429 && !retry ? parseResetMs(response.headers?.get('x-ratelimit-reset-tokens') || response.headers?.get('x-ratelimit-reset-requests')) : 0;
+            const delay = Math.max(1000*2**attempt, Number(retry)*1000 || Date.parse(retry)-Date.now() || reset || 0);
             if (attempt===3 || delay>120000) throw status===429 ? limit() : failure('Provider is temporarily unavailable. Resume later.');
             await sleep(delay,undefined,{signal});
             continue;
@@ -98,7 +126,9 @@ export function providerClient(provider, {request=fetch, sleep=wait, signal, key
           {type:'input_image',detail:'high',image_url:content[1].image_url.url}
         ]}]
       } : {
-        model:ids.vision, response_format:{type:'json_object'}, max_completion_tokens:6000,
+        model:ids.vision,
+        ...(ids.vision.startsWith('qwen/') ? {reasoning_effort:'none',reasoning_format:'hidden'} : {}),
+        response_format:{type:'json_object'}, max_completion_tokens:6000,
         messages:[{role:'user',content}]
       },transcript);
       if (!result.complete || !result.rows.length) throw failure('OCR found a blank, incomplete or unreadable page. Check the original scan.');
@@ -113,6 +143,7 @@ export function providerClient(provider, {request=fetch, sleep=wait, signal, key
       } : {
         model:ids.text, max_completion_tokens:4800,
         ...(ids.text.startsWith('openai/gpt-oss-') ? {reasoning_effort:'low'} : {}),
+        ...(ids.text.startsWith('qwen/') ? {reasoning_effort:'none',reasoning_format:'hidden'} : {}),
         response_format:{type:'json_schema',json_schema:{name:'tender',strict:true,schema:definition}},
         messages:[{role:'system',content:instruction},{role:'user',content:text}]
       },schema);

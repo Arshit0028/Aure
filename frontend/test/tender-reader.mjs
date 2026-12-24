@@ -65,4 +65,74 @@ try {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   assert.deepEqual(errors,[]);
   console.log('Reader consent, provider switch, upload, counts, tabs, line range and mobile layout passed.');
+
+  // Multi-PDF Groq capabilities auto-select, award price, document pills, and missing annexures
+  const multiPage=await browser.newPage({viewport:{width:1300,height:820}});
+  const multiErrors=[];
+  multiPage.on('pageerror',e=>multiErrors.push(e.message));
+  await multiPage.addInitScript(id=>{localStorage.setItem('ferp.plant',id);localStorage.setItem('ferp.access','fixture');},plant);
+  const multiJob={
+    id:'multi-fixture',total:2,processed:2,failed:0,resumed:0,state:'finished',
+    documents:[
+      {index:1,name:'Award.pdf',pages:1,startPage:1,endPage:1,boqCount:0,subtotal:null,annexures:[]},
+      {index:2,name:'Annexure-I.pdf',pages:1,startPage:2,endPage:2,boqCount:1,subtotal:'500',annexures:['I']}
+    ]
+  };
+  const multiRecords={
+    ...records,
+    '/projects/reader/capabilities':{groq:true,openai:false},
+    '/projects/reader':multiJob,
+    '/projects/reader/multi-fixture':multiJob,
+    '/projects/reader/multi-fixture/report':{
+      ...multiJob,failures:[],
+      report:{
+        documents:multiJob.documents,
+        annexures:{referenced:['I','II'],supplied:['I'],missing:['II'],count:1},
+        summary:[
+          {page:1,line:1,endLine:1,label:'Award price',value:'Rs. 500.00',normalized:'500',source:'Award price Rs. 500.00',confidence:'Text match',name:'awardPrice',docIndex:1,docName:'Award.pdf',localPage:1}
+        ],
+        dates:[],
+        rows:[{kind:'annexure',number:1,start:'P1-L2',end:'P1-L2',cells:[{page:1,line:2,endLine:2,label:'Annexure',value:'Annexure I',normalized:null,source:'Annexure I',confidence:'Text match',name:'annexure',docIndex:1,docName:'Award.pdf',localPage:1}]}],
+        issues:[],total:'500',boqCount:1
+      }
+    },
+    '/projects/reader/multi-fixture/page/1':{image:'/9j/2Q==',lines:[{line:1,bbox:[.1,.1,.9,.2]}],documentName:'Award.pdf',localPage:1,documentPages:1}
+  };
+  let multiSubmitted=false;
+  await multiPage.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if (url.origin!==origin || url.pathname.startsWith('/socket.io')) return route.abort();
+    if (!url.pathname.startsWith('/api/')) {
+      const target=resolve(dist,extname(url.pathname)?url.pathname.slice(1):'index.html');
+      assert.ok(target.startsWith(dist+sep));
+      return route.fulfill({path:target,contentType:types[extname(target)]||'application/octet-stream'});
+    }
+    if (url.pathname==='/api/projects/reader' && req.method()==='POST') {
+      assert.match(req.postData(),/name="provider"\s+groq/);
+      assert.match(req.postData(),/Award\.pdf/);
+      assert.match(req.postData(),/Annexure-I\.pdf/);
+      multiSubmitted=true;
+    }
+    return route.fulfill({json:{data:multiRecords[url.pathname.slice(4)]??[],meta:null,error:null}});
+  });
+  await multiPage.goto(origin+'/projects/new?reader=pdf');
+  await multiPage.waitForFunction(()=>document.querySelector('.tr-controls select')?.value==='groq');
+  await multiPage.locator('.tr-reader input[type=file]').setInputFiles([
+    {name:'Award.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7-a')},
+    {name:'Annexure-I.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7-b')}
+  ]);
+  const pkgBtn=multiPage.getByRole('button',{name:'Read full package'});
+  await multiPage.locator('.tr-reader input[type=checkbox]').check();
+  await pkgBtn.click();
+  await multiPage.getByText('Award.pdf · Annexure-I.pdf').waitFor();
+  await multiPage.getByText('Missing annexure PDFs: Annexure II. Upload them in the same package to verify all prices.').waitFor();
+  await multiPage.locator('.tr-doc-pills button').first().waitFor();
+  await multiPage.getByRole('button',{name:'Award price',exact:true}).click();
+  assert.equal(multiSubmitted,true);
+  await multiPage.getByText(/Award\.pdf · Page.*of 2 \(Doc p\.1\/1\)/).waitFor();
+  await multiPage.keyboard.press('Escape');
+  await multiPage.setViewportSize({width:390,height:844});
+  assert.ok(await multiPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  assert.deepEqual(multiErrors,[]);
+  console.log('Multi-PDF Groq capabilities auto-select, package pills, award price, missing annexures and mobile layout passed.');
 } finally { await browser.close(); }

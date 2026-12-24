@@ -40,10 +40,11 @@
 .tr-reader .tr-table table { width:100%;min-width:870px;table-layout:fixed }
 .tr-reader .tr-table :is(th,td) { padding:12px 8px;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;font-size:13px;max-width:none;min-width:0 }
 .tr-reader .tr-table th { position:sticky;top:0;z-index:1;background:var(--np-surface) }
-.tr-reader .tr-table th:nth-child(1) { width:20% }
-.tr-reader .tr-table th:nth-child(2) { width:17% }
-.tr-reader .tr-table :is(th:nth-child(3),th:nth-child(4)) { width:7% }
-.tr-reader .tr-table th:nth-child(5) { width:26% }
+.tr-reader .tr-table th:nth-child(1) { width:18% }
+.tr-reader .tr-table th:nth-child(2) { width:16% }
+.tr-reader .tr-table th:nth-child(3) { width:13% }
+.tr-reader .tr-table th:nth-child(4) { width:6% }
+.tr-reader .tr-table th:nth-child(5) { width:24% }
 .tr-link { cursor:pointer }
 .tr-link:hover { background:var(--reader-soft) }
 .tr-link button { text-align:left }
@@ -95,3 +96,11 @@
   .tr-table td:nth-child(7)::before { content:"Evidence" }
   .tr-results nav button:not(.np-btn) { font-size:12px;padding:5px 3px }
 }
+.tr-package { display:grid; gap:10px; margin:0 0 14px }
+.tr-doc-pills { display:flex; flex-wrap:wrap; gap:8px }
+.tr-doc-pills button {
+  text-align:left; padding:8px 12px; border-radius:11px; border:1px solid var(--np-border);
+  background:var(--reader-soft); color:inherit; max-width:100%; overflow-wrap:anywhere
+}
+.tr-doc-pills button strong { display:block; font-size:13px }
+.tr-doc-pills button small { display:block; margin-top:2px }

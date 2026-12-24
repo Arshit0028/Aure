@@ -78,6 +78,12 @@ export const env = {
     model: process.env.ANTHROPIC_MODEL || "claude-opus-5-5",
     effort: process.env.ANTHROPIC_EFFORT || "medium",
   },
+  /* Groq (modules/projects) — optional server-side tender PDF & project assistance. */
+  groq: {
+    apiKey: (process.env.GROQ_API_KEY || "").trim(),
+    projectModel: (process.env.GROQ_PROJECT_MODEL || "openai/gpt-oss-20b").trim(),
+    visionModel: (process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b").trim(),
+  },
   /* anthropic | openai — which model provider answers when both keys are set (default: anthropic). */
   aiProvider: (process.env.AI_PROVIDER || "").toLowerCase(),
   allowNegativeStock: bool(process.env.ALLOW_NEGATIVE_STOCK, false),
@@ -158,6 +164,7 @@ export const isCloudinaryConfigured = () =>
   );
 export const isOpenAIConfigured = () => Boolean(env.openai.apiKey);
 export const isAnthropicConfigured = () => Boolean(env.anthropic.apiKey);
+export const isGroqConfigured = () => Boolean((process.env.GROQ_API_KEY || "").trim());
 
 /**
  * A per-purpose signing key for features that have their own optional secret

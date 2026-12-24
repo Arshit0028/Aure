@@ -41,16 +41,40 @@ export async function inspectPackage(files,plant,{assistance,vision=false} = {})
   const assistant = assistance === 'groq-v1' ? await assistTender(parts) : null;
   const draft=combineTender(parts,sourceHash);
   if (assistant) {
-    const { status, suggestions = {}, recovered = 0 } = assistant;
+    const { status, suggestions = {}, recovered = 0, annexures = [] } = assistant;
     const filled = [];
-    for (const [key, { quote, page }] of Object.entries(suggestions)) {
-      if (['awardNo','poNo'].includes(key) && (draft.metadata.tenderNo || draft.metadata.awardNo || draft.metadata.poNo)) continue;
+    for (const [key, item] of Object.entries(suggestions)) {
+      const { quote, page, normalized } = item;
+      if (key === 'awardTotal') {
+        if (!draft.awardTotal && normalized) {
+          draft.awardTotal = normalized;
+          filled.push({ key, page });
+        }
+        continue;
+      }
+      if (['awardNo','poNo'].includes(key) && (draft.metadata[key] || quote === draft.metadata.tenderNo)) continue;
       if (!draft.metadata[key]) {
         draft.metadata[key] = quote;
         filled.push({ key, page });
       }
     }
-    draft.assistant = { status, filled, recovered };
+    if (annexures.length) {
+      const supplied = new Set(draft.suppliedAnnexures || []);
+      const missing = new Set(draft.missingAnnexures || []);
+      for (const { quote } of annexures) {
+        const m = quote.match(/\bannexure[\s._-]*([ivxl]+|\d+)\b/i);
+        if (!m) continue;
+        const label = m[1];
+        if (!/^\d+$/.test(label) && !/^(?:X{0,2}(?:IX|IV|V?I{0,3}))$/i.test(label)) continue;
+        const id = annexureKey(label);
+        if (!supplied.has(id) && !missing.has(id)) {
+          missing.add(id);
+          draft.warnings.push('Award refers to Annexure '+id+'. No matching filename was found. Check whether it is included or belongs to a separate package.');
+        }
+      }
+      draft.missingAnnexures = [...missing];
+    }
+    draft.assistant = { status, filled, recovered, ...(annexures.length ? { annexures: annexures.length } : {}) };
   }
   if (vision) await reviewScans(draft,files);
   return {...draft,receipt:signInspection(draft,plant)};
@@ -62,25 +86,50 @@ export function combineTender(parts,sourceHash){
   const schedules=[];
   const annexId=annexureKey;
   const awardTotals=new Set();
-  const supplied=new Set(parts.map(p=>p.name.match(/annexure[\s._-]*([ivxl]+|\d+)\b/i)?.[1]).filter(Boolean).map(annexId));
+  const isValidAnnex=label=>/^\d+$/.test(label)||/^(?:X{0,2}(?:IX|IV|V?I{0,3}))$/i.test(label);
+  const headingAnnex=line=>{
+    const text=String(line||'').trim();
+    if(!text||text.length>100||/^annexures\b/i.test(text))return null;
+    const m=text.match(/^annexure[\s.:_-]*([ivxl]+|\d+)\b(.*)$/i);
+    if(!m||!isValidAnnex(m[1]))return null;
+    const rest=m[2].trim();
+    if(/^(?:,|&|\band\s+(?:annexure\b|[ivxl]+\b|\d+\b)|(?:is|are|was|were|shall|will|may|enclosed|attached|annexed|hereto|herewith)\b)/i.test(rest))return null;
+    if(/\b(?:enclosed|attached|annexed|herewith|separately)\b/i.test(rest))return null;
+    return annexId(m[1]);
+  };
+  const supplied=new Set();
+  for(const p of parts){
+    const byName=p.name.match(/annexure[\s._-]*([ivxl]+|\d+)\b/i)?.[1];
+    if(byName&&isValidAnnex(byName))supplied.add(annexId(byName));
+    if(p.role==='AWARD')continue;
+    for(const [si,sheet] of (p.result.sheets||[]).entries()){
+      const lines=String(sheet.topMatter||sheet.rawText||'').split('\n').slice(0,si<2?12:4);
+      for(const line of lines){
+        const k=headingAnnex(line);
+        if(k)supplied.add(k);
+      }
+    }
+  }
   const mentioned=new Set();
   for(const {role,result} of parts)if(role==='AWARD'){
     for(const sheet of result.sheets||[]){
       const raw=sheet.rawText||'';
       for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
         for(const label of match[1].split(/\s*(?:,|&|and)\s*/i)){
-          if (!/^\d+$/.test(label) && !/^(?:X{0,2}(?:IX|IV|V?I{0,3}))$/i.test(label)) {
+          if (!isValidAnnex(label)) {
             out.warnings.push('Unclear annexure reference on '+sheet.name+' (OCR read “'+label+'”). Check the award letter for the printed number.');
           }else mentioned.add(annexId(label));
         }
       }
       for(const line of raw.split('\n')){
-        const amount=line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)?.[1];
+        const amount=(line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)
+          || line.match(/\b(?:award|loa|contract)\s+(?:price|value|amount|total)\b[^\n]{0,50}?(?:₹|INR|Rs\.?)\s*(\d[\d,]*(?:\.\d{1,2})?)/i))?.[1];
         if(amount)awardTotals.add(amount.replace(/,/g,''));
         if(amount)out.warnings.push('Award total found on '+sheet.name+': ₹ '+amount+'. Check the tax basis and compare with the priced schedules.');
       }
     }
   }
+  out.suppliedAnnexures=[...supplied];
   out.missingAnnexures=[...mentioned].filter(id=>!supplied.has(id));
   out.awardTotal=awardTotals.size===1?[...awardTotals][0]:null;
   for(const id of mentioned)if(!supplied.has(id))out.warnings.push('Award refers to Annexure '+id+'. No matching filename was found. Check whether it is included or belongs to a separate package.');

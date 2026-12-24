@@ -17,13 +17,17 @@ export function AssistantResult({ assistant }) {
       <div><strong>Using local extraction</strong><p>{messages[assistant.status]} You can continue with this draft.</p></div>
     </div>;
   }
-  const labels = { name: 'Project name', clientName: 'Client', tenderNo: 'Tender no.', awardNo: 'Award no.', poNo: 'PO no.', site: 'Site' };
+  const labels = {
+    name: 'Project name', clientName: 'Client', tenderNo: 'Tender no.', awardNo: 'Award no.',
+    poNo: 'PO no.', site: 'Site', awardTotal: 'Award value', awardDate: 'Award date', completionDate: 'Completion date'
+  };
   return <div className="tp-scan-summary" role="status">
     <div><strong>Groq assisted review</strong>
-      {assistant.filled.map(({key, page}) => <p key={key}>{labels[key]} · {page.replace('p', ' / page ')}</p>)}
+      {assistant.filled.map(({key, page}) => <p key={key}>{labels[key] || key} · {page.replace('p', ' / page ')}</p>)}
       <p>{assistant.recovered ? assistant.recovered + ' lines read using suggested columns. Verify the printed layout.' :
         'BOQ amounts come from the original schedule.'}</p>
-      {!assistant.filled.length && !assistant.recovered && <small>No additional source-backed fields were found.</small>}
+      {assistant.annexures > 0 && <small>{assistant.annexures} annexure reference(s) detected across the package.</small>}
+      {!assistant.filled.length && !assistant.recovered && !assistant.annexures && <small>No additional source-backed fields were found.</small>}
     </div>
   </div>;
 }
