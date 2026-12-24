@@ -29,9 +29,13 @@ function pageSheet(page,index,ocr=false,gridRows,alternatives,topMatter,cellRead
   return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,grid:Array.isArray(gridRows)&&gridRows.length>0,rawText:page,...(cellReads?.length?{cellReads}:{}),...(topMatter?{topMatter}:{}),...(alternatives?{alternatives}:{})};
 }
 let running=0;
+const waiters=[];
 /** Local-only, bounded and optional. No network, shell, or user-derived paths. */
 export async function extractPdfLocal(buffer){
-  if(running>=1)return {busy:true,rows:[],warnings:['Local PDF extraction is busy. Retry shortly or enter reviewed rows.']};
+  if(running>=1){
+    if(waiters.length>=12)return {busy:true,rows:[],warnings:['Local PDF extraction is busy. Retry shortly or enter reviewed rows.']};
+    await new Promise(resolve=>waiters.push(resolve));
+  }
   running++;
   let dir;
   try{
@@ -83,7 +87,7 @@ export async function extractPdfLocal(buffer){
     }
     return {sheets,warnings:[ocrPages?'Local OCR read '+ocrPages+' scanned page(s). OCR can misread digits, UOMs and wrapped rows. Verify every value against the printed contract.':'Local text extraction completed. Verify source-column alignment, wrapped descriptions and every printed value.','PDF text columns are provisional, not an approved BOQ. Never infer material quantities from descriptions.']};
   }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, or upload a readable original schedule. No data was posted.']};}
-  finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;}
+  finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;if(waiters.length)waiters.shift()();}
 }
 
 
