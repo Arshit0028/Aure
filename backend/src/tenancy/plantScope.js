@@ -126,7 +126,7 @@ const WAREHOUSE_SCOPED = new Set(['StockBalance', 'StockLedgerEntry', 'StockMove
 /* References whose plant a new record should inherit, most specific first. */
 const INHERIT_FROM = ['workOrder', 'productionEntry', 'salesOrder', 'purchaseOrder', 'materialRequest', 'grn',
   'quotation', 'proforma', 'rfq', 'shipment', 'deliveryChallan', 'invoice', 'salesInvoice', 'machine', 'workCenter',
-  'warehouse', 'targetWarehouse', 'sourceWarehouse', 'fromWarehouse', 'toWarehouse', 'destinationWarehouse'];
+  'warehouse', 'targetWarehouse', 'sourceWarehouse', 'fromWarehouse', 'toWarehouse', 'destinationWarehouse', 'customer'];
 /*
  * Parents a record must AGREE with. A production entry, inspection, requisition
  * or GRN is physically part of its work order / PO — it cannot be in another
@@ -637,6 +637,9 @@ function install(name, schema, mode) {
      caller's own filter, which `where()` would do. */
   async function condition() {
     const s = await currentPlantScope();
+    const store = als.getStore();
+    if (name === 'Customer' && store?.req?.user && !store.bypass && s?.ids.length !== 1)
+      throw forbidden('Select a working plant to access customers.');
     if (!s) return null;
     if (byPlant) return { s, allowed: s.ids, cond: { plant: { $in: s.ids } } };
     const w = await allowedWarehouses(s);
@@ -648,7 +651,7 @@ function install(name, schema, mode) {
   }
 
   schema.pre(QUERY_OPS, { document: false, query: true }, async function scopeQuery() {
-    if (this.getOptions?.().skipPlantScope) return;
+    if (name !== 'Customer' && this.getOptions?.().skipPlantScope) return;
     const c = await condition();
     const store=als.getStore();
     const actor=store?.bypass ? null : store?.req?.user;
@@ -717,7 +720,7 @@ function install(name, schema, mode) {
   });
 
   schema.pre('aggregate', async function scopeAggregate() {
-    if (this.options?.skipPlantScope) return;
+    if (name !== 'Customer' && this.options?.skipPlantScope) return;
     const c = await condition();
     if (!c) return;
     const first = this.pipeline()[0];

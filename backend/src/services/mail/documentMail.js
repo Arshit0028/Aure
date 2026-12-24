@@ -1,3 +1,4 @@
+import { customerFilter } from '../customerPlant.js';
 import mongoose from 'mongoose';
 import { envelope, sendAndLog, senderFor, isEmail, getSettings, mergeRecipients } from './mailCentre.js';
 import { recordAudit } from '../audit.js';
@@ -394,9 +395,9 @@ export async function sendOrderDispatch({id,body,actor}){
 async function invoiceContext(id) {
   const si = (await import('../salesInvoicing.js')).default;
   const view = await si.invoiceView(id);
-  const inv = await M('SalesInvoice').findById(id).select('customer salesOrder status number').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean();
+  const inv = await M('SalesInvoice').findById(id).select('customer salesOrder status number plant').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean();
   const [customer, so] = await Promise.all([
-    inv?.customer ? M('Customer').findById(inv.customer).select('name email contactPerson salesOwner').setOptions({ skipPlantScope: true }).lean() : null,
+    inv?.customer ? M('Customer').findOne(customerFilter(inv.customer, inv.plant)).select('name email contactPerson salesOwner').setOptions({ skipPlantScope: true }).lean() : null,
     inv?.salesOrder ? M('SalesOrder').findById(inv.salesOrder).select('number lead owner').populate('owner', 'name email').lean().catch(() => null) : null,
   ]);
   return { view, inv, customer, so };

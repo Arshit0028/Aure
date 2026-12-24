@@ -1,3 +1,4 @@
+import { customerFilter, adjustCustomerBalance } from './customerPlant.js';
 import mongoose from 'mongoose';
 import fgs from './finishedGoods.js';
 import { attachInvoice } from './workOrderHandoff.js';
@@ -300,7 +301,7 @@ export async function workbench(workOrderId) {
     M('Item').findById(wo.item?._id || wo.item).lean(),
   ]);
   const customerId = so?.customer || wo.customer;
-  const customer = customerId ? await M('Customer').findById(customerId).lean() : null;
+  const customer = customerId ? await M('Customer').findOne(customerFilter(customerId, wo.plant)).lean() : null;
   const transport = await latestTransport(so?._id);
   const soLine = salesLineFor(so, item?._id);
 
@@ -470,7 +471,7 @@ export async function raiseInvoice(workOrderId, payload = {}, actor) {
   const customerId = so?.customer || wo.customer;
   if (!customerId) throw badRequest(`${wo.number} is not against a sales order with a customer, so there is nobody to bill.`);
   const [customer, item] = await Promise.all([
-    M('Customer').findById(customerId).lean(),
+    M('Customer').findOne(customerFilter(customerId, wo.plant)).lean(),
     M('Item').findById(wo.item?._id || wo.item).lean(),
   ]);
   if (!customer) throw badRequest('The customer on the sales order no longer exists.');
@@ -649,7 +650,7 @@ export async function raiseInvoice(workOrderId, payload = {}, actor) {
     { $set: { woOutstandingApplied: true } },
   );
   if (claimed.modifiedCount === 1) {
-    await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: calc.totals.grandTotal } });
+    await adjustCustomerBalance(customer._id, wo.plant, calc.totals.grandTotal);
   }
 
   await attachInvoice({ workOrder: wo._id, invoice: invoice._id, invoiceNumber: invoice.number, actor });

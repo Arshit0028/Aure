@@ -1,3 +1,4 @@
+import { customerFilter, adjustCustomerBalance } from './customerPlant.js';
 import mongoose from 'mongoose';
 import { postJournal } from './ledgerService.js';
 import { nextNumber } from './numberSeries.js';
@@ -489,7 +490,7 @@ async function postCore(r, actor, session) {
   const bank = await resolveMoneyAccount(r.bankAccount, { session, purpose: 'the money came into' });
   const receivable = await receivableAccount(session);
   const advance = r.rootQuotation ? await customerAdvanceAccount(session) : null;
-  const customer = await M('Customer').findById(r.customer).select('name').session(session).lean();
+  const customer = await M('Customer').findOne(customerFilter(r.customer, r.plant)).select('name').session(session).lean();
   const settledNow = r2((r.allocations || []).reduce((t, a) => t + Number(a.amount || 0), 0));
   const je = await postJournal({
     date: new Date(r.date), type: 'RECEIPT',
@@ -510,7 +511,7 @@ async function postCore(r, actor, session) {
     await M('CustomerReceipt').collection.updateOne({ _id: r._id, 'allocations.invoice': new mongoose.Types.ObjectId(S(a.invoice)) }, { $set: { 'allocations.$.appliedAt': new Date() } }, opt);
   }
   if (!r.customerApplied) {
-    await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: -r2(r.amount) } }, opt);
+    await adjustCustomerBalance(r.customer, r.plant, -r2(r.amount), opt);
     await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerApplied: true } }, opt);
   }
   const done = await M('CustomerReceipt').collection.updateOne({ _id: r._id, status: 'DRAFT' }, { $set: { status: 'POSTED', postedAt: new Date(), postedBy: actor?._id || null }, $unset: { postingError: '' } }, opt);
@@ -576,7 +577,7 @@ export async function cancelReceipt({ id, reason, actor }) {
         await M('CustomerReceipt').collection.updateOne({ _id: r._id, ...at }, { $set: set }, opt);
       }
       if (r.customerApplied && !r.customerReversed) {
-        await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: r2(r.amount) } }, opt);
+        await adjustCustomerBalance(r.customer, r.plant, r2(r.amount), opt);
         await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerReversed: true } }, opt);
       }
     }

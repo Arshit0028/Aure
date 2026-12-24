@@ -1,10 +1,10 @@
-# Optional private worker for the existing aure-erp API in the same region.
+# Optional private worker for the live erp API in the same region.
 # Copy the generated secret to the API. Keep the bucket private.
 services:
   - type: pserv
     name: aure-prices
     runtime: docker
-    region: singapore
+    region: oregon
     plan: standard
     dockerfilePath: ./workers/prices/Dockerfile
     dockerContext: ./workers/prices

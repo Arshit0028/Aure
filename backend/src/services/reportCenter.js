@@ -1,3 +1,4 @@
+import { customerLookup } from './customerPlant.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 
@@ -98,7 +99,7 @@ export const REPORTS = [
     async run(ctx) {
       const rows = await M('SalesInvoice').aggregate([
         { $match: { ...inPeriod(ctx), status: { $nin: ['DRAFT'] } } },
-        { $lookup: { from: 'customers', localField: 'customer', foreignField: '_id', as: 'c' } },
+        customerLookup('customer', 'c'),
         { $lookup: { from: 'salesorders', localField: 'salesOrder', foreignField: '_id', as: 'so' } },
         { $project: { number: 1, date: 1, status: 1, customer: { $ifNull: [{ $first: '$c.name' }, '(unknown customer)'] }, gstin: { $ifNull: [{ $first: '$c.gstin' }, ''] },
           placeOfSupply: { $ifNull: ['$soBilling.placeOfSupplyCode', { $ifNull: ['$placeOfSupply', ''] }] }, salesOrder: { $ifNull: [{ $first: '$so.number' }, ''] },
@@ -119,8 +120,8 @@ export const REPORTS = [
     ],
     run: (ctx) => M('SalesInvoice').aggregate([
       { $match: { ...inPeriod(ctx), status: { $in: POSTED } } },
-      { $group: { _id: '$customer', invoices: { $addToSet: '$_id' }, taxable: { $sum: taxableOf }, tax: { $sum: { $ifNull: ['$taxTotal', 0] } }, total: { $sum: { $ifNull: ['$grandTotal', 0] } }, outstanding: { $sum: { $ifNull: ['$outstanding', 0] } } } },
-      { $lookup: { from: 'customers', localField: '_id', foreignField: '_id', as: 'c' } },
+      { $group: { _id: '$customer', owners: { $addToSet: { $ifNull: ['$plant', null] } }, invoices: { $addToSet: '$_id' }, taxable: { $sum: taxableOf }, tax: { $sum: { $ifNull: ['$taxTotal', 0] } }, total: { $sum: { $ifNull: ['$grandTotal', 0] } }, outstanding: { $sum: { $ifNull: ['$outstanding', 0] } } } },
+      customerLookup('_id', 'c'),
       { $project: { _id: 0, code: { $ifNull: [{ $first: '$c.code' }, ''] }, customer: { $ifNull: [{ $first: '$c.name' }, '(unknown customer)'] }, gstin: { $ifNull: [{ $first: '$c.gstin' }, ''] }, invoices: { $size: '$invoices' }, taxable: 1, tax: 1, total: 1, outstanding: 1 } },
       { $sort: { total: -1, code: 1 } },
     ]),

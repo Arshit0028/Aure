@@ -39,7 +39,7 @@ export async function partyLedger({partyType,partyId,from,to}={}){
  if((from&&!validDay(from))||(to&&!validDay(to))||(from&&to&&from>to))throw badRequest('Choose a valid statement date range.');
  const scope=await allowedPlantIds();
  return snapshot(async session=>{
-  const party=await M(side.master).findById(partyId).select('code name gstin billingAddress city state pincode currency paymentTermDays outstanding').session(session).lean();
+  const party=await M(side.master).findById(partyId).select('plant code name gstin billingAddress city state pincode currency paymentTermDays outstanding').session(session).lean();
   if(!party)throw notFound('Party not found.');
   const ac=await accounts(side,session),accountIds=Object.fromEntries(ac.map(a=>[S(a._id),a]));
   const control=ac.find(a=>a.code===side.control);
@@ -78,13 +78,16 @@ export async function partyLedger({partyType,partyId,from,to}={}){
   if(!plants.size)issues.push('No recorded plant identity for this statement.');
   if(plants.size>1)issues.push('Multiple plants represented; issue plant-specific statements after reconciliation.');
   if(!current)issues.push('Historical document balances are not reconstructed. Journal balance only; internal draft.');
-  if(scope!==null)issues.push('Party master is company-wide and cannot be compared to a plant-filtered balance.');
-  const master=scope===null&&current?money(party.outstanding):null;
-  const tieOut=reconcile({closing:result.closing,documentBalance:current?documentPaise/100:null,master,comparable:{documents:current,master:scope===null&&current},issues:[...new Set(issues)]});
+  const plantMaster=side.master==='Customer' && Boolean(M(side.master).schema.$plantScoped);
+  const comparable=plantMaster ? Boolean(party.plant && plants.size===1 && plants.has(S(party.plant)) && !untagged) : scope===null;
+  if(plantMaster&&!comparable)issues.push('Customer and transaction plant ownership must agree.');
+  if(!plantMaster&&scope!==null)issues.push('Party master is company-wide and cannot be compared to a plant-filtered balance.');
+  const master=comparable&&current?money(party.outstanding):null;
+  const tieOut=reconcile({closing:result.closing,documentBalance:current?documentPaise/100:null,master,comparable:{documents:current,master:comparable&&current},issues:[...new Set(issues)]});
   const plant=plants.size===1&&!untagged?[...plants][0]:null;
   // Single-plant identity required for branded export; no inference from the user's current plant.
   const exportReady=Boolean(plant&&tieOut.verified);
-  return {party:{_id:party._id,type:partyType,code:party.code,name:party.name,gstin:party.gstin||null,billingAddress:party.billingAddress||null,city:party.city||null,state:party.state||null,pincode:party.pincode||null,paymentTermDays:party.paymentTermDays??null,masterOutstanding:master},control:{code:control.code,name:control.name},accounts:ac.map(a=>({code:a.code,name:a.name})),period:{from:from||null,to:to||null},scope:{plant,restricted:scope!==null,exportReady},generatedAt:new Date().toISOString(),...result,tieOut:{...tieOut,note:exportReady?'Balances agree across posted journals, documents and company master.':'Reconciliation or statement scope requires review before external issue.'},documents};
+  return {party:{_id:party._id,type:partyType,code:party.code,name:party.name,gstin:party.gstin||null,billingAddress:party.billingAddress||null,city:party.city||null,state:party.state||null,pincode:party.pincode||null,paymentTermDays:party.paymentTermDays??null,masterOutstanding:master},control:{code:control.code,name:control.name},accounts:ac.map(a=>({code:a.code,name:a.name})),period:{from:from||null,to:to||null},scope:{plant,plantMaster,restricted:scope!==null,exportReady},generatedAt:new Date().toISOString(),...result,tieOut:{...tieOut,note:exportReady?'Balances agree across posted journals, documents and party master.':'Reconciliation or statement scope requires review before external issue.'},documents};
  });
 }
 export async function partyBalances({partyType,search,limit=50,page=1}={}){
@@ -94,14 +97,15 @@ export async function partyBalances({partyType,search,limit=50,page=1}={}){
  return snapshot(async session=>{
   const ac=await accounts(side,session);
   const total=await M(side.master).countDocuments(q).session(session);
-  const parties=await M(side.master).find(q).select('code name outstanding creditHold').sort({name:1,_id:1}).skip((idx-1)*per).limit(per).session(session).lean();
+  const parties=await M(side.master).find(q).select('plant code name outstanding creditHold').sort({name:1,_id:1}).skip((idx-1)*per).limit(per).session(session).lean();
   const byParty=new Map();
   if(parties.length){const ids=parties.map(p=>p._id),accountIds=ac.map(a=>a._id),matches=new Set(accountIds.map(S)),visible=new Set(ids.map(S));
     const cursor=M('JournalEntry').find({status:'POSTED',lines:{$elemMatch:{account:{$in:accountIds},party:{$in:ids}}}}).select('lines').session(session).lean().cursor();
     for await(const je of cursor)for(const l of je.lines||[]){const k=S(l.party);if(!visible.has(k)||!matches.has(S(l.account))||(l.partyType&&l.partyType!==partyType))continue;byParty.set(k,add(byParty.get(k)||0,side.sign*add(paise(l.debit??0),-paise(l.credit??0))));}
   }
-  const rows=parties.map(p=>{const ledger=(byParty.get(S(p._id))||0)/100,master=scope===null?money(p.outstanding):null;return {_id:p._id,code:p.code,name:p.name,creditHold:Boolean(p.creditHold),ledger,master,difference:master===null?null:add(paise(ledger),-paise(master))/100};});
-  return {rows,total,page:idx,limit:per,totals:{ledger:rows.reduce((n,r)=>add(n,paise(r.ledger)),0)/100},scope:{restricted:scope!==null}};
+  const plantMaster=side.master==='Customer' && Boolean(M(side.master).schema.$plantScoped);
+  const rows=parties.map(p=>{const ledger=(byParty.get(S(p._id))||0)/100,master=(plantMaster ? Boolean(p.plant && scope?.length===1 && S(scope[0])===S(p.plant)) : scope===null)?money(p.outstanding):null;return {_id:p._id,code:p.code,name:p.name,creditHold:Boolean(p.creditHold),ledger,master,difference:master===null?null:add(paise(ledger),-paise(master))/100};});
+  return {rows,total,page:idx,limit:per,totals:{ledger:rows.reduce((n,r)=>add(n,paise(r.ledger)),0)/100},scope:{plantMaster,restricted:scope!==null}};
  });
 }
 export default {partyLedger,partyBalances};
