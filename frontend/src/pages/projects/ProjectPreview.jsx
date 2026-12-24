@@ -45,7 +45,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
       <small>Groq receives selected PDF text and table headings from the {compact?'whole draft, including retained files':'chosen files'} for project and BOQ suggestions. Drag and drop uses local OCR only.</small>
       <label className="np-check">
         <input type="checkbox" disabled={busy} checked={vision} onChange={e=>setVision(e.target.checked)}/>
-        Also cross-check scans with Groq. The Groq button will send up to six full page images{compact?' including retained PDFs':''}. Use only for documents approved for external review.
+        Also cross-check scans with Groq. The Groq button will send up to twelve full page images{compact?' including retained PDFs':''}. Use only for documents approved for external review.
       </label>
       <small>PDF, Excel or CSV · Up to 8 files · 5 MB each · 16 MB total</small>
     </>}

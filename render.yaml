@@ -82,6 +82,12 @@ services:
         value: claude-opus-5-5
       - key: ANTHROPIC_EFFORT
         value: medium
+      - key: GROQ_API_KEY
+        sync: false            # National Projects tender & multi-PDF Groq reader
+      - key: GROQ_PROJECT_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_VISION_MODEL
+        value: qwen/qwen3.8-27b
       - key: PLANT_SCOPE_STRICT
         value: "true"
       - key: AUTH_RATE_LIMIT

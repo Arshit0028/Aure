@@ -10,7 +10,7 @@ const get=async (url,signal)=>(await api.get(url,{direct:true,silent:true,signal
 const message=error=>error.message || 'Request failed. Please retry.';
 const lineRange=c=>c.endLine && c.endLine!==c.line ? c.line+'–'+c.endLine : c.line || '—';
 const tabs=['Summary','Works','BOQ','Dates','Issues'];
-const labels={work:'Work',boq:'BOQ row',otherDate:'Other date',corrigendum:'Corrigendum'};
+const labels={work:'Work',boq:'BOQ row',otherDate:'Other date',corrigendum:'Corrigendum',annexure:'Annexure'};
 const pageSize=56;
 
 function Source({url,cell,total,onClose}) {
@@ -31,9 +31,9 @@ function Source({url,cell,total,onClose}) {
   return <dialog className="tr-source" ref={modal} aria-label="Tender source" onClose={onClose}>
     <header>
       <button disabled={number===1 || !data && !error} onClick={()=>setNumber(n=>n-1)}>Previous</button>
-      <strong>Page <select aria-label="Source page" value={number} disabled={!data && !error} onChange={e=>setNumber(Number(e.target.value))}>
+      <strong>{data?.documentName ? data.documentName+' · ' : ''}Page <select aria-label="Source page" value={number} disabled={!data && !error} onChange={e=>setNumber(Number(e.target.value))}>
         {Array.from({length:total},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}
-      </select> of {total}{selected && cell.line?' · Line '+lineRange(cell):''}</strong>
+      </select> of {total}{data?.documentName && data.localPage ? ' (Doc p.'+data.localPage+'/'+(data.documentPages||total)+')' : ''}{selected && cell.line?' · Line '+lineRange(cell):''}</strong>
       <button disabled={number===total || !data && !error} onClick={()=>setNumber(n=>n+1)}>Next</button>
       <button aria-label="Close source" onClick={()=>modal.current.close()}><X size={18}/></button>
     </header>
@@ -56,15 +56,15 @@ function Source({url,cell,total,onClose}) {
 }
 
 function entries(report,tab) {
-  const rows=kind=>report.rows.filter(r=>r.kind===kind).flatMap(row=>row.cells.map(cell=>({...cell,
+  const rows=kind=>(report.rows||[]).filter(r=>r.kind===kind).flatMap(row=>row.cells.map(cell=>({...cell,
     group:labels[kind]+' '+row.number,range:row.start===row.end?row.start:row.start+' – '+row.end
   })));
   switch (tab) {
-    case 'Summary': return [...report.summary,...rows('corrigendum')];
+    case 'Summary': return [...(report.summary||[]),...rows('corrigendum'),...rows('annexure')];
     case 'Works': return rows('work');
     case 'BOQ': return rows('boq');
-    case 'Dates': return [...report.dates,...rows('otherDate')];
-    default: return report.issues;
+    case 'Dates': return [...(report.dates||[]),...rows('otherDate')];
+    default: return report.issues||[];
   }
 }
 
@@ -86,15 +86,26 @@ function Review({result,url,canExport}) {
     } finally { setDownload(false); }
   }
   const estimate=report.summary.filter(c=>c.name==='estimatedTenderValue' && c.value);
+  const award=report.summary.filter(c=>c.name==='awardPrice' && c.value);
+  const docs=report.documents||result.documents||[];
+  const annex=report.annexures;
   return <section className="tr-results" aria-label="Tender results">
     {failures.length>0 && <p role="alert">Incomplete review · {failures.length} failed. {failures[0].message} <button onClick={()=>show('Issues')}>See failed pages</button></p>}
     <div className="tr-stats">
+      {award.length>0 && <div><span>Award price</span><strong>{award.some(c=>c.status==='Conflict')?'Conflicting values':award[0].value}</strong></div>}
       <div><span>Estimated tender value</span><strong>{estimate.length ? estimate.some(c=>c.status==='Conflict')?'Conflicting values':estimate[0].value : 'Not found'}</strong></div>
       <div><span>Calculated BOQ sum</span><strong>{report.total??'Unavailable'}</strong></div>
       <div><span>BOQ rows</span><strong>{report.boqCount}</strong></div>
       <button className="np-btn np-btn-secondary" onClick={()=>setSelected({page:1})}>Browse pages</button>
       {canExport && <button className="np-btn np-btn-secondary" disabled={download} onClick={exportExcel}><Download size={16}/> {download?'Preparing…':'Export to Excel'}</button>}
     </div>
+    {(docs.length>1 || annex?.referenced?.length>0 || annex?.missing?.length>0) && <div className="tr-package">
+      {docs.length>0 && <div className="tr-doc-pills">{docs.map(d=><button key={d.index} type="button" onClick={()=>setSelected({page:d.startPage||1})}>
+        <strong>{d.name}</strong>
+        <small>{d.pages}p · {d.boqCount||0} BOQ{d.subtotal?' · ₹ '+d.subtotal:''}{d.annexures?.length?' · Annex '+d.annexures.join(', '):''}</small>
+      </button>)}</div>}
+      {annex?.missing?.length>0 && <p role="alert">Missing annexure PDFs: {annex.missing.map(a=>'Annexure '+a).join(', ')}. Upload them in the same package to verify all prices.</p>}
+    </div>}
     {error && <p role="alert">{error}</p>}
     <nav aria-label="Tender sections">{tabs.map(t=><button key={t} aria-pressed={tab===t} onClick={()=>show(t)}>
       {t}{t==='Issues'?' ('+report.issues.length+')':''}</button>)}</nav>
@@ -106,7 +117,7 @@ function Review({result,url,canExport}) {
           <tr key={i} className={c.page?'tr-link':''} onClick={()=>c.page && setSelected(c)}>
             <td>{c.group && <small>{c.group} · {c.range}</small>}{c.page?<button >{c.label}</button>:c.label}</td>
             <td><strong>{c.value ?? (c.status==='Not found'?'Not found':'—')}</strong></td>
-            <td>{c.page??'—'}</td><td>{lineRange(c)}</td><td>{c.source||'—'}</td>
+            <td>{docs.length>1 && c.docName ? `${c.docName} p.${c.localPage||c.page}` : c.page??'—'}</td><td>{lineRange(c)}</td><td>{c.source||'—'}</td>
             <td>{c.normalized??'—'}</td>
             <td>{c.confidence||'—'}{['Conflict','Review'].includes(c.status) && <small>{c.status}</small>}</td>
           </tr>)}</tbody>
@@ -122,12 +133,23 @@ function Review({result,url,canExport}) {
 
 export default function TenderReader() {
   const {can}=useAuth();
-  const [file,setFile]=useState(null), [provider,setProvider]=useState('openai'), [consent,setConsent]=useState(false);
+  const [files,setFiles]=useState([]), [provider,setProvider]=useState('openai'), [consent,setConsent]=useState(false);
+  const [caps,setCaps]=useState(null);
   const [percent,setPercent]=useState(null), [job,setJob]=useState(null), [result,setResult]=useState(null);
   const [error,setError]=useState(''), [watch,setWatch]=useState(false);
-  const password=useRef(null);
+  const password=useRef(null), chosenByUser=useRef(false);
   const url=job && path+'/'+job.id;
   const busy=percent!==null || watch;
+  useEffect(()=>{
+    const ctl=new AbortController();
+    get(path+'/capabilities',ctl.signal).then(data=>{
+      if (!ctl.signal.aborted && data && !Array.isArray(data) && typeof data.groq==='boolean') {
+        setCaps(data);
+        if (!chosenByUser.current && !data.openai && data.groq) setProvider('groq');
+      }
+    }).catch(()=>{});
+    return ()=>ctl.abort();
+  },[]);
   useEffect(()=>{
     if (!url || !watch) return;
     const ctl=new AbortController();
@@ -151,10 +173,13 @@ export default function TenderReader() {
   function reset() { setConsent(false); setResult(null); setJob(null); setError(''); }
   async function read(event) {
     event.preventDefault();
-    if (!file || !consent || busy) return;
-    if (file.size>32*1024*1024) { setError('Choose a PDF no larger than 32 MB.'); return; }
+    if (!files.length || !consent || busy) return;
+    if (files.length>8) { setError('Choose one to eight PDFs.'); return; }
+    if (files.some(f=>f.size>32*1024*1024)) { setError('Each PDF must be no larger than 32 MB.'); return; }
+    if (files.reduce((s,f)=>s+f.size,0)>64*1024*1024) { setError('Combined PDFs must be no larger than 64 MB.'); return; }
     const body=new FormData();
-    body.append('file',file); body.append('provider',provider); body.append('consent','yes');
+    files.forEach(f=>body.append('file',f));
+    body.append('provider',provider); body.append('consent','yes');
     if (password.current.value) body.append('password',password.current.value);
     password.current.value='';
     reset(); setPercent(0);
@@ -171,23 +196,26 @@ export default function TenderReader() {
   }
   if (!can('projects.import')) return <p role="alert">Tender reading requires project import access.</p>;
   const name=provider==='openai'?'OpenAI':'Groq';
+  const configured=caps ? caps[provider] : null;
   return <div className="tr-reader">
     <Link className="np-back" to="/projects"><ChevronLeft size={16}/> Projects</Link>
-    <div className="np-head"><div><h1>Tender reader</h1><p>Check a PDF before you create a project. The review leaves your project and BOQ unchanged.</p></div>
+    <div className="np-head"><div><h1>Tender reader</h1><p>Read one or more tender, award, and annexure PDFs before creating a project. Your project and BOQ remain unchanged.</p></div>
       {can('projects.create') && <Link className="np-btn np-btn-secondary" to="/projects/new">Project import</Link>}
     </div>
     <form className="tr-form" onSubmit={read}>
       <div className="tr-controls">
-        <label>One tender PDF · up to 32 MB<input type="file" accept=".pdf,application/pdf" disabled={busy} required
-          onChange={e=>{setFile(e.target.files[0]);password.current.value='';reset();}}/></label>
-        <label>Provider<select value={provider} disabled={busy} onChange={e=>{setProvider(e.target.value);reset();}}>
+        <label>Tender, award &amp; annexure PDFs (1–8 files · 32 MB each · 64 MB total)<input type="file" multiple accept=".pdf,application/pdf" disabled={busy} required
+          onChange={e=>{setFiles(Array.from(e.target.files||[]));password.current.value='';reset();}}/></label>
+        <label>Provider<select value={provider} disabled={busy} onChange={e=>{chosenByUser.current=true;setProvider(e.target.value);reset();}}>
           <option value="openai">OpenAI</option><option value="groq">Groq</option></select></label>
         <label>PDF password, if needed<input ref={password} type="password" autoComplete="off" disabled={busy}/></label>
-        <button className="np-btn np-btn-primary" disabled={busy || !file || !consent}><FileText size={16}/>{job?.failed?'Resume PDF':'Read full PDF'}</button>
+        <button className="np-btn np-btn-primary" disabled={busy || !files.length || !consent}><FileText size={16}/>{job?.failed?'Resume PDFs':files.length>1?'Read full package':'Read full PDF'}</button>
       </div>
+      {files.length>1 && <small>Selected ({files.length} PDFs): {files.map(f=>f.name).join(' · ')}</small>}
+      {configured===false && <p role="alert">{name} is not configured on the backend server. Set {provider==='groq'?'GROQ_API_KEY':'OPENAI_API_KEY'} or choose another provider.</p>}
       <label className="tr-consent"><input type="checkbox" required checked={consent} disabled={busy}
         onChange={e=>setConsent(e.target.checked)}/>I can share all text and full scanned or unclear pages with {name} for extraction. API usage may incur charges.</label>
-      <p>Page results are saved for 24 hours. The original preview expires after 30 minutes of inactivity. Choose the same PDF and provider to resume. Re-enter the password for protected files.</p>
+      <p>Page results are saved for 24 hours. The original preview expires after 30 minutes of inactivity. Choose the same PDFs and provider to resume. Re-enter the password for protected files.</p>
     </form>
     {percent!==null && <div role="status">Uploading · {percent}%<progress value={percent} max={100}/></div>}
     {job && <div role="status" className="tr-progress">

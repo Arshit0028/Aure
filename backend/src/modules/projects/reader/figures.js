@@ -1,7 +1,7 @@
 // Fixed-point decimals, retaining the original spelling in the evidence.
 const ascii = value => value.replace(/[०-९]/g,d=>String(d.charCodeAt(0)-0x966));
 export function decimal(value) {
-  const raw=ascii(value).trim().replace(/^(?:INR|Rs\.?|₹|रु\.?)\s*/i,'').replace(/\s*\/-$/,'');
+  const raw=ascii(value).trim().replace(/^(?:INR|Rs\.?|₹|रु\.?)\s*/i,'').replace(/\s*\/-\s*(?:only)?$/i,'').replace(/\s+only$/i,'').trim();
   const m=raw.match(/^(-?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}))(?:\.(\d+))?(?:\s*(lakh[s]?|lac[s]?|crore[s]?|cr\.?|लाख|करोड़|करोड़))?$/i);
   if (!m || raw.length>80) return null;
   const scale=m[3] ? /^(?:cr|कर)/i.test(m[3]) ? 7 : 5 : 0;

@@ -28,10 +28,12 @@ const reviewMessages={
 };
 
 export async function readImage(image,key,signal,request=fetch){
+  const model=process.env.GROQ_VISION_MODEL?.trim() || 'qwen/qwen3.8-27b';
   const res=await request('https://api.groq.com/openai/v1/chat/completions',{
     method:'POST',redirect:'error',signal,
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-    body:JSON.stringify({model:process.env.GROQ_VISION_MODEL?.trim() || 'qwen/qwen3.8-27b',temperature:0,max_completion_tokens:6000,
+    body:JSON.stringify({model,temperature:0,max_completion_tokens:6000,
+      ...(model.startsWith('qwen/')?{reasoning_effort:'none',reasoning_format:'hidden'}:{}),
       response_format:{type:'json_object'},messages:[{role:'user',content:[
         {type:'text',text:prompt},{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.toString('base64')}}
       ]}]})
@@ -88,17 +90,17 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
     return;
   }
   busy=true;
-  const deadline=AbortSignal.timeout(60000);
+  const deadline=AbortSignal.timeout(90000);
   try {
     // Review likely OCR discrepancies first. A reference-only letter at the
-    // front of a package must not consume all six slots ahead of the BOQ.
+    // front of a package must not consume slots ahead of the BOQ.
     const priority=new Map();
     for(const row of draft.rows){
       const name=pages.find(p=>row.source.startsWith(p.name+' / '))?.name;
       if(name)priority.set(name,Math.max(priority.get(name)||0,row.referenceCheck||row.scanConflict?2:1));
     }
     pages.sort((a,b)=>(priority.get(b.name)||0)-(priority.get(a.name)||0));
-    for(const sheet of pages.slice(0,6)){
+    for(const sheet of pages.slice(0,12)){
       if(deadline.aborted)break;
       const coverage=draft.coverage.find(c=>c.name===sheet.name);
       if(!coverage)continue;
@@ -129,6 +131,6 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
         if(!['render','invalid','incomplete'].includes(reason))break;
       }
     }
-    if(report.checked<pages.length)report.notes.push('Review all remaining pages manually. Maximum six scanned pages and 60 seconds per upload.');
+    if(report.checked<pages.length)report.notes.push('Review all remaining pages manually. Maximum twelve scanned pages and 90 seconds per upload.');
   } finally { busy=false; }
 }

@@ -41,3 +41,68 @@ export async function openDocument(file, password, signal) {
     return {total, read:(number,preview=false) => ask({number,preview}), close};
   } catch (error) { close(); throw error; }
 }
+
+export async function openDocuments(entries, password, signal) {
+  if (!entries?.length) throw badRequest(errors.corrupt);
+  if (entries.length === 1) {
+    const single = await openDocument(entries[0].path, password, signal);
+    const meta = [{ index: 1, name: entries[0].name, pages: single.total, startPage: 1, endPage: single.total }];
+    return {
+      total: single.total,
+      documents: meta,
+      locate: page => ({ docIndex: 1, docName: entries[0].name, localPage: page, totalInDoc: single.total }),
+      read: async (page, preview = false) => {
+        const res = await single.read(page, preview);
+        return { ...res, docIndex: 1, docName: entries[0].name, localPage: page };
+      },
+      close: single.close
+    };
+  }
+  const documents = [];
+  let total = 0, activeIndex = null, activeDoc = null, closed = false;
+  const closeActive = () => { activeDoc?.close(); activeDoc = null; activeIndex = null; };
+  try {
+    for (const [i, entry] of entries.entries()) {
+      signal?.throwIfAborted();
+      const doc = await openDocument(entry.path, password, signal);
+      const pages = doc.total;
+      const startPage = total + 1;
+      const endPage = total + pages;
+      documents.push({ index: i + 1, name: entry.name, path: entry.path, pages, startPage, endPage });
+      total = endPage;
+      if (i === 0) { activeIndex = 1; activeDoc = doc; }
+      else doc.close();
+    }
+  } catch (error) {
+    closeActive();
+    throw error;
+  }
+  const locate = page => {
+    const entry = documents.find(d => page >= d.startPage && page <= d.endPage);
+    if (!entry) throw badRequest('Invalid review page.');
+    return { docIndex: entry.index, docName: entry.name, localPage: page - entry.startPage + 1, totalInDoc: entry.pages, path: entry.path };
+  };
+  return {
+    total,
+    documents: documents.map(({ path, ...rest }) => rest),
+    locate,
+    async read(page, preview = false) {
+      if (closed) throw badRequest(errors.worker);
+      const loc = locate(page);
+      if (activeIndex !== loc.docIndex || !activeDoc) {
+        closeActive();
+        activeDoc = await openDocument(loc.path, password, signal);
+        activeIndex = loc.docIndex;
+      }
+      const res = await activeDoc.read(loc.localPage, preview);
+      if (res.lines) {
+        res.lines = res.lines.map(l => ({ ...l, page, docIndex: loc.docIndex, docName: loc.docName, localPage: loc.localPage }));
+      }
+      return { ...res, docIndex: loc.docIndex, docName: loc.docName, localPage: loc.localPage };
+    },
+    close() {
+      closed = true;
+      closeActive();
+    }
+  };
+}
