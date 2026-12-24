@@ -237,8 +237,9 @@ export default function EquipmentDesk() {
               <p>{orders.length} active order{orders.length === 1 ? '' : 's'} tracked across Sales, BOM, Production, Quality, Documents, Dispatch, and Accounts.</p>
             </div>
             <div className="np-row" style={{ gap: 8 }}>
+              <Link to="/projects/sop" className="np-btn np-btn-primary np-btn-sm">SOP &amp; Supervisor Tracker <ArrowUpRight size={13} /></Link>
               <Link to="/o2c" className="np-btn np-btn-secondary np-btn-sm">SO Control Tower <ArrowUpRight size={13} /></Link>
-              <Link to="/workflow" className="np-btn np-btn-secondary np-btn-sm">Work Order Queue <ArrowUpRight size={13} /></Link>
+              <Link to="/production/work-orders" className="np-btn np-btn-secondary np-btn-sm">Daily Work Desk <ArrowUpRight size={13} /></Link>
             </div>
           </div>
 
@@ -263,9 +264,14 @@ export default function EquipmentDesk() {
                   {orders.map(o => (
                     <tr key={o._id}>
                       <td>
-                        <Link to={`/sales/orders/${o._id}`} style={{ fontWeight: 650, color: 'var(--np-accent)', textDecoration: 'none' }}>
-                          {o.number}
-                        </Link>
+                        <div className="np-row" style={{ gap: 8, alignItems: 'center' }}>
+                          <Link to={`/sales/orders/${o._id}`} style={{ fontWeight: 650, color: 'var(--np-accent)', textDecoration: 'none' }}>
+                            {o.number}
+                          </Link>
+                          <Link to={`/projects/sop?order=${o._id}`} className="np-chip" style={{ textDecoration: 'none', padding: '2px 8px', fontSize: 11 }}>
+                            SOP 16+12
+                          </Link>
+                        </div>
                         <p style={{ margin: '2px 0' }}>{o.customerName}{o.customerPoNumber ? ` · PO ${o.customerPoNumber}` : ''}</p>
                         <small>{o.lineSummary || `${o.lineCount} line(s)`}</small>
                       </td>

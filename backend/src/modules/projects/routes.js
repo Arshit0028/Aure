@@ -21,6 +21,7 @@ import { sourceManifest } from './tenderPackage.js';
 import { suggestRawMaterials, applyProjectMaterialPlans } from './aiMaterials.js';
 import { emitProjectHandoverAsync, sendProjectStatusEmail, getNationalTrail } from './automation.js';
 import { getNationalPortalSummary, createEquipmentProduct } from './portalSummary.js';
+import { listNationalSops, getOrderSop, updateOrderSop, addSheetWastageReceipt, addDailyProductionReport } from './orderSopService.js';
 
 const r=Router();
 const upload=annexureUpload('Project files',MAX_PROJECT_FILE_BYTES,{fields:3,fieldSize:3*1024*1024});
@@ -40,6 +41,13 @@ r.get('/trail',read,asyncHandler(async(req,res)=>{
 }));
 r.post('/ai-materials',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points:req.body?.points}))));
 r.post('/equipment-products',requirePermission('sales.create'),asyncHandler(async(req,res)=>created(res,await tx(session=>createEquipmentProduct({plant:req.nationalPlant._id,body:req.body,actor:req.user,session})))));
+const sopRead=requirePermission('projects.read','production.read','sales.read','accounts.read','inventory.read','quality.read','dispatch.read');
+const sopWrite=requirePermission('projects.update','projects.approve','production.update','production.create','sales.update','accounts.update','inventory.update','quality.update','dispatch.update');
+r.get('/sops',sopRead,asyncHandler(async(req,res)=>ok(res,await listNationalSops({plant:req.nationalPlant._id}))));
+r.get('/sops/:salesOrderId',sopRead,asyncHandler(async(req,res)=>ok(res,await getOrderSop({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,actor:req.user}))));
+r.put('/sops/:salesOrderId',sopWrite,asyncHandler(async(req,res)=>ok(res,await updateOrderSop({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
+r.post('/sops/:salesOrderId/wastage',sopWrite,asyncHandler(async(req,res)=>created(res,await addSheetWastageReceipt({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
+r.post('/sops/:salesOrderId/dpr',sopWrite,asyncHandler(async(req,res)=>created(res,await addDailyProductionReport({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
 r.use('/reader',tenderReader);
 r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
 r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP",allowDistinctKinds:Boolean(req.body.allowDistinctKinds)}))));

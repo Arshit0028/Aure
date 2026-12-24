@@ -1015,3 +1015,302 @@
   overflow-wrap: anywhere;
   line-height: 1.35;
 }
+
+/* National 16+12 Manufacturing SOP & Supervisor Control Center */
+.np-workspace .np-sop-row:hover {
+  background: rgba(15, 23, 42, 0.03);
+}
+.np-workspace .np-sop-row-active {
+  background: rgba(0, 113, 227, 0.07);
+}
+.np-workspace .np-sop-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(241, 245, 249, 0.72));
+  border: 1px solid var(--np-line, rgba(15, 23, 42, 0.1));
+  margin-bottom: 16px;
+}
+.np-workspace .np-sop-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.np-workspace .np-sop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 170px;
+}
+.np-workspace .np-sop-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+.np-workspace .np-sop-field input,
+.np-workspace .np-sop-field select,
+.np-workspace .np-sop-field textarea {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+.np-workspace .np-sop-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.05);
+  margin-bottom: 16px;
+}
+.np-workspace .np-sop-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.np-workspace .np-sop-tab.is-active {
+  background: #fff;
+  color: var(--np-accent, #0071e3);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+.np-workspace .np-sop-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(15, 23, 42, 0.07);
+  font-variant-numeric: tabular-nums;
+}
+.np-workspace .np-sop-branch-card,
+.np-workspace .np-sop-subcard {
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #fff;
+  margin-bottom: 16px;
+}
+.np-workspace .np-sop-sla-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+}
+.np-workspace .np-sop-sla-box[data-overdue="true"] {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.np-workspace .np-sop-sla-box input {
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+.np-workspace .np-sop-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.np-workspace .np-sop-step-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #fff;
+}
+.np-workspace .np-sop-step-row.is-done {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(236, 253, 245, 0.45);
+}
+.np-workspace .np-sop-step-row.is-skipped {
+  opacity: 0.56;
+  background: rgba(15, 23, 42, 0.02);
+}
+.np-workspace .np-sop-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(0, 113, 227, 0.1);
+  color: var(--np-accent, #0071e3);
+  font-weight: 700;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.np-workspace .np-sop-owner {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  font-weight: 600;
+}
+.np-workspace .np-sop-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.np-workspace .np-sop-ref-input {
+  width: 148px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  font: inherit;
+  font-size: 12px;
+}
+.np-workspace .np-sop-fab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.np-workspace .np-sop-fab-card {
+  padding: 14px;
+  border-radius: 15px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+}
+.np-workspace .np-sop-fab-card.is-done {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(236, 253, 245, 0.48);
+}
+.np-workspace .np-sop-fab-card.is-in_progress {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(255, 251, 235, 0.55);
+}
+.np-workspace .np-sop-pill-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+.np-workspace .np-sop-pill-group button {
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.np-workspace .np-sop-pill-group button.is-selected {
+  background: var(--np-accent, #0071e3);
+  border-color: var(--np-accent, #0071e3);
+  color: #fff;
+}
+.np-workspace .np-sop-inline-form {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr 0.75fr 0.7fr 1.1fr 1.2fr auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+.np-workspace .np-sop-inline-form input,
+.np-workspace .np-sop-inline-form select,
+.np-workspace .np-sop-qc-card input,
+.np-workspace .np-sop-gate-box input[type="text"],
+.np-workspace .np-sop-gate-box input[type="number"] {
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.np-workspace .np-sop-qc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.np-workspace .np-sop-qc-card {
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  background: #fafbfc;
+}
+.np-workspace .np-sop-qc-card.is-signed {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(236, 253, 245, 0.55);
+}
+.np-workspace .np-sop-gate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin-top: 10px;
+}
+.np-workspace .np-sop-gate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.np-workspace .np-sop-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.np-workspace .np-sop-dpr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.np-workspace .np-sop-dpr-entry {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #fafbfc;
+}
+.np-workspace .np-sop-duties-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+.np-workspace .np-sop-duty-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #fafbfc;
+}
+@media (max-width: 900px) {
+  .np-workspace .np-sop-step-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+  .np-workspace .np-sop-step-actions {
+    grid-column: 1 / -1;
+  }
+  .np-workspace .np-sop-inline-form {
+    grid-template-columns: 1fr 1fr;
+  }
+}

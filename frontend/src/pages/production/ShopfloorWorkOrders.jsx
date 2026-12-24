@@ -3,7 +3,9 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert, Factory, ArrowRight, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
-import { put } from "../../api/client.js";
+import { put, getWorkingPlant } from "../../api/client.js";
+import { usePlantAccess } from "../../components/PlantSwitcher.jsx";
+import { isNationalCode } from "../../lib/plantCodes.js";
 import { SharedPlanDialog } from "../o2c/dialogs.jsx";
 import { eligibleForSharedPlan } from "../../lib/sharedProductionPlan.js";
 import { useRunner } from "../o2c/common.jsx";
@@ -25,6 +27,8 @@ const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "
 
 export default function ShopfloorWorkOrders({ embedded = false }) {
   const { can } = useAuth();
+  const plantAccess = usePlantAccess();
+  const isNational = Boolean(plantAccess?.plants?.some(p => isNationalCode(p.code) && String(p._id) === getWorkingPlant()));
   const [planning, setPlanning] = useState(null);
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
@@ -96,7 +100,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {!meta?.floors && (meta?.counts?.OTHER || 0) > 0 && floor !== "OTHER" && (
         <div className="banner warn" role="status" style={{ marginBottom: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <CircleAlert size={14} /> {meta.counts.OTHER} work order{meta.counts.OTHER === 1 ? " is" : "s are"} under “Other”: the product has no shop-floor group, so no floor team sees {meta.counts.OTHER === 1 ? "it" : "them"} on their list.
-          Set the product’s Group on the Product Master (e.g. Transformer, HT Panel, LT Panel).
+          Set the product’s Group on the Product Master ({isNational ? "e.g. SS, Clean Room" : "e.g. Transformer, HT Panel, LT Panel"}).
           <button type="button" className="btn btn-sm" onClick={() => set("floor", "OTHER")}>Show them</button>
         </div>
       )}

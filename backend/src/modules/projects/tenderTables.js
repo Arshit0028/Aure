@@ -4,24 +4,35 @@ import { inferLayout } from './layoutModel.js';
 import { combineCells,reconcileScans,checkReferences } from './cellEvidence.js';
 const aliases={
  point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'item sl no', 'boq no', 'boq item no', 'boq sl no', 'schedule item no', 'line no', 'line item', 'pos', 'pos no', 'ref', 'reference', 'sl', 'no', 'sn'],
- description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'description of goods', 'description of material', 'description of service', 'description of services', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'particulars of item', 'particulars of items', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'item name', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'scope', 'material description', 'product description', 'service description', 'goods description', 'material name', 'product name', 'item specification', 'specification', 'brief description', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
+ description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'description of goods', 'description of material', 'description of service', 'description of services', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'particulars of item', 'particulars of items', 'item description', 'work description', 'particulars', 'particullers', 'particulars drawings', 'particullers drawings', 'particulars drawing', 'particullers drawing', 'description drawings', 'item particulars drawings', 'activity', 'name of work', 'item', 'item name', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'scope', 'material description', 'product description', 'service description', 'goods description', 'material name', 'product name', 'item specification', 'specification', 'brief description', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
  sku:['sku', 'product code', 'material code', 'item code', 'stock code'],
  uom:['unit', 'uom', 'u o m', 'um', 'unit of measure', 'measure', 'units', 'unit no', 'unit of measurement', 'measurement unit', 'unit of qty', 'units of measure', 'unit measure'],
  quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq qty', 'boq quantity', 'order qty', 'ordered qty', 'ordered quantity', 'po qty', 'tender qty', 'tender quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy', 'estimated qty', 'req qty', 'required qty', 'required quantity', 'net qty', 'contract quantity'],
- rate:['rate', 'rate per unit', 'rate per unit rs', 'rate per unit in rs', 'rate in rs', 'rate in inr', 'unit price rs', 'unit price in rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each', 'basic rate', 'basic rate rs', 'basic rate inr', 'basic price', 'basic unit price', 'basic unit rate', 'ex works rate', 'unit basic price', 'unit basic rate', 'item rate', 'supply rate', 'erection rate', 'quoted unit rate', 'quoted unit price', 'quoted rate', 'awarded rate', 'contract rate', 'l1 rate', 'final rate', 'rate per unit inr'],
- amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'total value rs', 'total value inr', 'value', 'extended amount', 'total', 'total rs', 'total inr', 'amount rs', 'amount inr', 'total price', 'total price rs', 'total price inr', 'line total', 'item total', 'total cost', 'total cost rs', 'total cost inr', 'total amount inr', 'extended price', 'quoted amount', 'net amount', 'net value', 'net total', 'basic amount', 'basic value', 'basic total', 'total basic amount', 'total basic value', 'total basic price', 'taxable value', 'taxable amount', 'order value', 'amount excl gst', 'amount excluding tax', 'total amount excl gst', 'total amount excluding gst'],
+ rate:['rate', 'rate per unit', 'rate per unit rs', 'rate per unit in rs', 'rate in rs', 'rate in inr', 'unit price rs', 'unit price in rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each', 'basic rate', 'basic rate rs', 'basic rate inr', 'basic price', 'basic unit price', 'basic unit rate', 'ex works rate', 'unit basic price', 'unit basic rate', 'item rate', 'supply rate', 'supply price', 'erection rate', 'installation rate', 'installation price', 'quoted unit rate', 'quoted unit price', 'quoted rate', 'awarded rate', 'contract rate', 'l1 rate', 'final rate', 'rate per unit inr'],
+ amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'total value rs', 'total value inr', 'value', 'extended amount', 'total', 'total rs', 'total inr', 'amount rs', 'amount inr', 'total price', 'total price rs', 'total price inr', 'line total', 'item total', 'total cost', 'total cost rs', 'total cost inr', 'total amount inr', 'extended price', 'quoted amount', 'net amount', 'net value', 'net total', 'basic amount', 'basic value', 'basic total', 'total basic amount', 'total basic value', 'total basic price', 'taxable value', 'taxable amount', 'order value', 'supply amount', 'installation amount', 'installaton amount', 'erection amount', 'amount excl gst', 'amount excluding tax', 'total amount excl gst', 'total amount excluding gst'],
  gst:['gst','igst','gst percentage','gst rate','gst pct','igst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
  kind:['kind','type','line type','item type'],source:['source','source reference']
 };
 const norm=v=>String(v??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const value=v=>v&&typeof v==='object'?v.formula?(v.value==null?'':String(v.value)):'':String(v??'').trim();
+function dualRateColumns(row){
+ const labels=row.map(x=>norm(value(x)));
+ const find=(re,skip=new Set())=>labels.findIndex((l,j)=>!skip.has(j)&&re.test(l));
+ const sRate=find(/^(?:supply|material|ex\s*works?)\s*(?:unit\s*)?(?:rate|price)(?:\s*(?:in\s*)?(?:rs|inr))?$/);
+ const sAmt=find(/^(?:supply|material|ex\s*works?)\s*(?:total\s*)?(?:amount|value|cost)(?:\s*(?:in\s*)?(?:rs|inr))?$/,new Set([sRate]));
+ const iRate=find(/^(?:installat?i?on|erection|labour|labor|service|testing|commissioning)\s*(?:unit\s*)?(?:rate|price)(?:\s*(?:in\s*)?(?:rs|inr))?$/,new Set([sRate,sAmt]));
+ const iAmt=find(/^(?:installat?i?on|erection|labour|labor|service|testing|commissioning)\s*(?:total\s*)?(?:amount|value|cost)(?:\s*(?:in\s*)?(?:rs|inr))?$/,new Set([sRate,sAmt,iRate]));
+ if(sRate>=0&&sAmt>=0&&iRate>=0&&iAmt>=0)return {supplyRate:sRate,supplyAmount:sAmt,installRate:iRate,installAmount:iAmt};
+ return null;
+}
 function mapping(row){
  const out={};
  for(const [k,aa] of Object.entries(aliases)){
    const j=row.findIndex(x=>{
      const label=norm(value(x));
      if(aa.includes(label))return true;
+     if(k==='description'&&/^particull?ers(?:\s+of)?(?:\s+(?:item|work|goods|drawings?))?$/.test(label))return true;
      if(k==='rate'||k==='amount'){
        const base=label.replace(/(?: in)?(?: rs| inr)(?: each)?$/,'').trim();
        if(base&&aa.includes(base))return true;
@@ -32,6 +43,8 @@ function mapping(row){
    });
    if(j>=0)out[k]=j;
  }
+ const dual=dualRateColumns(row);
+ if(dual){out.rate=dual.supplyRate;out.amount=dual.supplyAmount;out.dual=dual;}
  return out;
 }
 const hsnAliases=['hsn','sac','hsn sac','hsn code','sac code','hsn sac code','hsn no','sac no','tariff code'];
@@ -106,11 +119,12 @@ export function extractProjectMetadata(sheet){
  const top=[...raw,...(sheet.ocr&&sheet.grid?[]:workbookRows.slice(0,headerIndex>=0?headerIndex:12).map(r=>r.map(value).filter(Boolean).join(' ')))];
  const text=top.join(' ');
  const set=(key,v,max)=>{v=String(v||'').trim();if(v&&!m[key])m[key]=v.slice(0,max);};
- for(const [key,re] of [['tenderNo',/\b(?:tender(?: specification)?|nit|bid|rfp|rfq)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['awardNo',/\b(?:award|loa|letter of award)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['poNo',/\b(?:purchase order|po|work order)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i]]){
+ for(const [key,re] of [['tenderNo',/\b(?:tender(?: specification)?|nit|bid|rfp|rfq|qtn|quotation)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['awardNo',/\b(?:award|loa|letter of award)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['poNo',/\b(?:purchase order|po|work order)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i]]){
   const v=text.match(re)?.[1]?.replace(/[.,]+$/,'');if(v&&/\d/.test(v))set(key,v,120);
  }
  for(const x of top){
   set('clientName',x.match(/^(?:client|employer|customer|owner)\s*[:.-]+\s*(.+)$/i)?.[1],200);
+  if(!m.clientName){const ms=x.match(/\bM\/S\.?\s+([A-Z0-9][A-Z0-9 &.,()-]{2,80}?)(?=\s{2,}|\s+(?:Qtn|Quotation|Tender|Ref|Date|PO|WO)\b|\n|$)/i)?.[1];if(ms)set('clientName','M/S '+ms.trim(),200);}
   if(/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))set('clientName',x,200);
   const schedule=x.match(/^schedule\s*[-:–]\s*(.+)$/i)?.[1];if(schedule)set('schedule',schedule.replace(/\s*\([^)]*$/,'').trim(),100);
   set('site',x.match(/^(?:site location|site|location)\s*[:.-]+\s*(.+)$/i)?.[1],300);
@@ -218,15 +232,20 @@ function summaryRow(a,m){
  if(!isNumber(get(a,m.quantity))&&/\b(?:carried\s+(?:forward|over)|brought\s+(?:forward|over)|c\s*\/\s*f|b\s*\/\s*f|page\s+(?:sub[\s-]*)?total|sub[\s-]*total\s*(?:\(\s*|\s*-\s*)?page\s*\d+)\b/i.test(joined)){
   return {kind:'pageSubtotal',value:n,rate:'',label:joined};
  }
+ // Dual-rate schedules often list partial totals ("Total of Supply Part" / "Total of Installation part") plus a combined "Net Total INR".
+ if(m?.dual&&!get(a,m.uom)&&!isNumber(get(a,m.quantity))){
+  if(/total\s+of\s+(?:supply|installat?i?on|erection)/i.test(joined))return {kind:'unclassifiedTotal',value:'',rate:'',label:joined};
+  if(/^(?:as\s+per\s+p\.?\s*o|diff(?:erence)?\s+find|terms\s*&?\s*conditions)/i.test(joined))return {kind:'unclassifiedTotal',value:'',rate:'',label:joined};
+ }
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
  if(!get(a,m.uom)&&labels.some(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!n)return {kind:'tax',value:'',label:joined};
  const taxLabel=labels.find(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst|tax|total\s+(?:gst|tax)|(?:i|c|s|ut)?gst\s+amount)\s*@?\s*(?:\d+(?:\.\d+)?\s*%)?$/i.test(s));
- const totalLabel=labels.find(s=>/^(?:sub\s*total|basic\s+(?:amount|value|total|price)|total\s+basic\s+(?:amount|value|price)|net\s+basic\s+(?:amount|value)|(?:total\s+)?taxable\s+(?:value|amount)|total\s+before\s+tax|total\s+(?:excl\.?|excluding)\s+gst|total\s+value\s*\(\s*excl\.?\s*gst\s*\)|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract\s+total|total\s+(?:incl\.?|including)\s+gst|total\s+value\s*\(\s*incl\.?\s*gst\s*\)|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
+ const totalLabel=labels.find(s=>/^(?:sub\s*total|basic\s+(?:amount|value|total|price)|total\s+basic\s+(?:amount|value|price)|net\s+basic\s+(?:amount|value)|net\s+total(?:\s+(?:inr|rs\.?))?|(?:total\s+)?taxable\s+(?:value|amount)|total\s+before\s+tax|total\s+(?:excl\.?|excluding)\s+gst|total\s+value\s*\(\s*excl\.?\s*gst\s*\)|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract\s+total|total\s+(?:incl\.?|including)\s+gst|total\s+value\s*\(\s*incl\.?\s*gst\s*\)|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
  if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
  if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|total\s+order\s+value|total\s+basic\s+(?:value|amount)|taxable\s+(?:value|amount)|(?:add\s*:?\s*)?(?:i|c|s|ut)?gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const raw=taxLabel||totalLabel||joined;
  const rate=taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||labels.find(v=>/^\d+(?:\.\d+)?\s*%$/.test(v))?.replace(/%$/,'').trim()||joined.match(/\b(?:i|c|s|ut)?gst\s*@?\s*(\d+(?:\.\d+)?)\s*%/i)?.[1]||'';
- return {kind:taxLabel||/^(?:(?:add|plus|output)\s*:?\s*)?(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|incl(?:uding)?\.?\s+gst|contract\s+total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic\s+(?:amount|value|total|price)|taxable\s+(?:value|amount)|before\s+tax|excl(?:uding)?\.?\s+gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate,label:raw};
+ return {kind:taxLabel||/^(?:(?:add|plus|output)\s*:?\s*)?(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|incl(?:uding)?\.?\s+gst|contract\s+total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic\s+(?:amount|value|total|price)|net\s+total|taxable\s+(?:value|amount)|before\s+tax|excl(?:uding)?\.?\s+gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate,label:raw};
 }
 // A scan can lose a decimal or pick up a stray margin mark. Keep the
 // original, and suggest a repair only when the other two cells support it.
@@ -359,6 +378,32 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});lastItem=null;if(summary.kind==='grand')m=null;continue;}
    let p=cleanPoint(get(cells,m.point)||get(cells,m.sku));
    const d=get(cells,m.description),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
+   if(m.dual&&!parent){
+    const qVal=numeric(q0,ocr).v;
+    if(!d||!u||!isNumber(qVal)||number(qVal)<=0){recognized++;unpriced++;continue;}
+    const sR=numeric(get(cells,m.dual.supplyRate),ocr).v,sA=numeric(get(cells,m.dual.supplyAmount),ocr).v;
+    const iR=numeric(get(cells,m.dual.installRate),ocr).v,iA=numeric(get(cells,m.dual.installAmount),ocr).v;
+    const hasS=(isNumber(sA)&&number(sA)>0)||(isNumber(sR)&&number(sR)>0);
+    const hasI=(isNumber(iA)&&number(iA)>0)||(isNumber(iR)&&number(iR)>0);
+    if(!hasS&&!hasI){recognized++;unpriced++;continue;}
+    const rawHsn=hsnCol!==undefined?get(cells,hsnCol).replace(/\s+/g,''):'';
+    const hsnSac=/^\d{4,10}$/.test(rawHsn)?rawHsn:'';
+    const gstVal=numeric(get(cells,m.gst),ocr).v;
+    const pushPart=(suffix,label,kind,rateStr,amtStr)=>{
+     const partIssues=[];
+     const rateN=isNumber(rateStr)?rateStr:(isNumber(amtStr)?String(Number((number(amtStr)/number(qVal)).toFixed(6))):'');
+     const amtN=isNumber(amtStr)?amtStr:(isNumber(rateN)?String((extendedPaise(number(qVal),number(rateN))/100).toFixed(2)):'');
+     let roundedRate;
+     if(!isNumber(rateN)||!isNumber(amtN))partIssues.push('Missing or unreadable printed rate/amount.');
+     else{try{if(extendedPaise(number(qVal),number(rateN))!==Math.round(number(amtN)*100)){const eff=roundedRateCandidate(qVal,rateN,amtN);if(eff!==null){roundedRate=String(eff);partIssues.push('Printed rate is rounded; amount reconciliation available after explicit review.');}else partIssues.push('Quantity × printed rate does not match printed amount. Verify every digit.');}}catch{partIssues.push('Invalid amount or precision.');}}
+     const baseCode=p||String(i+1);
+     const row={point:hasS&&hasI?baseCode+'-'+suffix:baseCode,description:(d.replace(/\s+/g,' ').trim()+' — '+label).slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:qVal,rate:rateN,amount:amtN,gst:gstVal,parent:'',source:source(i),issues:partIssues,needsFormulaReview:false,...(hsnSac?{hsnSac}:{}),...(roundedRate?{roundedRate}:{})};
+     rows.push(row);lastItem=row;added++;recognized++;
+    };
+    if(hasS)pushPart('S','Supply','PRODUCT',sR,sA);
+    if(hasI)pushPart('I','Installation','WORK',iR,iA);
+    continue;
+   }
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
    if(pdf&&lastItem&&!parent&&!u&&!q0&&!r0&&!a0){
     const openSubCode=/^\(\d+(?:\.\d+)*$/.test(p);

@@ -18,6 +18,7 @@ import AutomationTrail from './AutomationTrail.jsx';
 const TenderReader=lazy(()=>import("./TenderReader.jsx"));
 const NationalHub=lazy(()=>import("./NationalHub.jsx"));
 const EquipmentDesk=lazy(()=>import("./EquipmentDesk.jsx"));
+const NationalSopDesk=lazy(()=>import("./NationalSopDesk.jsx"));
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
 const money=v=>inr.format(Number(v||0)/100);
 const qty=v=>Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:6});
@@ -632,6 +633,7 @@ export default function ProjectWorkspace({mode='list'}){
  return <div className="np-workspace">
   {mode==='hub'?<Suspense fallback={<p>Opening National hub…</p>}><NationalHub key={current._id}/></Suspense>
    :mode==='equipment'?<Suspense fallback={<p>Opening SS & Clean Room desk…</p>}><EquipmentDesk key={current._id}/></Suspense>
+   :mode==='sop'?<Suspense fallback={<p>Opening SOP & Supervisor Control Center…</p>}><NationalSopDesk key={current._id}/></Suspense>
    :mode==='trail'?<AutomationTrail key={current._id}/>
    :mode==='new'&&params.get('reader')==='pdf'?<Suspense fallback={<p>Opening tender reader…</p>}><TenderReader key={current._id}/></Suspense>
    :mode==='new'?<CreateProject/>
