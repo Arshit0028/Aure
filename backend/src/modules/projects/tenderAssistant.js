@@ -222,7 +222,7 @@ function recoverLayouts(parts, byFile) {
 }
 
 let active = 0;
-export async function assistTender(parts, { key = process.env.GROQ_API_KEY, request = fetch } = {}) {
+export async function assistTender(parts, { key = process.env.GROQ_API_KEY, request = fetch, concurrency = 4 } = {}) {
   if (!key?.trim()) return { status: 'unconfigured' };
   if (active >= 2) return { status: 'busy' };
   const batches = excerptBatches(parts);
@@ -230,53 +230,73 @@ export async function assistTender(parts, { key = process.env.GROQ_API_KEY, requ
   active++;
   const model = process.env.GROQ_PROJECT_MODEL?.trim() || 'openai/gpt-oss-20b';
   const candidates = new Map(), byFile = new Map(), annexures = [];
-  let succeeded = 0, lastFailure = 'offline';
-  try {
-    for (const evidence of batches) {
-      let responseFormat = { type: 'json_schema', json_schema: { name: 'tender', strict: true, schema } };
-      let response;
-      for (let modeAttempt = 0; modeAttempt < 2; modeAttempt++) {
-        response = await request('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25000),
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key.trim() },
-          body: JSON.stringify({
-            model,
-            max_completion_tokens: 2800,
-            ...(model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
-            ...(model.startsWith('qwen/') ? { reasoning_effort: 'none', reasoning_format: 'hidden' } : {}),
-            response_format: responseFormat,
-            messages: [{ role: 'system', content: instruction },
-              { role: 'user', content: JSON.stringify({ pages: evidence.pages, headers: evidence.headers }) }]
-          })
-        });
-        if (response.ok || response.status !== 400 || modeAttempt > 0) break;
-        try {
-          const errData = JSON.parse(await response.text());
-          if (errData?.error?.code !== 'json_validate_failed') break;
-          responseFormat = { type: 'json_object' };
-        } catch { break; }
-      }
-      if (!response.ok) {
-        await response.body?.cancel?.().catch(() => {});
-        lastFailure = ({401:'credentials',403:'credentials',429:'busy',400:'model',404:'model'})[response.status] || 'offline';
-        if (succeeded) break;
-        return { status: lastFailure };
-      }
-      const data = await response.json();
-      const choice = data.choices?.[0];
-      if (choice?.finish_reason !== 'stop') {
-        lastFailure = 'incomplete';
-        if (succeeded) break;
-        return { status: 'incomplete' };
-      }
-      collectBatch(evidence, JSON.parse(choice.message.content), candidates, byFile, annexures);
-      succeeded++;
+  let succeeded = 0, lastFailure = 'offline', stopped = false, cursor = 0;
+  const workerCount = Math.min(batches.length, Math.max(1, Number(concurrency) || 1));
+  const results = Array(batches.length);
+
+  async function processBatch(index) {
+    const evidence = batches[index];
+    let responseFormat = { type: 'json_schema', json_schema: { name: 'tender', strict: true, schema } };
+    let response;
+    for (let modeAttempt = 0; modeAttempt < 2; modeAttempt++) {
+      response = await request('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25000),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key.trim() },
+        body: JSON.stringify({
+          model,
+          max_completion_tokens: 2800,
+          ...(model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
+          ...(model.startsWith('qwen/') ? { reasoning_effort: 'none', reasoning_format: 'hidden' } : {}),
+          response_format: responseFormat,
+          messages: [{ role: 'system', content: instruction },
+            { role: 'user', content: JSON.stringify({ pages: evidence.pages, headers: evidence.headers }) }]
+        })
+      });
+      if (response.ok || response.status !== 400 || modeAttempt > 0) break;
+      try {
+        const errData = JSON.parse(await response.text());
+        if (errData?.error?.code !== 'json_validate_failed') break;
+        responseFormat = { type: 'json_object' };
+      } catch { break; }
     }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      lastFailure = ({401:'credentials',403:'credentials',429:'busy',400:'model',404:'model'})[response.status] || 'offline';
+      stopped = true;
+      return;
+    }
+    const data = await response.json();
+    const choice = data.choices?.[0];
+    if (choice?.finish_reason !== 'stop') {
+      lastFailure = 'incomplete';
+      stopped = true;
+      return;
+    }
+    results[index] = { evidence, parsed: JSON.parse(choice.message.content) };
+    succeeded++;
+  }
+
+  try {
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!stopped) {
+        const index = cursor++;
+        if (index >= batches.length) break;
+        try { await processBatch(index); }
+        catch { stopped = true; break; }
+      }
+    }));
+    for (const item of results) {
+      if (item) collectBatch(item.evidence, item.parsed, candidates, byFile, annexures);
+    }
+    if (!succeeded) return { status: lastFailure };
     const recovered = recoverLayouts(parts, byFile);
     const suggestions = Object.fromEntries([...candidates].filter(([, value]) => value));
     const uniqueAnnexures = [...new Map(annexures.map(a => [a.quote.toUpperCase(), a])).values()];
     return { status: 'complete', suggestions, recovered, ...(uniqueAnnexures.length ? { annexures: uniqueAnnexures } : {}) };
   } catch {
+    for (const item of results) {
+      if (item) try { collectBatch(item.evidence, item.parsed, candidates, byFile, annexures); } catch {}
+    }
     if (succeeded) {
       const recovered = recoverLayouts(parts, byFile);
       const suggestions = Object.fromEntries([...candidates].filter(([, value]) => value));

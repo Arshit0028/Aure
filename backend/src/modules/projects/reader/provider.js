@@ -24,11 +24,18 @@ const ocr = [
   'Separate columns by three spaces. Do not number, summarize, correct, translate or infer. Use complete=false if any text is unreadable or cut off.'
 ].join(' ');
 
-let tail = Promise.resolve();
-function queue(fn) {
-  const run = tail.then(fn);
-  tail = run.catch(() => {});
-  return run;
+function semaphore(limit) {
+  let active = 0;
+  const waiting = [];
+  return async fn => {
+    if (active >= limit) await new Promise(resolve => waiting.push(resolve));
+    active++;
+    try { return await fn(); }
+    finally {
+      active--;
+      if (waiting.length) waiting.shift()();
+    }
+  };
 }
 
 const failure = message => badRequest(message);
@@ -48,13 +55,14 @@ function parseResetMs(value) {
   }
   return Math.ceil(ms);
 }
-export function providerClient(provider, {request=fetch, sleep=wait, signal, keys=process.env}={}) {
+export function providerClient(provider, {request=fetch, sleep=wait, signal, keys=process.env, concurrency=1}={}) {
   if (!['openai','groq'].includes(provider)) throw failure('Choose a supported tender reader.');
   const openai = provider==='openai';
   const ids = models(provider);
   const key = openai ? keys.TENDER_OPENAI_API_KEY || keys.OPENAI_API_KEY : keys.GROQ_API_KEY;
   const url = openai ? 'https://api.openai.com/v1/responses' : 'https://api.groq.com/openai/v1/chat/completions';
   if (!key?.trim()) throw failure((openai?'OpenAI':'Groq')+' is not configured on the server. Ask an administrator to set the API key.');
+  const queue = semaphore(Math.max(1, Number(concurrency) || 1));
   async function completion(payload, schema) {
     let current = openai ? payload : {temperature:0, ...payload};
     let fellBack = false;

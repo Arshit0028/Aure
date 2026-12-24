@@ -5,31 +5,52 @@ import { digest } from '../policy.js';
 
 export const safeMessage = e => e instanceof AppError ? e.message : 'Reader interrupted. Resume to retry this page.';
 
-export async function readTender({doc,client,store,progress,signal}) {
+export async function readTender({doc,client,store,progress,signal,lookahead=4}) {
   const pages=[], failures=[];
   let context=[], stopped, bytes=0, currentDoc=null;
   const total=doc.total;
   let resumed=0;
   const update=()=>progress({total,processed:pages.length,failed:failures.length,resumed});
   update();
+
+  let readChain=Promise.resolve();
+  const serialRead=page=>{
+    const run=readChain.then(()=>doc.read(page));
+    readChain=run.catch(()=>{});
+    return run;
+  };
+  const prefetched=new Map();
+  const preparePage=page=>{
+    if(prefetched.has(page))return prefetched.get(page);
+    const task=(async()=>{
+      const saved=await store.get(page);
+      if(saved?.lines)return {saved,lines:saved.lines};
+      const source=await serialRead(page);
+      if(source.lines)return {saved,lines:source.lines};
+      if(stopped)throw stopped;
+      const lines=await client.scan(source.image,page);
+      if(!lines.length)throw badRequest('No readable lines found.');
+      await store.set(page,{lines});
+      return {saved,lines};
+    })();
+    task.catch(()=>{});
+    prefetched.set(page,task);
+    return task;
+  };
+  const warm=Math.max(1,Math.min(6,Number(lookahead)||1));
+  for(let k=1;k<=Math.min(total,warm);k++)preparePage(k);
+
   for (let page=1;page<=total;page++) {
     signal?.throwIfAborted();
+    if(!stopped&&page+warm<=total)preparePage(page+warm);
     const loc=doc.locate?.(page) || {docIndex:1,docName:null,localPage:page};
     if (currentDoc!==null && loc.docIndex!==currentDoc) context=[];
     currentDoc=loc.docIndex;
     try {
-      // Results using a different preceding header must be extracted again,
-      // for example when a missing page succeeds on the second pass.
       const signature=digest(context);
-      const saved=await store.get(page);
-      let lines=saved?.lines;
-      if (!lines) {
-        const source=await doc.read(page);
-        if (!source.lines && stopped) throw stopped;
-        lines=source.lines || await client.scan(source.image,page);
-        if (!lines.length) throw badRequest('No readable lines found.');
-        await store.set(page,{lines});
-      }
+      const task=preparePage(page);
+      prefetched.delete(page);
+      const {saved,lines}=await task;
       const reusable=saved?.signature===signature && saved.records;
       if (!reusable && stopped) throw stopped;
       const records=reusable || await extractPage(lines,context,client);
@@ -41,6 +62,7 @@ export async function readTender({doc,client,store,progress,signal}) {
       pages.push(result);
       context=carry(context,lines);
     } catch (error) {
+      prefetched.delete(page);
       signal?.throwIfAborted();
       const message=safeMessage(error);
       failures.push({page,docIndex:loc.docIndex,docName:loc.docName,localPage:loc.localPage,message});

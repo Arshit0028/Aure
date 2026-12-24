@@ -1,3 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDocument } from './reader/document.js';
+
 const reviewImage=async (...args)=>(await import('./pdfLocal.js')).reviewImage(...args);
 
 const fields=['point','description','uom','quantity','rate','amount'];
@@ -81,7 +86,7 @@ export function comparePage(local,remote){
 }
 
 let busy=false;
-export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,render=reviewImage,read=readImage}={}){
+export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,render=reviewImage,read=readImage,concurrency=1}={}){
   const pages=draft.sheets.filter(s=>s.ocr&&Number.isInteger(s.page));
   const report=draft.vision={eligible:pages.length,checked:0,flagged:0,notes:[],checkedPages:[]};
   if(!pages.length)return;
@@ -91,6 +96,28 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
   }
   busy=true;
   const deadline=AbortSignal.timeout(90000);
+  let dir=null;
+  const openDocs=new Map();
+  let renderQueue=Promise.resolve();
+  const useBatchRender=render===reviewImage;
+  const renderPageFast=async(index,pageNum,signal)=>{
+    if(!useBatchRender)return render(files[index].buffer,pageNum,signal);
+    const run=renderQueue.then(async()=>{
+      if(!dir)dir=await mkdtemp(join(tmpdir(),'aure-groqrev-'));
+      let doc=openDocs.get(index);
+      if(!doc){
+        const p=join(dir,'file-'+index+'.pdf');
+        await writeFile(p,files[index].buffer,{mode:0o600});
+        doc=await openDocument(p,undefined,deadline);
+        openDocs.set(index,doc);
+      }
+      const {image}=await doc.read(pageNum,'vision');
+      return image;
+    });
+    renderQueue=run.catch(()=>{});
+    return run;
+  };
+
   try {
     // Review likely OCR discrepancies first. A reference-only letter at the
     // front of a package must not consume slots ahead of the BOQ.
@@ -100,37 +127,52 @@ export async function reviewScans(draft,files,{key=process.env.GROQ_API_KEY,rend
       if(name)priority.set(name,Math.max(priority.get(name)||0,row.referenceCheck||row.scanConflict?2:1));
     }
     pages.sort((a,b)=>(priority.get(b.name)||0)-(priority.get(a.name)||0));
-    for(const sheet of pages.slice(0,12)){
-      if(deadline.aborted)break;
-      const coverage=draft.coverage.find(c=>c.name===sheet.name);
-      if(!coverage)continue;
-      const index=Number(sheet.name.match(/^S(\d+) \/ /)?.[1]||1)-1;
-      const local=draft.rows.filter(r=>r.source.startsWith(sheet.name+' / '));
-      const signal=AbortSignal.any([deadline,AbortSignal.timeout(25000)]);
-      let rendering=true;
-      try {
-        const bytes=await render(files[index].buffer,sheet.page,signal);
-        rendering=false;
-        const remote=await read(bytes,key.trim(),signal);
-        if(files.length>1)for(const r of remote)if(r.point)r.point='S'+(index+1)+'-'+r.point;
-        const {flagged,extras}=comparePage(local,remote);
-        report.checked++;
-        report.checkedPages.push(sheet.name);
-        report.flagged+=flagged;
-        if(flagged||extras.length||!remote.length){
-          coverage.visionReview=true;
-          report.notes.push(sheet.name+' • '+flagged+' lines to verify, '+extras.length+' unmatched readings.'+
-            (!remote.length?' No detail rows returned.':'')+' Check the PDF and explain under Source coverage.');
-          for(const text of extras)report.notes.push(sheet.name+' • Unmatched reading • '+text);
+    const selected=pages.slice(0,12);
+    const workers=Math.min(selected.length,Math.max(1,Number(concurrency)||1));
+    let cursor=0, stopped=false;
+
+    async function runSlot(){
+      while(!stopped&&!deadline.aborted){
+        const pos=cursor++;
+        if(pos>=selected.length)break;
+        const sheet=selected[pos];
+        const coverage=draft.coverage.find(c=>c.name===sheet.name);
+        if(!coverage)continue;
+        const index=Number(sheet.name.match(/^S(\d+) \/ /)?.[1]||1)-1;
+        const local=draft.rows.filter(r=>r.source.startsWith(sheet.name+' / '));
+        const signal=AbortSignal.any([deadline,AbortSignal.timeout(25000)]);
+        let rendering=true;
+        try {
+          const bytes=await renderPageFast(index,sheet.page,signal);
+          rendering=false;
+          if(stopped)break;
+          const remote=await read(bytes,key.trim(),signal);
+          if(files.length>1)for(const r of remote)if(r.point)r.point='S'+(index+1)+'-'+r.point;
+          const {flagged,extras}=comparePage(local,remote);
+          report.checked++;
+          report.checkedPages.push(sheet.name);
+          report.flagged+=flagged;
+          if(flagged||extras.length||!remote.length){
+            coverage.visionReview=true;
+            report.notes.push(sheet.name+' • '+flagged+' lines to verify, '+extras.length+' unmatched readings.'+
+              (!remote.length?' No detail rows returned.':'')+' Check the PDF and explain under Source coverage.');
+            for(const text of extras)report.notes.push(sheet.name+' • Unmatched reading • '+text);
+          }
+        } catch (error) {
+          const reason=signal.aborted?'timeout':rendering?'render':error instanceof VisionError?error.reason:'unavailable';
+          report.notes.push(sheet.name+' • '+reviewMessages[reason]+' Local readings retained.');
+          // One unreadable page need not end the review. Never retry a rejected
+          // request or continue submitting files on a quota or provider failure.
+          if(!['render','invalid','incomplete'].includes(reason)){stopped=true;break;}
         }
-      } catch (error) {
-        const reason=signal.aborted?'timeout':rendering?'render':error instanceof VisionError?error.reason:'unavailable';
-        report.notes.push(sheet.name+' • '+reviewMessages[reason]+' Local readings retained.');
-        // One unreadable page need not end the review. Never retry a rejected
-        // request or continue submitting files on a quota or provider failure.
-        if(!['render','invalid','incomplete'].includes(reason))break;
       }
     }
+
+    await Promise.all(Array.from({length:workers},runSlot));
     if(report.checked<pages.length)report.notes.push('Review all remaining pages manually. Maximum twelve scanned pages and 90 seconds per upload.');
-  } finally { busy=false; }
+  } finally {
+    for(const doc of openDocs.values())doc.close();
+    if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
+    busy=false;
+  }
 }

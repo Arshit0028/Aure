@@ -266,9 +266,9 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    <ProjectPreview inspection={inspection} header={header} rows={rows} blocked={blocked} pendingRounding={pendingRounding} busy={busy}
      edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
    {inspection.vision&&<section className="np-panel" role="status">
-     <strong>Groq checked {inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
+     <strong>{inspection.vision.mode==='vision'?'Groq Vision read ':'Groq checked '}{inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
      {inspection.vision.checkedPages?.length>0&&<p>Checked pages · {inspection.vision.checkedPages.join(', ')}</p>}
-     <p>Check flagged readings against the original. All draft values were retained.</p>
+     <p>{inspection.vision.mode==='vision'?'Check flagged rows and printed subtotals against the original PDF before confirming.':'Check flagged readings against the original. All draft values were retained.'}</p>
      {inspection.vision.notes.length>0&&<details open><summary>Page checks</summary>
        {inspection.vision.notes.map((note,i)=><p key={i}>{note}</p>)}
        <Button secondary onClick={()=>{reveal(sourcesRef);reveal(coverageRef);}}>Review source coverage</Button>
