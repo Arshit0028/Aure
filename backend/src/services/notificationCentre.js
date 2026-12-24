@@ -89,6 +89,7 @@ const MODULE_OF = {
   Item: "inventory",
   GatePass: "inventory",
   CostingRequest: "design",
+  NationalProject: "projects",
   User: "admin",
 };
 

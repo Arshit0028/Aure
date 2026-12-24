@@ -4,11 +4,14 @@ import { requireNationalPlant } from '../../services/civilBoq.js';
 import { postOutbound, UNUSABLE_STORE_TYPES } from '../../services/stockService.js';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
+import { afterCommit } from '../../services/realtime.js';
 import { digest, identity, text, number, paise, extendedPaise, qtyAdd, checkExcess, raValue, canTransition, allocateTax, INLINE_DOCUMENT_BYTES, MAX_PROJECT_FILE_BYTES } from './policy.js';
 import { sourceManifest } from './tenderPackage.js';
 import { reviewMasters, ensureMasters } from './import.js';
 import { verifySourceReview } from './sourceReview.js';
+import { emitProjectHandoverAsync } from './automation.js';
 const M=n=>mongoose.model(n),same=(a,b)=>String(a?._id||a)===String(b?._id||b);
+const inr=v=>'₹'+(Number(v||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 let projectBucket=null,projectBucketDb=null;
 function getProjectBucket(){
   const db=mongoose.connection?.db;
@@ -135,7 +138,7 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(new Set(related.map(m=>m.id)).size!==related.length)throw badRequest('Repeated material identity under point '+r.point+'. Consolidate quantities explicitly.');
     const materials=related.map(m=>({item:m.id,sku:m.sku,name:m.description,uom:m.uom,planned:m.quantity,source:m.source}));
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
-    return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
+    return {code:r.point,description:r.description,kind:r.kind,executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
   const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){
@@ -154,7 +157,102 @@ export async function createProject({body,file,files=[file],large,actor,session}
   if(review.newUoms?.length)createdNotes.push(review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s')+' ('+review.newUoms.map(u=>u.code).join(', ')+')');
   if(review.newTaxes?.length)createdNotes.push(review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s'));
   const masterSuffix=createdNotes.length?' Auto-created '+createdNotes.join(', ')+'.':'';
-  await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.'+masterSuffix,session);return p.toObject();
+  await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.'+masterSuffix,session);
+  const createdObj=p.toObject();
+  afterCommit(session,()=>emitProjectHandoverAsync({
+    plant:plant._id,
+    project:createdObj,
+    actor,
+    type:'PROJECT_CREATED',
+    kicker:'New Tender Project',
+    title:`New project created: ${createdObj.name}`,
+    body:`Locked BOQ revision 1 with ${createdObj.points.length} BOQ line(s) for ${createdObj.clientName}.${masterSuffix}`,
+    facts:[
+      ['BOQ Value (excl. GST)',inr(createdObj.contractValue)],
+      ...(Number.isSafeInteger(createdObj.awardValue)?[['Award / PO Value',inr(createdObj.awardValue)]]:[]),
+      ['BOQ Lines',String(createdObj.points.length)],
+    ],
+    nextStep:'Review raw material takeoffs (Groq AI), classify In-House vs Subcontract lines, and attach signed Award / PO & Agreement documents.',
+    toPermissions:['projects.approve','purchase.read','inventory.read'],
+    dedupeKey:'PRJ_CREATE:'+String(createdObj._id),
+  }));
+  return createdObj;
+}
+function computeProjectFinancials(p,purchaseOrders,vendorCash){
+  const activePos=(purchaseOrders||[]).filter(o=>!['CANCELLED','REJECTED'].includes(o.status));
+  const poBasic=o=>Math.round(Number(o.subTotal??o.grandTotal??0)*100);
+  const poGrand=o=>Math.round(Number(o.grandTotal??o.subTotal??0)*100);
+  const poCommittedTotal=activePos.reduce((s,o)=>s+poBasic(o),0);
+  const poCommittedInclGst=activePos.reduce((s,o)=>s+poGrand(o),0);
+  const poMaterialTotal=activePos.filter(o=>o.poType!=='SERVICE').reduce((s,o)=>s+poBasic(o),0);
+  const poServiceTotal=activePos.filter(o=>o.poType==='SERVICE').reduce((s,o)=>s+poBasic(o),0);
+  const poOpenCommitment=activePos.filter(o=>o.billingStatus!=='BILLED').reduce((s,o)=>s+poBasic(o),0);
+  const modeCounts={IN_HOUSE:0,SUBCONTRACT:0,MIXED:0};
+  const pointFinancials=(p.points||[]).map(x=>{
+    const mode=['IN_HOUSE','SUBCONTRACT','MIXED'].includes(x.executionMode)?x.executionMode:'IN_HOUSE';
+    modeCounts[mode]++;
+    const executedValue=extendedPaise(x.executed||0,x.rate||0);
+    const billedValue=extendedPaise(x.billed||0,x.rate||0);
+    const actualCost=(x.materialCost||0)+(x.expenses||0);
+    const linkedPos=activePos.filter(o=>(o.projectPoint&&same(o.projectPoint,x._id))||(o.projectPointCode&&identity(o.projectPointCode)===identity(x.code)));
+    const poCommitted=linkedPos.reduce((s,o)=>s+poBasic(o),0);
+    const servicePoCount=linkedPos.filter(o=>o.poType==='SERVICE').length;
+    const materialPoCount=linkedPos.length-servicePoCount;
+    const profitOnExecuted=executedValue-actualCost;
+    const marginPct=executedValue>0?Number(((profitOnExecuted/executedValue)*100).toFixed(1)):null;
+    return {
+      pointId:String(x._id),
+      code:x.code,
+      description:x.description,
+      executionMode:mode,
+      preferredVendor:x.preferredVendor||'',
+      subcontractBudget:x.subcontractBudget||0,
+      boqValue:x.amount||0,
+      executedValue,
+      billedValue,
+      materialCost:x.materialCost||0,
+      expenses:x.expenses||0,
+      actualCost,
+      poCommitted,
+      poCount:linkedPos.length,
+      servicePoCount,
+      materialPoCount,
+      profitOnExecuted,
+      marginPct,
+    };
+  });
+  const boqBasic=p.contractValue||0;
+  const boqTax=p.taxComplete&&Number.isSafeInteger(p.contractTax)?p.contractTax:null;
+  const boqTotal=boqTax!==null?boqBasic+boqTax:boqBasic;
+  const comparableBoq=p.awardTaxBasis==='EXCL_GST'?boqBasic:boqTotal;
+  const unattachedScope=Number.isSafeInteger(p.awardValue)&&p.awardValue>comparableBoq?p.awardValue-comparableBoq:null;
+  const executedValue=pointFinancials.reduce((s,x)=>s+x.executedValue,0);
+  const materialCost=p.totalMaterial||0;
+  const expenses=p.totalExpense||0;
+  const actualCost=materialCost+expenses;
+  const netBilled=p.totalBilled||0;
+  const grossProfitOnBilled=netBilled-actualCost;
+  const grossMarginPct=netBilled>0?Number(((grossProfitOnBilled/netBilled)*100).toFixed(1)):null;
+  const executedProfit=executedValue-actualCost;
+  const executedMarginPct=executedValue>0?Number(((executedProfit/executedValue)*100).toFixed(1)):null;
+  const projectedCost=actualCost+poOpenCommitment;
+  const projectedProfitOnBoq=boqBasic-projectedCost;
+  const projectedMarginPct=boqBasic>0?Number(((projectedProfitOnBoq/boqBasic)*100).toFixed(1)):null;
+  const netCashPosition=(p.cashIn||0)-((p.cashOut||0)+(vendorCash||0));
+  return {
+    boqBasic,boqTax,boqTotal,
+    awardValue:Number.isSafeInteger(p.awardValue)?p.awardValue:null,
+    awardTaxBasis:p.awardTaxBasis||'UNSPECIFIED',
+    unattachedScope,
+    executedValue,netBilled,totalDiscount:p.totalDiscount||0,
+    materialCost,expenses,actualCost,
+    poCommittedTotal,poCommittedInclGst,poMaterialTotal,poServiceTotal,poOpenCommitment,
+    grossProfitOnBilled,grossMarginPct,
+    executedProfit,executedMarginPct,
+    projectedCost,projectedProfitOnBoq,projectedMarginPct,
+    cashIn:p.cashIn||0,cashOut:(p.cashOut||0)+(vendorCash||0),netCashPosition,
+    modeCounts,pointFinancials,
+  };
 }
 export async function listProjects(plant,query,actor){
   const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=Math.min(100,Math.max(1,Math.floor(Number(query.limit)||30)));
@@ -184,7 +282,7 @@ export async function detail(plant,id,actor,{page=1}={}){
     Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean(),
     Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean(),
     Event.find({plant,project:pId,kind:'EXPENSE',status:'POSTED','data.vendorBill':{$exists:true}}).select('data.vendorBill point').lean(),
-    permit(actor,'purchase.read')?M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[]
+    permit(actor,'purchase.read')?M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPoint projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[]
   ]);
   const refs=events.filter(e=>e.accountingRef);
   if(refs.length&&permit(actor,'accounts.read')){
@@ -217,7 +315,10 @@ export async function detail(plant,id,actor,{page=1}={}){
   const payments=billIds.length?await M('SupplierPayment').find({plant,status:'POSTED','allocations.bill':{$in:billIds}}).select('number date supplier allocations referenceNo').lean():[];
   let vendorCash=0;const moneyFlow=[];
   for(const pay of payments)for(const a of pay.allocations||[])if(billSet.has(String(a.bill))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
-  return {project:p.toObject(),events,docs,moneyFlow,vendorCash,purchaseOrders:purchaseOrders.slice(0,500),purchaseTruncated,pendingPurchaseBills,hasMore:events.length===50,canManage:isManager(p,actor)};
+  const projectObj=p.toObject();
+  const visiblePos=purchaseOrders.slice(0,500);
+  const financials=computeProjectFinancials(projectObj,visiblePos,vendorCash);
+  return {project:projectObj,events,docs,moneyFlow,vendorCash,purchaseOrders:visiblePos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
@@ -241,7 +342,24 @@ export async function documentAction({plant,id,docId,actor,action,session}){
   const d=await Doc.findOne({plant,project:p._id,_id:validId(docId)}).session(session);if(!d)throw notFound('Document not found.');
   if(action==='SUBMIT'){requireManager(p,actor);if(!['DRAFT','REVISE'].includes(d.status))throw conflict('Document is not a draft.');d.status='SUBMITTED';}
   else{assertApprover(p,actor,d);if(d.status!=='SUBMITTED'||!['APPROVE','REVISE'].includes(action))throw conflict('Submit the document before deciding.');d.status=action==='APPROVE'?'APPROVED':'REVISE';d.approvedBy=actor._id;d.approvedAt=new Date();}
-  p.version++;await p.save({session});await d.save({session});await audit(p,actor,'UPDATE','Document '+action+' '+d.kind+' revision '+d.revision,session);return d;
+  p.version++;await p.save({session});await d.save({session});await audit(p,actor,'UPDATE','Document '+action+' '+d.kind+' revision '+d.revision,session);
+  const snap={_id:p._id,number:p.number,name:p.name,clientName:p.clientName};
+  afterCommit(session,()=>emitProjectHandoverAsync({
+    plant,
+    project:snap,
+    actor,
+    type:action==='SUBMIT'?'PROJECT_DOC_SUBMITTED':'PROJECT_DOC_DECIDED',
+    kicker:'Document Control',
+    title:action==='SUBMIT'?`Document submitted for approval: ${d.kind} Rev ${d.revision}`:`Document ${d.status.toLowerCase()}: ${d.kind} Rev ${d.revision}`,
+    body:`${d.name} (${d.kind}, Revision ${d.revision}) is now ${d.status}.`,
+    facts:[['Document',d.name],['Type',d.kind],['Revision',String(d.revision)],['Status',d.status]],
+    nextStep:action==='SUBMIT'?'Review and approve or send back for revision in the Documents tab.':'Document status updated in the project record.',
+    toPermissions:action==='SUBMIT'?['projects.approve']:[],
+    toUsers:action==='SUBMIT'?[]:[d.createdBy].filter(Boolean),
+    severity:action==='REVISE'?'WARNING':'INFO',
+    dedupeKey:`DOC:${d._id}:${d.status}:${p.version}`,
+  }));
+  return d;
 }
 export async function downloadDocument({plant,id,docId,actor}){
   const p=await project(id,plant);assertViewer(p,actor);const d=await Doc.findOne({plant,project:p._id,_id:validId(docId)}).select('+content +gridfsId').lean();
@@ -297,6 +415,15 @@ export async function actionProject({plant,id,body,actor,session}){
   }else if(action==='BUDGET'){
     need('projects.update');requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
     pt.budget=paise(body.amount,'Point budget',true);e=await add('BUDGET',{budget:pt.budget});
+  }else if(action==='EXECUTION_MODE'){
+    need('projects.update');requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
+    const mode=identity(body.executionMode);
+    if(!['IN_HOUSE','SUBCONTRACT','MIXED'].includes(mode))throw badRequest('Choose In-House, Subcontract, or Mixed execution mode.');
+    pt.executionMode=mode;
+    if(body.preferredVendor!==undefined)pt.preferredVendor=text(body.preferredVendor||'','Preferred vendor',180,false);
+    if(body.subcontractBudget!==undefined&&String(body.subcontractBudget).trim()!=='')pt.subcontractBudget=paise(body.subcontractBudget,'Subcontract budget',true);
+    else if(body.subcontractBudget==='')pt.subcontractBudget=0;
+    e=await add('ASSIGNMENT',{executionMode:mode,preferredVendor:pt.preferredVendor||'',subcontractBudget:pt.subcontractBudget||0});
   }else if(action==='POLICY'){
     need('projects.approve');assertApprover(p,actor);if(!admin(actor))throw forbidden('Only an administrator can configure project approval policy.');
     const ids=Array.isArray(body.approvers)?body.approvers:[];if(ids.length>20)throw badRequest('At most 20 project approvers.');
@@ -405,7 +532,59 @@ export async function actionProject({plant,id,body,actor,session}){
     need('projects.update');requireManager(p,actor);if(p.status!=='COMPLETED')throw conflict('Complete project testing and commissioning before closure.');
     e=await add('STATUS',{target:'CLOSED',reason:text(body.reason,'Closure note',500)},{status:'PENDING'});
   }else throw badRequest('Unknown project action.');
-  p.version++;await p.save({session});await audit(p,actor,'UPDATE',action+' against '+(pt?.code||p.number),session);return e;
+  p.version++;await p.save({session});await audit(p,actor,'UPDATE',action+' against '+(pt?.code||p.number),session);
+  const snap={_id:p._id,number:p.number,name:p.name,clientName:p.clientName};
+  const evId=String(e._id);
+  if(action==='EXECUTION_MODE'&&['SUBCONTRACT','MIXED'].includes(pt.executionMode)){
+    afterCommit(session,()=>emitProjectHandoverAsync({
+      plant,project:snap,actor,
+      type:'PROJECT_SUBCONTRACT_HANDOVER',kicker:'Procurement Handover',
+      title:`BOQ point ${pt.code} marked ${pt.executionMode.replace('_',' ')}`,
+      body:`${pt.description} has been marked ${pt.executionMode} for vendor procurement.${pt.preferredVendor?' Preferred vendor: '+pt.preferredVendor+'.':''}`,
+      facts:[['BOQ Point',pt.code],['Mode',pt.executionMode],...(pt.preferredVendor?[['Preferred Vendor',pt.preferredVendor]]:[]),...(pt.subcontractBudget?[['Target Budget',inr(pt.subcontractBudget)]]:[])],
+      nextStep:'Raise a linked Vendor Service PO or Material PO against this BOQ point from the Purchase orders tab.',
+      toPermissions:['purchase.read'],
+      dedupeKey:`EXEC_MODE:${evId}`,
+    }));
+  }else if(action==='STATUS'){
+    const target=p.status;
+    afterCommit(session,()=>emitProjectHandoverAsync({
+      plant,project:snap,actor,
+      type:'PROJECT_STAGE_CHANGE',kicker:'Stage Handover',
+      title:`Project moved to ${target.replace('_',' ')}`,
+      body:`${snap.name} (${snap.number}) advanced to ${target}.`,
+      facts:[['New Stage',target],['BOQ Value',inr(p.contractValue)]],
+      nextStep:target==='IN_PROGRESS'?'Store and Purchase can now issue planned raw materials and raise linked vendor POs.':target==='COMPLETED'?'Prepare final RA bill and submit project closure request.':'Proceed with next stage deliverables in National Portal.',
+      toPermissions:target==='IN_PROGRESS'?['inventory.read','purchase.read','projects.approve']:['projects.approve','accounts.read'],
+      dedupeKey:`STAGE:${evId}`,
+    }));
+  }else if(action==='ISSUE'){
+    afterCommit(session,()=>emitProjectHandoverAsync({
+      plant,project:snap,actor,
+      type:'PROJECT_MATERIAL_ISSUED',kicker:'Store Issue Slip',
+      title:`Material issued to ${pt.code}: ${e.data.quantity} ${e.data.uom} ${e.data.name}`,
+      body:`Slip ${e.data.slipNo} issued from ${e.data.warehouseName} at actual FIFO cost ${inr(e.amount)}.`,
+      facts:[['Slip',e.data.slipNo],['BOQ Point',pt.code],['Material',`${e.data.sku} · ${e.data.name}`],['Issued Qty',`${e.data.quantity} ${e.data.uom}`],['FIFO Cost',inr(e.amount)]],
+      nextStep:'Track site execution against this issued material on the project page.',
+      toUsers:[p.manager,pt.manager].filter(Boolean),
+      dedupeKey:`ISSUE:${evId}`,
+    }));
+  }else if(e.status==='PENDING'){
+    const approverIds=(p.approvalMatrix?.approvers||[]).filter(Boolean);
+    afterCommit(session,()=>emitProjectHandoverAsync({
+      plant,project:snap,actor,
+      type:'PROJECT_APPROVAL_REQUEST',kicker:'Approval Handover',
+      title:`Approval needed: ${e.kind.replaceAll('_',' ')} (${pt?.code||snap.number})`,
+      body:e.description||`${e.kind.replaceAll('_',' ')} request raised on ${snap.name} awaiting review.`,
+      facts:[['Request Type',e.kind.replaceAll('_',' ')],...(pt?[['BOQ Point',`${pt.code} · ${pt.description.slice(0,90)}`]]:[]),...(e.amount?[['Amount',inr(e.amount)]]:[])],
+      nextStep:'Open the Approvals tab to review evidence and approve or reject this request.',
+      toPermissions:['projects.approve'],
+      toUsers:approverIds,
+      priority:e.kind==='RA_BILL'||e.kind==='CLOSE'?'HIGH':'NORMAL',
+      dedupeKey:`PENDING:${evId}`,
+    }));
+  }
+  return e;
 }
 
 export async function decideEvent({plant,id,eventId,actor,decision,session}){
@@ -445,6 +624,31 @@ export async function decideEvent({plant,id,eventId,actor,decision,session}){
     e.status=['EXCESS','MATERIAL_PLAN','STATUS'].includes(e.kind)?'APPROVED':'POSTED';
   }else e.status='REJECTED';
   e.decidedBy=actor._id;e.decidedAt=new Date();p.version++;await p.save({session});await e.save({session});
-  await audit(p,actor,'UPDATE',decision+' '+e.kind,session);return e;
+  await audit(p,actor,'UPDATE',decision+' '+e.kind,session);
+  const snap={_id:p._id,number:p.number,name:p.name,clientName:p.clientName};
+  const downstreamPerms=decision==='APPROVE'
+    ?(e.kind==='MATERIAL_PLAN'?['inventory.read','purchase.read']
+      :e.kind==='RA_BILL'?['accounts.read']
+      :e.kind==='STATUS'&&e.data?.target==='CLOSED'?['accounts.read','projects.read']:[])
+    :[];
+  const nextStep=decision==='REJECT'
+    ?'Review the rejected request and resubmit with updated details if required.'
+    :e.kind==='MATERIAL_PLAN'?'Store can issue this approved material and Purchase can procure any shortage.'
+    :e.kind==='RA_BILL'?'Accounts can now link the posted Sales Invoice to this approved RA bill.'
+    :e.kind==='STATUS'&&e.data?.target==='CLOSED'?'Project is permanently closed and archived.'
+    :'Approved change is live on the project record.';
+  afterCommit(session,()=>emitProjectHandoverAsync({
+    plant,project:snap,actor,
+    type:'PROJECT_APPROVAL_DECIDED',kicker:'Approval Decision',
+    title:`${e.kind.replaceAll('_',' ')} ${decision==='APPROVE'?'approved':'rejected'}`,
+    body:`${e.kind.replaceAll('_',' ')} on ${snap.name} (${snap.number}) was ${decision==='APPROVE'?'approved':'rejected'}.`,
+    facts:[['Decision',decision],['Request',e.kind.replaceAll('_',' ')],...(e.amount?[['Amount',inr(e.amount)]]:[])],
+    nextStep,
+    toPermissions:downstreamPerms,
+    toUsers:[e.createdBy,p.manager].filter(Boolean),
+    severity:decision==='REJECT'?'WARNING':'INFO',
+    dedupeKey:`DECIDE:${e._id}:${decision}`,
+  }));
+  return e;
 }
 

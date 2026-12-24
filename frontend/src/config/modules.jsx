@@ -111,7 +111,29 @@ const MANAGEMENT = CROSS_DESK;
 const DECIDES = (allowed) => [...allowed].some((p) => p === "admin.read" || p.endsWith(".approve"));
 
 const ALL_MODULES = [
-  { id: "projects", domains: ["projects"], label: "Projects", caption: "Contracts, BOQ, materials and money flow", icon: BriefcaseBusiness, hue: "iris", home: "/projects", match: p => p.startsWith("/projects"), visibleWith: ["projects.read"], sections: [{ label: "Project workspace", items: [{to:"/projects", label:"Project register",icon:LayoutGrid,perm:"projects.read"}] }] },
+  {
+    id: "projects",
+    domains: ["projects"],
+    label: "Projects",
+    caption: "National tenders, SS & Clean Room, handovers",
+    icon: BriefcaseBusiness,
+    hue: "iris",
+    home: "/projects",
+    match: p => p.startsWith("/projects"),
+    visibleWith: ["projects.read"],
+    sections: [
+      {
+        label: "National portal",
+        items: [
+          { to: "/projects/hub", label: "National hub", icon: Gauge, perm: "projects.read" },
+          { to: "/projects", label: "Project register", icon: LayoutGrid, perm: "projects.read", end: true },
+          { to: "/projects/new", label: "New tender project", icon: FileSpreadsheet, perm: "projects.create" },
+          { to: "/projects/equipment", label: "SS & Clean Room", icon: Factory, perm: "projects.read" },
+          { to: "/projects/trail", label: "Handovers & trail", icon: Mail, perm: "projects.read" },
+        ],
+      },
+    ],
+  },
   {
     id: "overview",
     domains: [],

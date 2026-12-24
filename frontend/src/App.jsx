@@ -496,6 +496,9 @@ function routeTree() {
 
         {/* ---------------------------- Sales v2 ---------------------------- */}
         <Route path="projects" element={<NationalProjects />} />
+        <Route path="projects/hub" element={<NationalProjects mode="hub" />} />
+        <Route path="projects/equipment" element={<NationalProjects mode="equipment" />} />
+        <Route path="projects/trail" element={<NationalProjects mode="trail" />} />
         <Route path="projects/new" element={<NationalProjects mode="new" />} />
         <Route path="projects/:id" element={<NationalProjects mode="detail" />} />
         <Route path="sales" element={<SalesDashboard />} />
