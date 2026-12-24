@@ -19,6 +19,7 @@ import { assistTender } from '../../src/modules/projects/tenderAssistant.js';
 import { combineTender } from '../../src/modules/projects/tenderPackage.js';
 import { prepareTender } from '../../src/modules/projects/tenderTables.js';
 import { reviewScans } from '../../src/modules/projects/groqReview.js';
+import { inspectPackageWithGroqVision } from '../../src/modules/projects/groqVisionImport.js';
 import { encodeWorkbook } from '../../src/modules/projects/workbook.js';
 import { errorHandler } from '../../src/middleware/error.js';
 
@@ -343,3 +344,166 @@ test('reader HTTP routes expose capabilities and validate multi-PDF uploads', as
   assert.equal(dupRes.status, 400);
   assert.match((await dupRes.json()).error.message, /twice/);
 });
+
+test('inspectPackageWithGroqVision reads scanned pages concurrently, re-verifies arithmetic mismatches, and falls back on credential error', async () => {
+  const dummyPdf = { originalname: 'Annexure-IV.pdf', buffer: Buffer.from('%PDF-1.4 sample-scan') };
+  let active = 0, peak = 0, auditCalls = 0;
+  const openDoc = async () => ({
+    total: 2,
+    read: async p => ({ image: Buffer.from('page-' + p) }),
+    close: () => {}
+  });
+
+  const { parts, visionReport, usedVision } = await inspectPackageWithGroqVision([dummyPdf], 'plant-1', {
+    key: 'fake-groq',
+    concurrency: 4,
+    openDoc,
+    request: async (_url, options) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const body = JSON.parse(options.body);
+      const promptText = body.messages[0].content[0].text;
+      const b64 = body.messages[0].content[1].image_url.url.split(',')[1];
+      const tag = Buffer.from(b64, 'base64').toString();
+      active--;
+      if (tag === 'page-1') {
+        return Response.json({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                lines: ['Project name: Test Substation', 'Tender No. T-2026'],
+                headers: ['S. No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+                rows: [['1', 'Earthwork', 'CUM', '10', '20.00', '200.00']]
+              })
+            }
+          }]
+        });
+      }
+      if (promptText.includes('CRITICAL AUDIT')) {
+        auditCalls++;
+        return Response.json({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                lines: ['Sub Total 500.00'],
+                headers: ['S. No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+                rows: [['2', 'Cable work', 'MTR', '2', '150.00', '300.00']]
+              })
+            }
+          }]
+        });
+      }
+      return Response.json({
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            content: JSON.stringify({
+              lines: ['Sub Total 500.00'],
+              headers: ['S. No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+              rows: [['2', 'Cable work', 'MTR', '2', '999.00', '300.00']]
+            })
+          }
+        }]
+      });
+    }
+  });
+
+  assert.equal(usedVision, true);
+  assert.equal(peak, 2);
+  assert.equal(auditCalls, 1);
+  assert.equal(visionReport.checked, 2);
+  assert.equal(parts[0].result.rows.length, 2);
+  assert.equal(parts[0].result.rows[1].rate, '150.00');
+  assert.equal(parts[0].result.declaredTotal, '500.00');
+  assert.ok(visionReport.notes.some(n => n.includes('re-verified cleanly')));
+
+  let fallbackCalled = 0;
+  const fb = await inspectPackageWithGroqVision([dummyPdf], 'plant-1', {
+    key: 'bad-key',
+    openDoc,
+    request: async () => new Response('invalid', { status: 401 }),
+    fallback: async () => {
+      fallbackCalled++;
+      return { sheets: [{ name: 'PDF page 1 (OCR)', page: 1, ocr: true, rows: [], rawText: 'Fallback' }], rows: [] };
+    }
+  });
+  assert.equal(fallbackCalled, 1);
+  assert.equal(fb.visionReport.checked, 0);
+  assert.match(fb.visionReport.notes[0], /credentials/);
+});
+
+test('combineTender builds awardBreakdown across separate LOAs and prefers exact paise table totals', () => {
+  const mkAward = (name, rawText) => {
+    const sheets = [{ name: 'PDF page 1', page: 1, rawText, rows: [] }];
+    return { name, role: 'AWARD', result: { ...prepareTender(sheets), sheets } };
+  };
+  const d = combineTender([
+    mkAward('Award-Supply.pdf', 'Letter of Award\nAward price Rs. 1,000/-\nTotal Supply Portion 1,000.50\nRefer Annexure I'),
+    mkAward('Award-Erection.pdf', 'Letter of Award\nTotal Erection Portion 2,000.25\nRefer Annexure II')
+  ], 'hash');
+  assert.equal(d.awardTotal, null);
+  assert.deepEqual(d.awardBreakdown, {
+    items: [
+      { name: 'Award-Supply.pdf', amount: '1000.50' },
+      { name: 'Award-Erection.pdf', amount: '2000.25' }
+    ],
+    combined: '3000.75'
+  });
+});
+
+test('providerClient supports Groq concurrency > 1 and readTender pipelines lookahead scans cleanly', async () => {
+  let active = 0, peak = 0;
+  const client = providerClient('groq', {
+    keys: { GROQ_API_KEY: 'fixture-groq' },
+    concurrency: 4,
+    request: async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      active--;
+      return Response.json({
+        choices: [{
+          finish_reason: 'stop',
+          message: { content: JSON.stringify({ complete: true, rows: [{ text: '1 Item NOS 1 10 10', bbox: [10, 10, 400, 40] }] }) }
+        }]
+      });
+    }
+  });
+  await Promise.all([1, 2, 3, 4].map(p => client.scan(Buffer.from('jpg'), p)));
+  assert.ok(peak >= 2, 'Expected concurrent Groq requests when concurrency=4, got peak=' + peak);
+
+  let scanActive = 0, scanPeak = 0;
+  const seenCtx = [];
+  const doc = {
+    total: 4,
+    read: async () => ({ image: Buffer.from('jpg') })
+  };
+  const store = new Map();
+  const res = await readTender({
+    doc,
+    lookahead: 4,
+    store: { get: p => store.get(p), set: (p, v) => store.set(p, v) },
+    progress: () => {},
+    client: {
+      scan: async (_, page) => {
+        scanActive++;
+        scanPeak = Math.max(scanPeak, scanActive);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        scanActive--;
+        return [line(page, 1, 'Item ' + page)];
+      },
+      extract: async (_, input) => {
+        seenCtx.push(input.split('\nCURRENT\n')[0]);
+        return { complete: true, records: [] };
+      }
+    }
+  });
+  assert.ok(scanPeak >= 2, 'Expected pipelined scan concurrency >= 2, got ' + scanPeak);
+  assert.equal(res.processed, 4);
+  assert.match(seenCtx[1], /P1-L1/);
+  assert.match(seenCtx[3], /P3-L1/);
+});
+

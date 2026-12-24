@@ -74,7 +74,8 @@ router.post('/',upload,asyncHandler(async(req,res)=>{
   }
   const hashes=files.map(f=>digest(f.buffer));
   if (new Set(hashes).size!==files.length) throw badRequest('The same PDF was selected twice. Remove the duplicate.');
-  const controller=new AbortController(), client=providerClient(provider,{signal:controller.signal});
+  const concurrency = provider==='groq' ? Math.max(1, Math.min(8, Number(process.env.GROQ_READER_CONCURRENCY) || 4)) : 1;
+  const controller=new AbortController(), client=providerClient(provider,{signal:controller.signal,concurrency});
   const account=owner(req);
   const running=[...jobs.values()].filter(active);
   const source=hashes.length===1?hashes[0]:digest(hashes);

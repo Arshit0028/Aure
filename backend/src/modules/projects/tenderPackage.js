@@ -1,4 +1,5 @@
 import { reviewScans } from './groqReview.js';
+import { inspectPackageWithGroqVision } from './groqVisionImport.js';
 import { assistTender } from './tenderAssistant.js';
 import { splitTenders } from './tenderSelection.js';
 import {signInspection} from './sourceReview.js';
@@ -27,10 +28,20 @@ export async function inspectPackage(files,plant,{assistance,vision=false} = {})
   const split = splitTenders(files.map(f => ({ name: f.originalname })));
   if (split) return split;
   const parts=[];
-  // Run OCR serially so pages do not race the local worker.
-  for(const file of files){
-    const result=await inspectAnnexure(file,plant);
-    parts.push({name:file.originalname,role:classify(file.originalname,result),result});
+  let directVision=null;
+  const useDirectVision = assistance === 'groq-v1' && vision && Boolean(process.env.GROQ_API_KEY?.trim()) && files.some(f => /\.pdf$/i.test(f.originalname));
+  if (useDirectVision) {
+    const out = await inspectPackageWithGroqVision(files, plant);
+    directVision = out.visionReport;
+    for (const { file, result } of out.parts) {
+      parts.push({ name: file.originalname, role: classify(file.originalname, result), result });
+    }
+  } else {
+    // Run OCR serially so pages do not race the local worker.
+    for(const file of files){
+      const result=await inspectAnnexure(file,plant);
+      parts.push({name:file.originalname,role:classify(file.originalname,result),result});
+    }
   }
   const mixed = splitTenders(parts);
   if (mixed) return mixed;
@@ -46,7 +57,7 @@ export async function inspectPackage(files,plant,{assistance,vision=false} = {})
     for (const [key, item] of Object.entries(suggestions)) {
       const { quote, page, normalized } = item;
       if (key === 'awardTotal') {
-        if (!draft.awardTotal && normalized) {
+        if (!draft.awardTotal && !draft.awardBreakdown && normalized) {
           draft.awardTotal = normalized;
           filled.push({ key, page });
         }
@@ -76,7 +87,12 @@ export async function inspectPackage(files,plant,{assistance,vision=false} = {})
     }
     draft.assistant = { status, filled, recovered, ...(annexures.length ? { annexures: annexures.length } : {}) };
   }
-  if (vision) await reviewScans(draft,files);
+  if (directVision) {
+    const flagged = (draft.rows || []).filter(r => r.scanConflict || r.issues?.some(m => /does not match|Missing or unreadable/.test(m))).length;
+    draft.vision = { ...directVision, flagged };
+  } else if (vision) {
+    await reviewScans(draft,files,{concurrency:4});
+  }
   return {...draft,receipt:signInspection(draft,plant)};
 }
 
@@ -86,6 +102,7 @@ export function combineTender(parts,sourceHash){
   const schedules=[];
   const annexId=annexureKey;
   const awardTotals=new Set();
+  const awardItems=[];
   const isValidAnnex=label=>/^\d+$/.test(label)||/^(?:X{0,2}(?:IX|IV|V?I{0,3}))$/i.test(label);
   const headingAnnex=line=>{
     const text=String(line||'').trim();
@@ -111,7 +128,8 @@ export function combineTender(parts,sourceHash){
     }
   }
   const mentioned=new Set();
-  for(const {role,result} of parts)if(role==='AWARD'){
+  for(const {name,role,result} of parts)if(role==='AWARD'){
+    const docExact=new Set(), docRounded=new Set();
     for(const sheet of result.sheets||[]){
       const raw=sheet.rawText||'';
       for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
@@ -124,14 +142,24 @@ export function combineTender(parts,sourceHash){
       for(const line of raw.split('\n')){
         const amount=(line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)
           || line.match(/\b(?:award|loa|contract)\s+(?:price|value|amount|total)\b[^\n]{0,50}?(?:₹|INR|Rs\.?)\s*(\d[\d,]*(?:\.\d{1,2})?)/i))?.[1];
-        if(amount)awardTotals.add(amount.replace(/,/g,''));
-        if(amount)out.warnings.push('Award total found on '+sheet.name+': ₹ '+amount+'. Check the tax basis and compare with the priced schedules.');
+        if(!amount)continue;
+        const cleanAmt=amount.replace(/,/g,'');
+        if(/\.\d{2}$/.test(cleanAmt))docExact.add(cleanAmt);
+        else docRounded.add(cleanAmt);
+        out.warnings.push('Award total found on '+sheet.name+': ₹ '+amount+'. Check the tax basis and compare with the priced schedules.');
       }
     }
+    const chosen=docExact.size?docExact:docRounded;
+    for(const v of chosen)awardTotals.add(v);
+    if(chosen.size===1)awardItems.push({name,amount:[...chosen][0]});
   }
   out.suppliedAnnexures=[...supplied];
   out.missingAnnexures=[...mentioned].filter(id=>!supplied.has(id));
   out.awardTotal=awardTotals.size===1?[...awardTotals][0]:null;
+  if(awardItems.length>=2 && awardTotals.size===awardItems.length){
+    const sumPaise=awardItems.reduce((s,item)=>s+Math.round(Number(item.amount)*100),0);
+    if(Number.isSafeInteger(sumPaise))out.awardBreakdown={items:awardItems,combined:(sumPaise/100).toFixed(2)};
+  }
   for(const id of mentioned)if(!supplied.has(id))out.warnings.push('Award refers to Annexure '+id+'. No matching filename was found. Check whether it is included or belongs to a separate package.');
 
   for(const [i,{name,role,result:r}] of parts.entries()){

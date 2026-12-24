@@ -65,24 +65,28 @@ try{
      // The grid montage deliberately separates columns. Read the uncut
      // heading independently so a full-width scope is not split into prices.
      // Bound the extra OCR to a small section of each original page.
-     const cap=createCanvas(canvas.width,Math.ceil(canvas.height*.28));
-     cap.getContext('2d').drawImage(canvas,0,0);
-     try{const heading=await worker.recognize(cap.toBuffer('image/png'),{}, {text:true});topMatter=heading.data.text;}
-     catch{/* Source review remains available when header OCR fails. */}
-     finally{cap.width=1;cap.height=1;}
+     if (table.grid.ys[0] >= Math.round(canvas.height * 0.08)) {
+       const cap=createCanvas(canvas.width,Math.ceil(canvas.height*.28));
+       cap.getContext('2d').drawImage(canvas,0,0);
+       try{const heading=await worker.recognize(cap.toBuffer('image/png'),{}, {text:true});topMatter=heading.data.text;}
+       catch{/* Source review remains available when header OCR fails. */}
+       finally{cap.width=1;cap.height=1;}
+     }
      gridRows=tsvCells(result.data.tsv,table.rects);
      // Recover only the header caption candidates, not numeric or description
      // contents of actual work lines. Independently recognized captions must
      // match position and at least three named column roles.
-     const header=headerMontage(table,createCanvas);
      const roles=v=>{const n=String(v||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();return /^(?:s no|sr no|sl no|point|ref|serial no|item no)$/.test(n)?'point':/^(?:description|sub head item of work|activity|particulars|item description)$/.test(n)?'description':/^(?:unit|uom|measure)$/.test(n)?'uom':/^(?:qty|quantity|count)$/.test(n)?'quantity':/^(?:rate|unit rates?(?: rs| inr)?|price)$/.test(n)?'rate':/^(?:total amount(?: rs| inr)?|amount|total)$/.test(n)?'amount':null;};
      const best=rows=>rows.slice(0,5).map((r,i)=>({i,count:r.map(roles).filter(Boolean).length})).sort((a,b)=>b.count-a.count)[0];
-     if(best(gridRows)?.count<6&&header.canvas.width*header.canvas.height<=10000000){
-       const pass=await worker.recognize(header.canvas.toBuffer('image/png'),{}, {text:true,tsv:true});
-       const values=tsvCells(pass.data.tsv,header.rects),candidate=best(values);
-       if(candidate&&candidate.count>=3&&candidate.count>best(gridRows).count){
-         const i=candidate.i;const row=gridRows[i];const newer=values[i];
-         if(!row.some((v,j)=>roles(v)&&roles(newer[j])&&roles(v)!==roles(newer[j])))gridRows[i]=row.map((v,j)=>roles(newer[j])?newer[j]:v);
+     if((best(gridRows)?.count||0)<5){
+       const header=headerMontage(table,createCanvas);
+       if(header.canvas.width*header.canvas.height<=10000000){
+         const pass=await worker.recognize(header.canvas.toBuffer('image/png'),{}, {text:true,tsv:true});
+         const values=tsvCells(pass.data.tsv,header.rects),candidate=best(values);
+         if(candidate&&candidate.count>=3&&candidate.count>best(gridRows).count){
+           const i=candidate.i;const row=gridRows[i];const newer=values[i];
+           if(!row.some((v,j)=>roles(v)&&roles(newer[j])&&roles(v)!==roles(newer[j])))gridRows[i]=row.map((v,j)=>roles(newer[j])?newer[j]:v);
+         }
        }
      }
      const numbers=numericMontage(table,gridRows,createCanvas);

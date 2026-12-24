@@ -70,7 +70,7 @@ async function readPage({number,preview}) {
       }
     }
     const edge = Math.max(view.width,view.height);
-    const scale = preview ? 1650/edge : Math.min(200/72,4500/edge,Math.sqrt(12000000/(view.width*view.height)));
+    const scale = preview==='vision' ? 2100/edge : preview ? 1650/edge : Math.min(200/72,4500/edge,Math.sqrt(12000000/(view.width*view.height)));
     const viewport = page.getViewport({scale});
     const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
     try {

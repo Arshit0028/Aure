@@ -9,7 +9,7 @@ const roleNames = {SCHEDULE:'Priced schedule',AWARD:'Award letter',FREE_SUPPLY:'
 export function TenderUpload({onSelect,busy,progress,compact=false,replace=false}) {
   const input=useRef(null);
   const useGroq=useRef(false);
-  const [vision,setVision]=useState(false);
+  const [vision,setVision]=useState(true);
   function choose(assisted) {
     useGroq.current=assisted;
     input.current.click();
@@ -19,7 +19,6 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
     setOver(false);
     if(!busy&&files.length){
       onSelect(Array.from(files),assisted,assisted && vision);
-      setVision(false);
     }
   };
   return <div className={'tp-upload'+(compact?' compact':'')+(over?' over':'')}
@@ -31,7 +30,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
     {busy&&progress!==null?<div role="status" className="tp-progress">
       <progress aria-label="Preparing preview" max="100" value={progress<100?progress:undefined}/>
       <strong>{progress<100?'Uploading files · '+progress+'%':'Preparing your project preview'}</strong>
-      <span>Reading schedules and matching references. Scans can take several minutes.</span>
+      <span>Reading schedules, BOQ tables and matching award references…</span>
     </div>:<>
       {!compact&&<><span className="tp-icon"><UploadCloud size={34}/></span>
         <h2>Drop your tender files here</h2>
@@ -45,7 +44,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
       <small>Groq receives selected PDF text and table headings from the {compact?'whole draft, including retained files':'chosen files'} for project and BOQ suggestions. Drag and drop uses local OCR only.</small>
       <label className="np-check">
         <input type="checkbox" disabled={busy} checked={vision} onChange={e=>setVision(e.target.checked)}/>
-        Also cross-check scans with Groq. The Groq button will send up to twelve full page images{compact?' including retained PDFs':''}. Use only for documents approved for external review.
+        Also read scanned PDF pages with Groq Vision (fast AI reading for up to 24 pages per file{compact?' including retained PDFs':''}; uncheck for local scan OCR only). Use only for documents approved for external review.
       </label>
       <small>PDF, Excel or CSV · Up to 8 files · 32 MB each · 64 MB total</small>
     </>}
@@ -59,6 +58,7 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
   const pending=rows.filter(row=>row.scanConflict&&!row.scanVerified||row.referenceCheck&&!row.pointVerified).length;
   const missing=inspection.missingAnnexures||[];
   const total=inspection.awardTotal;
+  const breakdown=inspection.awardBreakdown;
   const printed=inspection.declaredTotal;
   const title=header.name||header.tenderNo||header.awardNo||header.poNo||'Project name required';
   return <section className="tp-preview" aria-label="Project preview" data-testid="project-preview">
@@ -69,7 +69,8 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
     <h1>{title}</h1>
     <p className="tp-client">{[header.clientName,header.site].filter(Boolean).join(' · ')||'Add the client and site in project details.'}</p>
     <div className="tp-stats">
-      {total&&<div><span>Award value</span><strong>{format.format(total)}</strong><small>From award letter</small></div>}
+      {total?<div><span>Award value</span><strong>{format.format(total)}</strong><small>From award letter</small></div>
+        :breakdown?.items?.length?<div><span>Combined award value</span><strong>{format.format(breakdown.combined)}</strong><small>{breakdown.items.map(i=>i.name.replace(/\.pdf$/i,'').slice(0,28)+' '+format.format(i.amount)).join(' · ')}</small></div>:null}
       <div><span>Printed BOQ subtotal</span><strong>{printed?format.format(String(printed).replace(/,/g,'')):'Check source'}</strong><small>Excluding GST</small></div>
       <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
