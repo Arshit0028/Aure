@@ -46,7 +46,7 @@ const unitsOf = (g) => [...new Set((g?.lines || []).map((l) => l.uomCode).filter
 export default function PoNew() {
   const [params] = useSearchParams();
   const prFocus = params.get("pr");
-  const projectLink=useProjectPoLink(params.get("project")||"");
+  const projectLink=useProjectPoLink(params.get("project")||"", params.get("point")||"");
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();

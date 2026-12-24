@@ -7,10 +7,10 @@ import {usePlantAccess} from '../../components/PlantSwitcher.jsx';
 import {useAuth} from '../../context/AuthContext.jsx';
 import {Field,Panel} from '../../components/primitives.jsx';
 
-export function useProjectPoLink(initial=''){
+export function useProjectPoLink(initial='',initialPoint=''){
  const access=usePlantAccess(),{can,user}=useAuth();
  const national=isNationalCode(access?.plants?.find(p=>String(p._id)===getWorkingPlant())?.code);
- const [id,setId]=useState(initial),[point,setPoint]=useState(''),[project,setProject]=useState(null),[query,setQuery]=useState(''),[error,setError]=useState('');
+ const [id,setId]=useState(initial),[point,setPoint]=useState(initial?initialPoint:''),[project,setProject]=useState(null),[query,setQuery]=useState(''),[error,setError]=useState('');
  const {data}=useProjectCards(user?.id||user?._id,query,1,national&&can('projects.read'));
  const list=(data?.rows||[]).filter(p=>p.status!=='CLOSED');
  useEffect(()=>{

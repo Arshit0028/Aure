@@ -35,7 +35,7 @@ const newKey = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `spo
 
 export default function ServicePoNew() {
   const navigate = useNavigate();
-  const [params]=useSearchParams();const projectLink=useProjectPoLink(params.get("project")||"");
+  const [params]=useSearchParams();const projectLink=useProjectPoLink(params.get("project")||"", params.get("point")||"");
   const toast = useToast();
   const { can } = useAuth();
   const mayOverride = can("purchase.approve", "admin.update");

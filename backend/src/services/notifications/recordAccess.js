@@ -68,7 +68,8 @@ export async function filterNewNotifications(rows){
 export async function projectNotificationCondition(userId){
  const actor=getRequestStore()?.req?.user;
  const scope=actor&&String(actor._id)===String(userId)&&actor.permissionSet?.has('projects.read')?await currentPlantScope():null;
- return scope?.ids?.length===1?{$or:[{type:{$ne:'PROJECT_BG_EXPIRY'}},{type:'PROJECT_BG_EXPIRY',plant:scope.ids[0]}]}:{type:{$ne:'PROJECT_BG_EXPIRY'}};
+ const notProject={$and:[{type:{$ne:'PROJECT_BG_EXPIRY'}},{entityType:{$ne:'NationalProject'}}]};
+ return scope?.ids?.length===1?{$or:[notProject,{type:'PROJECT_BG_EXPIRY',plant:scope.ids[0]},{entityType:'NationalProject',plant:scope.ids[0]}]}:notProject;
 }
 export async function notificationVisibilityStages(userId){
  const access=await notificationAccess(userId);

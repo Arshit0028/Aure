@@ -18,17 +18,28 @@ import { digest, extendedPaise, MAX_PROJECT_FILE_BYTES } from './policy.js';
 import { accountingHandoff } from './accounting.js';
 import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent,stageLargeAttachments,dropLargeAttachments } from './service.js';
 import { sourceManifest } from './tenderPackage.js';
+import { suggestRawMaterials, applyProjectMaterialPlans } from './aiMaterials.js';
+import { emitProjectHandoverAsync, sendProjectStatusEmail, getNationalTrail } from './automation.js';
+import { getNationalPortalSummary, createEquipmentProduct } from './portalSummary.js';
 
 const r=Router();
 const upload=annexureUpload('Project files',MAX_PROJECT_FILE_BYTES,{fields:3,fieldSize:3*1024*1024});
 const tenderUpload=annexureUpload('Each tender file',MAX_PROJECT_FILE_BYTES,{fields:3,fieldSize:3*1024*1024},8);
 const read=requirePermission('projects.read');
 const M=n=>mongoose.model(n);
+const isInternalProjectUser=u=>['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>u?.permissionSet?.has(k)||u?.permissionSet?.has('*'));
 const body=req=>{try{return JSON.parse(req.body?.payload||'{}');}catch{throw badRequest('Invalid project review payload.');}};
 const tx=fn=>withTransaction(fn).catch(e=>{if(e?.code===11000)throw conflict('A matching project, document, master or transaction already exists. Refresh and review.');throw e;});
 r.use(authenticate);
 r.use(asyncHandler(async(req,res,next)=>{req.nationalPlant=await requireNationalPlant();next();}));
 r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nationalPlant._id,req.query,req.user))));
+r.get('/portal-summary',read,asyncHandler(async(req,res)=>ok(res,await getNationalPortalSummary({plant:req.nationalPlant._id,actor:req.user}))));
+r.get('/trail',read,asyncHandler(async(req,res)=>{
+  if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
+  ok(res,await getNationalTrail({plant:req.nationalPlant._id,actor:req.user,moduleFilter:String(req.query.module||''),limit:req.query.limit}));
+}));
+r.post('/ai-materials',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points:req.body?.points}))));
+r.post('/equipment-products',requirePermission('sales.create'),asyncHandler(async(req,res)=>created(res,await tx(session=>createEquipmentProduct({plant:req.nationalPlant._id,body:req.body,actor:req.user,session})))));
 r.use('/reader',tenderReader);
 r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
 r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP",allowDistinctKinds:Boolean(req.body.allowDistinctKinds)}))));
@@ -61,6 +72,44 @@ r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  ok(res,rows);
 }));
 r.get('/:id',read,asyncHandler(async(req,res)=>ok(res,await detail(req.nationalPlant._id,req.params.id,req.user,{page:Math.max(1,Math.min(10000,Math.floor(Number(req.query.page)||1)))}))));
+r.get('/:id/trail',read,asyncHandler(async(req,res)=>{
+  if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
+  ok(res,await getNationalTrail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,limit:req.query.limit}));
+}));
+r.post('/:id/ai-materials',requirePermission('projects.update'),asyncHandler(async(req,res)=>{
+  if(!mongoose.isValidObjectId(req.params.id))throw badRequest('Invalid project.');
+  const p=await NationalProject.findOne({plant:req.nationalPlant._id,_id:req.params.id}).select('points').lean();
+  if(!p)throw badRequest('Project not found in the working plant.');
+  const filterIds=Array.isArray(req.body?.pointIds)&&req.body.pointIds.length?new Set(req.body.pointIds.map(String)):null;
+  const points=filterIds?p.points.filter(x=>filterIds.has(String(x._id))):p.points;
+  ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points}));
+}));
+r.post('/:id/apply-material-plan',requirePermission('projects.update'),asyncHandler(async(req,res)=>{
+  const result=await tx(session=>applyProjectMaterialPlans({plant:req.nationalPlant._id,projectId:req.params.id,plans:req.body?.plans,actor:req.user,session}));
+  const p=result.project;
+  if(result.addedMaterials>0||result.pendingApprovals>0||result.updatedPoints>0){
+    emitProjectHandoverAsync({
+      plant:req.nationalPlant._id,
+      project:p,
+      actor:req.user,
+      type:'PROJECT_MATERIAL_TAKEOFF',
+      kicker:'Material Takeoff Handover',
+      title:`Material takeoff updated on ${p.name} (${result.updatedPoints} BOQ point${result.updatedPoints===1?'':'s'})`,
+      body:`${result.addedMaterials} raw material line(s) approved for Store & Purchase, ${result.pendingApprovals} pending approval.`+(result.createdItems.length?` Auto-created ${result.createdItems.length} National raw material SKU(s).`:''),
+      facts:[
+        ['Points Updated',String(result.updatedPoints)],
+        ['Materials Approved',String(result.addedMaterials)],
+        ['Pending Approvals',String(result.pendingApprovals)],
+        ...(result.createdItems.length?[['New Raw Material SKUs',String(result.createdItems.length)]]:[]),
+      ],
+      nextStep:result.pendingApprovals>0?'Approver should review queued material plan requests; Store & Purchase can review approved materials.':'Store can issue approved raw materials and Purchase can raise linked POs.',
+      toPermissions:result.pendingApprovals>0?['projects.approve','inventory.read','purchase.read']:['inventory.read','purchase.read'],
+      dedupeKey:`AI_PLAN:${p._id}:v${p.version}`,
+    });
+  }
+  ok(res,result);
+}));
+r.post('/:id/notify-email',requirePermission('projects.update'),asyncHandler(async(req,res)=>ok(res,await sendProjectStatusEmail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,body:req.body}))));
 r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler(async(req,res)=>{
   const large=await stageLargeAttachments(req.file?[req.file]:[],req.nationalPlant._id);
   try{
@@ -135,7 +184,7 @@ r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,
  const {project:p,moneyFlow,vendorCash}=await detail(req.nationalPlant._id,req.params.id,req.user);
  const events=await NationalProjectEvent.find({plant:req.nationalPlant._id,project:p._id}).sort({createdAt:1}).limit(10001).lean();if(events.length>10000)throw badRequest('Report exceeds 10,000 entries; ask the administrator for a date-bounded export.');
  const sheets=[],sheet=(name,rows)=>sheets.push([name,rows]);
- sheet('BOQ status',[['Point','Description','SKU','UOM','HSN/SAC','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source','Printed rounded rate INR','Rate basis','Executed INR','Budget remaining INR'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.hsnSac||'',x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source,x.printedRate??null,x.rateBasis||'CONTRACT_RATE',extendedPaise(x.executed,x.rate)/100,(x.budget-x.materialCost-x.expenses)/100])]);
+ sheet('BOQ status',[['Point','Description','SKU','UOM','HSN/SAC','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source','Printed rounded rate INR','Rate basis','Executed INR','Budget remaining INR','Execution mode','Preferred vendor'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.hsnSac||'',x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source,x.printedRate??null,x.rateBasis||'CONTRACT_RATE',extendedPaise(x.executed,x.rate)/100,(x.budget-x.materialCost-x.expenses)/100,x.executionMode||'IN_HOUSE',x.preferredVendor||''])]);
  sheet('Material plan',[['Point','Material','UOM','Planned','Issued','Approved limit','Remaining within limit'],...p.points.flatMap(x=>x.materials.map(m=>[x.code,m.sku,m.uom,m.planned,m.issued,Math.max(m.planned,m.approvedLimit||0),Number((Math.max(m.planned,m.approvedLimit||0)-m.issued).toFixed(6))]))]);
  sheet('Store issue register',[['Slip','Date','Point ID','Material','Qty','UOM','Actual cost INR','Ledger references'],...events.filter(e=>e.kind==='ISSUE').map(e=>[e.description,e.date,String(e.point),e.data.sku,e.data.quantity,e.data.uom,e.amount/100,(e.data.ledger||[]).map(l=>String(l.id)).join(', ')])]);
  sheet('Expense register',[['Date','Point ID','Status','Category','Description','Cost INR','Reference','After expense'],...events.filter(e=>e.kind==='EXPENSE').map(e=>[e.date,String(e.point),e.status,e.data.category,e.description,e.amount/100,e.data.billNumber||e.data.expenseNumber||e.data.reference,e.data.afterExpense])]);
