@@ -190,4 +190,47 @@ test('autoResolveDuplicatePoints preserves repeating tender lines with scope suf
   assert.equal(summary[1].awardPaise, 19515771998);
 });
 
+test('resolvePointAnnexure and buildAnnexureSummary group multi-annexure BOQ points with exact paise subtotals and doc links', async () => {
+  const { resolvePointAnnexure, buildAnnexureSummary } = await import('../src/pages/projects/annexure.js');
+  const docs = [
+    { _id: 'doc-a1', kind: 'ANNEXURE', documentKey: 'S1', name: 'Annexure-I_Supply.pdf' },
+    { _id: 'doc-a4', kind: 'ANNEXURE', documentKey: 'ANNEXURE-IV', name: 'Annexure-IV.pdf' },
+  ];
+  const points = [
+    // Legacy project line resolved via S1 prefix in source -> Annexure-I doc
+    { _id: 'p1', code: 'S1-1', source: 'S1 / PDF page 1 / row 2', amount: 15000000, tax: 2700000, executed: 2, rate: 50000, materialCost: 4000000, expenses: 500000 },
+    // Newly imported project line carrying explicit annexure field -> linked to uploaded Annexure-IV doc
+    { _id: 'p2', code: 'S2-1', annexure: 'Annexure-IV', source: 'S2 / PDF page 1 (OCR) / row 1', amount: 20000000, tax: 3600000, executed: 1, rate: 100000, materialCost: 8000000, expenses: 1000000 },
+    { _id: 'p3', code: 'S2-2', annexure: 'Annexure-IV', source: 'S2 / PDF page 2 (OCR) / row 4', amount: 5000000, tax: 900000, executed: 0, rate: 50000, materialCost: 0, expenses: 0 },
+    // Parented material takeoff row must be ignored in BOQ summary counts
+    { _id: 'm1', parent: 'S2-1', code: 'M-1', amount: 100000 },
+  ];
+
+  const first = resolvePointAnnexure(points[0], docs);
+  assert.equal(first.label, 'Annexure-I');
+  assert.equal(first.docId, 'doc-a1');
+
+  const second = resolvePointAnnexure(points[1], docs);
+  assert.equal(second.label, 'Annexure-IV');
+  assert.equal(second.docId, 'doc-a4');
+
+  const groups = buildAnnexureSummary(points, docs);
+  assert.equal(groups.length, 2);
+  const a1 = groups.find(g => g.label === 'Annexure-I');
+  const a4 = groups.find(g => g.label === 'Annexure-IV');
+  assert.equal(a1.count, 1);
+  assert.equal(a1.boqBasicPaise, 15000000);
+  assert.equal(a1.boqTaxPaise, 2700000);
+  assert.equal(a1.executedPaise, 10000000);
+  assert.equal(a1.actualCostPaise, 4500000);
+
+  assert.equal(a4.count, 2);
+  assert.equal(a4.docId, 'doc-a4');
+  assert.equal(a4.boqBasicPaise, 25000000);
+  assert.equal(a4.boqTaxPaise, 4500000);
+  assert.equal(a4.executedPaise, 10000000);
+  assert.equal(a4.actualCostPaise, 9000000);
+});
+
+
 

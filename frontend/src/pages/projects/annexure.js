@@ -151,6 +151,100 @@ export function summarizeProjectScopeParts(points = [], awardBreakdown = []) {
   return SCOPE_ORDER.filter(k => byPart.has(k)).map(k => byPart.get(k));
 }
 
+function cleanDocLabel(raw) {
+  const base = String(raw || '').trim().replace(/\.[^.]+$/, '');
+  const annex = base.match(/(?<![A-Za-z0-9])annexure[\s.:_-]*([ivxl]+|\d+)(?![A-Za-z0-9])/i);
+  if (annex) return 'Annexure-' + annex[1].toUpperCase();
+  return base || 'Main Schedule';
+}
+
+/**
+ * Resolves the Annexure or uploaded source PDF identity for a BOQ point (works for both
+ * newly imported projects carrying `point.annexure` AND existing projects via `S1`/`S2` docs).
+ */
+export function resolvePointAnnexure(point, docs = [], fallbackSourceName = '') {
+  const src = String(point?.source || '').trim();
+  const sMatch = src.match(/^(S\d+)\s*\/\s*/i);
+  const srcKey = sMatch ? sMatch[1].toUpperCase() : '';
+  const docByKey = srcKey
+    ? (docs || []).find(d => String(d.documentKey || '').toUpperCase() === srcKey)
+    : (docs || []).find(d => d.kind === 'ANNEXURE' && String(d.documentKey || '').toUpperCase() === 'DEFAULT');
+
+  if (point?.annexure && String(point.annexure).trim()) {
+    const label = cleanDocLabel(point.annexure);
+    const matchingDoc =
+      docByKey ||
+      (docs || []).find(d => cleanDocLabel(d.name) === label || cleanDocLabel(d.documentKey) === label) ||
+      null;
+    return { key: label.toUpperCase(), label, docId: matchingDoc?._id || null, docName: matchingDoc?.name || '' };
+  }
+
+  if (docByKey) {
+    const label = cleanDocLabel(docByKey.name);
+    return { key: (srcKey || label).toUpperCase(), label, docId: docByKey._id || null, docName: docByKey.name || '' };
+  }
+
+  const fromSrc = src.match(/(?<![A-Za-z0-9])annexure[\s.:_-]*([ivxl]+|\d+)(?![A-Za-z0-9])/i);
+  if (fromSrc) {
+    const label = 'Annexure-' + fromSrc[1].toUpperCase();
+    return { key: label.toUpperCase(), label, docId: null, docName: '' };
+  }
+
+  if (srcKey) {
+    return { key: srcKey, label: `Document ${srcKey}`, docId: null, docName: '' };
+  }
+
+  const singleName = String(fallbackSourceName || '').split(',')[0]?.trim();
+  const label = singleName ? cleanDocLabel(singleName) : 'Main BOQ';
+  return { key: label.toUpperCase(), label, docId: docByKey?._id || null, docName: singleName || '' };
+}
+
+/**
+ * Groups BOQ points by their Annexure / source PDF with accurate basic, tax, executed, and cost sums.
+ */
+export function buildAnnexureSummary(points = [], docs = [], fallbackSourceName = '') {
+  const map = new Map();
+  for (const pt of points || []) {
+    if (pt?.parent) continue;
+    const info = resolvePointAnnexure(pt, docs, fallbackSourceName);
+    if (!map.has(info.key)) {
+      map.set(info.key, {
+        ...info,
+        count: 0,
+        boqBasicPaise: 0,
+        boqTaxPaise: 0,
+        executedPaise: 0,
+        actualCostPaise: 0,
+      });
+    }
+    const bucket = map.get(info.key);
+    if (!bucket.docId && info.docId) {
+      bucket.docId = info.docId;
+      bucket.docName = info.docName;
+    }
+    const amt = Number.isSafeInteger(pt.amount)
+      ? pt.amount
+      : Number.isSafeInteger(pt.boqValue)
+        ? pt.boqValue
+        : Math.round((Number(String(pt.amount || 0).replace(/,/g, '')) || 0) * 100);
+    const tax = Number.isSafeInteger(pt.tax) ? pt.tax : 0;
+    const exec = Number.isSafeInteger(pt.executedValue)
+      ? pt.executedValue
+      : pt.executed != null && pt.rate != null
+        ? linePaise(pt.executed, pt.rate)
+        : 0;
+    const cost = Number.isSafeInteger(pt.actualCost)
+      ? pt.actualCost
+      : (pt.materialCost || 0) + (pt.expenses || 0);
+    bucket.count += 1;
+    bucket.boqBasicPaise += Number.isFinite(amt) ? amt : 0;
+    bucket.boqTaxPaise += Number.isFinite(tax) ? tax : 0;
+    bucket.executedPaise += Number.isFinite(exec) ? exec : 0;
+    bucket.actualCostPaise += Number.isFinite(cost) ? cost : 0;
+  }
+  return [...map.values()];
+}
+
 export function renumberDuplicatePoints(rows) {
   const used = new Set();
   const seen = new Set();

@@ -6,7 +6,7 @@ import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Sear
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
-import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, autoResolveDuplicatePoints, duplicateRowAt, SCOPE_PART_LABELS, summarizeProjectScopeParts } from './annexure.js';
+import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, autoResolveDuplicatePoints, duplicateRowAt, SCOPE_PART_LABELS, summarizeProjectScopeParts, resolvePointAnnexure, buildAnnexureSummary } from './annexure.js';
 import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPreview } from './tenderReview.js';
 import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
@@ -23,7 +23,7 @@ const date=v=>v?String(v).slice(0,10):'—';
 const statuses=['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
 const display=v=>String(v||'').replaceAll('_',' ');
 const modeLabel=m=>m==='SUBCONTRACT'?'Subcontract PO':m==='MIXED'?'Mixed (Own + PO)':'In-House';
-const blank=()=>({point:'',description:'',kind:'WORK',scopePart:'',executionMode:'IN_HOUSE',sku:'',hsnSac:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
+const blank=()=>({point:'',description:'',kind:'WORK',scopePart:'',annexure:'',executionMode:'IN_HOUSE',sku:'',hsnSac:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
 function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();const counts=new Map(),points=new Set(rows.filter(r=>!r.parent).map(r=>key(r.point)));const ref=r=>JSON.stringify([key(r.parent),key(r.point)]);
  for(const [i,r] of rows.entries()){
    if(!key(r.point))continue;
@@ -95,7 +95,7 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{c
  return <>
   <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Govt & private tender contracts, AI material takeoffs, vendor POs, and real-time profit tracking.</p></div><div className="np-row">{can('projects.import')&&<Link to="/projects/new?reader=pdf" className="np-btn np-btn-secondary"><FileText size={17}/> Tender reader</Link>}{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={17}/> New project</Link>}</div></div>
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="Contract value on this page" value={money(rows.reduce((s,p)=>s+effectiveValue(p),0))} detail={'BOQ basic '+money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Cost & profit on this page" value={money(pageCost)} detail={pageBilled>0?`Net billed ${money(pageBilled)} · Margin ${((pageBilled-pageCost)*100/pageBilled).toFixed(1)}%`:'Materials + approved expenses'}/>}</div>
-  <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
+  <div className="np-search"><Search size={18}/><input placeholder="Search project, client, award, or annexure" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
   {error&&<Notice error>{error}</Notice>}
   {loading&&<p role="status">{q?'Searching projects…':'Loading projects…'}</p>}
   <div className="np-project-grid">{rows.map(p=>{const boqGrand=boqTotalPaise(p);const hasAward=Number.isSafeInteger(p.awardValue);const primaryVal=hasAward?p.awardValue:(boqGrand??p.contractValue);const primaryLabel=hasAward?('Award / PO value'+(awardBasisLabel(p.awardTaxBasis)?' ('+awardBasisLabel(p.awardTaxBasis)+')':'')):boqGrand!==null?'Contract value (incl. GST)':'Contract BOQ value';const cost=(p.totalExpense||0)+(p.totalMaterial||0);const profit=(p.totalBilled||0)-cost;return <Link className="np-project-card" key={p._id} to={'/projects/'+p._id}><div className="np-card-top"><span className="np-icon"><FolderKanban size={21}/></span><Status status={p.status}/></div><h2>{p.name}</h2><p>{p.clientName} · {p.awardNo||p.poNo||p.tenderNo}</p><div className="np-card-money">{money(primaryVal)}<span>{primaryLabel}</span></div>{(hasAward||boqGrand!==null)&&<small>BOQ {money(boqGrand??p.contractValue)}{boqGrand!==null?' incl. GST':' excl. GST'}</small>}<div className="np-progress"><span style={{width:Math.min(100,p.contractValue?100*p.totalBilled/p.contractValue:0)+'%'}}/></div><div className="np-card-bottom"><span>Billed {money(p.totalBilled)}{!viewer&&cost>0?` · Cost ${money(cost)}`:''}</span><ArrowUpRight size={17}/></div>{!viewer&&p.totalBilled>0&&<small className={profit>=0?'np-good':'np-danger'}>Profit {money(profit)} ({((profit*100)/p.totalBilled).toFixed(1)}%)</small>}<p><CalendarDays size={13}/> Completion {date(p.completionDate)}</p>{p.bgAlerts?.length>0&&<span className="np-warning">BG expiry: review contract</span>}</Link>;})}</div>
@@ -171,6 +171,8 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    setSidePage({url:URL.createObjectURL(pdf),page,name:pdf.name,point:row.point});
  }
  const [filterSource,setFilterSource]=useState('');
+ const [filterScope,setFilterScope]=useState('');
+ const [filterQuery,setFilterQuery]=useState('');
  function viewSource(row){
    const page=row.source?.match(/(?:PDF )?page\s+(\d+)/i)?.[1];
    const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
@@ -220,7 +222,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      );
      setAllowDistinctKinds(true);
      setAutoRenumbered(renumberedCount);
-     setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');
+     setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');setFilterScope('');setFilterQuery('');
      const method=data.taxMethod||(input.length>1?'SCHEDULE':'GROUP');
      setTaxMethod(method);
      const needsCorrection=draftChecks(draft).some(x=>x.length);
@@ -414,7 +416,48 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  </div>
  {inspection&&<div className="np-panel" tabIndex={-1} ref={boqRef}>
   <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);const prefix=filterSource?filterSource.split(' / ')[0]+'-':'';setR([...rows,{...blank(),point:nextPointCode(rows,prefix),source:filterSource?filterSource+'manual':(inspection.coverage?.[0]?.name?inspection.coverage[0].name+' / manual':'')}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button></div>
-  {inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
+  {(()=>{
+    const docSources=(inspection.sources||[]).filter(s=>s.lines>0||rows.some(r=>r.source?.startsWith(s.id+' / ')));
+    const presentScopes=Object.keys(SCOPE_PART_LABELS).filter(k=>rows.some(r=>r.scopePart===k));
+    const q=filterQuery.trim().toLowerCase();
+    const matchDraft=r=>{
+      if(filterSource&&!r.source?.startsWith(filterSource))return false;
+      if(filterScope&&r.scopePart!==filterScope)return false;
+      if(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q))return false;
+      return true;
+    };
+    const matchedRows=rows.filter(matchDraft);
+    const filteredPaise=matchedRows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
+    const hasFilter=Boolean(filterSource||filterScope||q);
+    return (docSources.length>1||presentScopes.length>0||rows.length>10)&&<div className="tp-filter-bar" aria-label="Filter draft BOQ">
+      {docSources.length>1&&<div className="tp-filter-row">
+        <div className="tp-filter-pills">
+          <button type="button" className={'tp-filter-pill'+(!filterSource?' is-active':'')} onClick={()=>setFilterSource('')}>All documents <small>({rows.length})</small></button>
+          {docSources.map(src=>{
+            const pref=src.id+' / ';
+            const cnt=rows.filter(r=>r.source?.startsWith(pref)).length;
+            const sub=rows.filter(r=>!r.parent&&r.source?.startsWith(pref)).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
+            return <button type="button" key={src.id} className={'tp-filter-pill'+(filterSource===pref?' is-active':'')} onClick={()=>setFilterSource(filterSource===pref?'':pref)}>
+              {src.name.replace(/\.[^.]+$/,'')} <small>({cnt} · {money(sub)})</small>
+            </button>;
+          })}
+        </div>
+      </div>}
+      <div className="tp-filter-row">
+        {presentScopes.length>0&&<div className="tp-filter-pills">
+          <button type="button" className={'tp-filter-pill'+(!filterScope?' is-active':'')} onClick={()=>setFilterScope('')}>All scopes</button>
+          {presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(filterScope===k?' is-active':'')} onClick={()=>setFilterScope(filterScope===k?'':k)}>
+            {SCOPE_PART_LABELS[k]} <small>({rows.filter(r=>r.scopePart===k).length})</small>
+          </button>)}
+        </div>}
+        <input className="tp-filter-search" aria-label="Search BOQ rows" placeholder="Search point, description, annexure…" value={filterQuery} onChange={e=>setFilterQuery(e.target.value)}/>
+      </div>
+      {hasFilter&&<div className="tp-filter-summary">
+        <span>Showing <b>{matchedRows.length}</b> of {rows.length} rows · Filtered subtotal <b>{money(filteredPaise)}</b></span>
+        <button type="button" className="tp-source-link" onClick={()=>{setFilterSource('');setFilterScope('');setFilterQuery('');}}>Clear filters</button>
+      </div>}
+    </div>;
+  })()}
   {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}
   <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>
   {duplicatePointCount>0&&<div className="tp-rounding">
@@ -439,12 +482,13 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
   </aside>}
   <div className="np-table-scroll"><table className="tp-essential-table"><thead><tr>{essentialColumns.map(([k,l])=><th key={k}>{l}</th>)}<th>Review</th></tr></thead><tbody>{rows.map((r,i)=>{
    const errors=[...checks[i],...(review?.rows[i]?.errors||[])];
-   if(onlyBlocked&&!errors.length||filterSource&&!r.source?.startsWith(filterSource))return null;
+   const q=filterQuery.trim().toLowerCase();
+   if(onlyBlocked&&!errors.length||filterSource&&!r.source?.startsWith(filterSource)||filterScope&&r.scopePart!==filterScope||(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q)))return null;
    const update=(key,value)=>setR(rows.map((x,j)=>j===i?editDraft(x,key,value):x));
    return <tr key={i}>{essentialColumns.map(([k])=><td key={k}>
       {k==='point'&&<small className="tp-row-no">Row {i+1}</small>}{k==='description'?<textarea rows={3} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
     <td>
-     <small className="tp-row-no">{r.source}</small>
+     <small className="tp-row-no">{r.annexure?`${r.annexure} · `:''}{r.source}</small>
      {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span>New {review.rows[i].create?.type}</span>:<span className="np-good">Check source</span>}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>viewSource(r)}>Open source page</button>}
      {r.scanConflict&&<div className="tp-evidence">
@@ -463,6 +507,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      <LineDetails>{()=><>
       {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
       <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
+      {!r.parent&&<Input label="Annexure (optional)" aria-label={'annexure row '+(i+1)} value={r.annexure} placeholder="e.g. Annexure-IV" onChange={v=>update('annexure',v)}/>}
       {!r.parent&&<Field label="Scope part (optional)"><select aria-label={'scope part row '+(i+1)} value={r.scopePart||''} onChange={e=>update('scopePart',e.target.value)}><option value="">Not tagged</option>{Object.entries(SCOPE_PART_LABELS).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></Field>}
       {!r.parent&&<Field label="Execution mode"><select aria-label={'execution mode row '+(i+1)} value={r.executionMode||'IN_HOUSE'} onChange={e=>update('executionMode',e.target.value)}><option value="IN_HOUSE">In-House (Own raw materials)</option><option value="SUBCONTRACT">Subcontract (Vendor PO)</option><option value="MIXED">Mixed (Own + Vendor PO)</option></select></Field>}
       {columns.filter(([k])=>['sku','hsnSac','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
@@ -482,11 +527,35 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  </fieldset>{!inspection&&error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
 }
 
-const docKinds=['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
-function Documents({id,docs,canManage,closed,run}){const {can}=useAuth();const [kind,setKind]=useState(canManage?'PO':'EXPENSE_EVIDENCE'),[file,setFile]=useState(null),[d,setD]=useState({}),[error,setError]=useState(''),[busy,setBusy]=useState(false);const change=(k,v)=>setD(x=>({...x,[k]:v}));async function send(){setBusy(true);setError('');try{const fd=new FormData();fd.append('file',file);fd.append('payload',JSON.stringify({...d,kind}));await upload('/projects/'+id+'/documents',fd,undefined,{silent:true});setFile(null);await run();}catch(e){setError(err(e));}finally{setBusy(false);}}
- return <div className="np-panel"><h2>Contract and technical documents</h2><p>Approved versions are the execution reference. The original annexure and every superseded revision stay attached.</p>
- {!closed&&can('projects.update')&&<div className="np-fields"><Field label="Document type"><select value={kind} onChange={e=>setKind(e.target.value)}>{docKinds.filter(k=>canManage||k.endsWith('_EVIDENCE')).map(k=><option key={k} value={k}>{display(k)}</option>)}</select></Field><Field label="File"><input type="file" accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg" onChange={e=>setFile(e.target.files[0])}/></Field><Input label="Document identity (same for revisions; required for GTP/drawing)" value={d.clientReference} onChange={v=>change('clientReference',v)}/>{kind==='BG'&&[['bgNumber','BG no.'],['bank','Bank'],['bgValue','BG value (INR)'],['validityDate','Validity date','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={d[k]} onChange={v=>change(k,v)}/>)}<Button disabled={!file||busy} onClick={send}>Upload revision</Button></div>}
- {error&&<Notice error>{error}</Notice>}<div className="np-docs">{docs.map(d=><div className="np-doc" key={d._id}><div className="np-icon"><FileText size={19}/></div><div><strong>{display(d.kind)} · {d.documentKey&&d.documentKey!=="DEFAULT"?d.documentKey+" · ":""}Rev {d.revision}</strong><p>{d.name}</p>{d.kind==='BG'&&<small>{d.bank} · {money(d.bgValue)} · expiry {date(d.validityDate)}</small>}</div><Status status={d.status}/><Button secondary onClick={()=>download('/projects/'+id+'/documents/'+d._id+'/download',d.name).catch(e=>setError(err(e)))}><Download size={16}/></Button>{!closed&&canManage&&can('projects.update')&&['DRAFT','REVISE'].includes(d.status)&&<Button secondary onClick={()=>run('/documents/'+d._id+'/submit',{})}>Submit</Button>}{!closed&&can('projects.approve')&&d.status==='SUBMITTED'&&<><Button onClick={()=>run('/documents/'+d._id+'/decision',{action:'APPROVE'})}>Approve</Button><Button secondary onClick={()=>run('/documents/'+d._id+'/decision',{action:'REVISE'})}>Revise</Button></>}</div>)}</div></div>;
+const docKinds=['ANNEXURE','AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
+const docFilters=[
+  ['ALL','All documents',()=>true],
+  ['ANNEXURES','Annexures & Tender PDFs',d=>['ANNEXURE','TENDER_SOURCE','FREE_SUPPLY'].includes(d.kind)],
+  ['CONTRACT','Award, PO, BG & Agreement',d=>['AWARD','PO','BG','AGREEMENT'].includes(d.kind)],
+  ['TECH','GTP & Drawings',d=>['GTP','DRAWING'].includes(d.kind)],
+  ['TESTING','Testing & Completion',d=>['TESTING','COMMISSIONING','COMPLETION_CERTIFICATE'].includes(d.kind)],
+  ['EVIDENCE','Expense & Payment Evidence',d=>['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(d.kind)],
+];
+function Documents({id,docs,canManage,closed,run}){const {can}=useAuth();const [kind,setKind]=useState(canManage?'ANNEXURE':'EXPENSE_EVIDENCE'),[docFilter,setDocFilter]=useState('ALL'),[docSearch,setDocSearch]=useState(''),[file,setFile]=useState(null),[d,setD]=useState({}),[error,setError]=useState(''),[busy,setBusy]=useState(false);const change=(k,v)=>setD(x=>({...x,[k]:v}));async function send(){setBusy(true);setError('');try{const fd=new FormData();fd.append('file',file);fd.append('payload',JSON.stringify({...d,kind}));await upload('/projects/'+id+'/documents',fd,undefined,{silent:true});setFile(null);setD({});await run();}catch(e){setError(err(e));}finally{setBusy(false);}}
+ const activeFilter=docFilters.find(([k])=>k===docFilter)||docFilters[0];
+ const q=docSearch.trim().toLowerCase();
+ const visibleDocs=(docs||[]).filter(doc=>activeFilter[2](doc)&&(!q||`${doc.name||''} ${doc.kind||''} ${doc.documentKey||''} ${doc.clientReference||''}`.toLowerCase().includes(q)));
+ return <div className="np-panel"><h2>Contract, annexure and technical documents</h2><p>Upload additional Annexure PDFs, Awards, POs, GTPs, Drawings, and evidence. Every original annexure and revision stays versioned and searchable.</p>
+ {!closed&&can('projects.update')&&<div className="np-fields"><Field label="Document type"><select value={kind} onChange={e=>setKind(e.target.value)}>{docKinds.filter(k=>canManage||k.endsWith('_EVIDENCE')).map(k=><option key={k} value={k}>{display(k)}</option>)}</select></Field><Field label="File"><input type="file" accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg" onChange={e=>setFile(e.target.files[0])}/></Field><Input label="Annexure / document identity (e.g. Annexure-I, Annexure-III)" value={d.clientReference} onChange={v=>change('clientReference',v)}/>{kind==='BG'&&[['bgNumber','BG no.'],['bank','Bank'],['bgValue','BG value (INR)'],['validityDate','Validity date','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={d[k]} onChange={v=>change(k,v)}/>)}<Button disabled={!file||busy} onClick={send}>Upload revision</Button></div>}
+ {error&&<Notice error>{error}</Notice>}
+ {(docs||[]).length>0&&<div className="tp-filter-bar" aria-label="Filter project documents">
+  <div className="tp-filter-row">
+   <div className="tp-filter-pills">
+    {docFilters.map(([key,label,fn])=>{
+      const cnt=(docs||[]).filter(fn).length;
+      if(key!=='ALL'&&!cnt)return null;
+      return <button type="button" key={key} className={'tp-filter-pill'+(docFilter===key?' is-active':'')} onClick={()=>setDocFilter(key)}>{label} <small>({cnt})</small></button>;
+    })}
+   </div>
+   <input className="tp-filter-search" aria-label="Search documents" placeholder="Search annexure or file name…" value={docSearch} onChange={e=>setDocSearch(e.target.value)}/>
+  </div>
+ </div>}
+ <div className="np-docs">{visibleDocs.map(d=><div className="np-doc" key={d._id}><div className="np-icon"><FileText size={19}/></div><div><strong>{display(d.kind)} · {d.documentKey&&d.documentKey!=="DEFAULT"?d.documentKey+" · ":""}Rev {d.revision}</strong><p>{d.name}</p>{d.kind==='BG'&&<small>{d.bank} · {money(d.bgValue)} · expiry {date(d.validityDate)}</small>}</div><Status status={d.status}/><Button secondary onClick={()=>download('/projects/'+id+'/documents/'+d._id+'/download',d.name).catch(e=>setError(err(e)))}><Download size={16}/></Button>{!closed&&canManage&&can('projects.update')&&['DRAFT','REVISE'].includes(d.status)&&<Button secondary onClick={()=>run('/documents/'+d._id+'/submit',{})}>Submit</Button>}{!closed&&can('projects.approve')&&d.status==='SUBMITTED'&&<><Button onClick={()=>run('/documents/'+d._id+'/decision',{action:'APPROVE'})}>Approve</Button><Button secondary onClick={()=>run('/documents/'+d._id+'/decision',{action:'REVISE'})}>Revise</Button></>}</div>)}</div>{!visibleDocs.length&&(docs||[]).length>0&&<p style={{color:'var(--np-muted)'}}>No documents match this filter.</p>}</div>;
 }
 const actionLabels={HEADER:'Update contract award details',VIEWER:'Assign or remove client viewer',STATUS:'Advance project stage',ASSIGN:'Assign point manager',BUDGET:'Set point cost budget',EXECUTION_MODE:'Set line execution mode (In-House / Subcontract)',POLICY:'Approval policy',MATERIAL_PLAN:'Request material takeoff',EXCESS:'Request excess approval',ISSUE:'Issue material (MIS)',EXECUTION:'Record executed quantity',EXPENSE:'Record project expense',PAYMENT:'Record money flow',RA_BILL:'Prepare RA / final bill',REVISION:'Request BOQ revision',CLOSE:'Request final closure'};
 function ActionForm({p,docs,canManage,run,busy}){
@@ -542,11 +611,31 @@ function AccountingHandoff({event,project,run,busy}){
  <Button disabled={busy||!form.confirmed||(mode==='invoice'?!form.invoice:mode==='journal'?!form.journal:!form.cashAccount||!form.counterAccount)} onClick={()=>run('/events/'+event._id+'/accounting',form)}>{mode==='draft'?'Create accounting draft':'Reconcile accounting record'}</Button></details>;
 }
 
-function ProjectProfitPanel({id,fin,closed,canCreatePo}){
+function ProjectProfitPanel({id,fin,docs,sourceName,closed,canCreatePo}){
+ const [profitAnnex,setProfitAnnex]=useState('');
+ const [profitScope,setProfitScope]=useState('');
+ const [profitQ,setProfitQ]=useState('');
+ const allPts=useMemo(()=>fin?.pointFinancials||[],[fin]);
+ const annexGroups=useMemo(()=>buildAnnexureSummary(allPts,docs,sourceName),[allPts,docs,sourceName]);
+ const presentScopes=useMemo(()=>Object.keys(SCOPE_PART_LABELS).filter(k=>allPts.some(pt=>pt.scopePart===k)),[allPts]);
+ const filteredPts=useMemo(()=>{
+  const q=profitQ.trim().toLowerCase();
+  return allPts.filter(pt=>{
+   if(profitAnnex&&resolvePointAnnexure(pt,docs,sourceName).key!==profitAnnex)return false;
+   if(profitScope&&pt.scopePart!==profitScope)return false;
+   if(q&&!`${pt.code||''} ${pt.description||''} ${pt.annexure||''} ${pt.preferredVendor||''}`.toLowerCase().includes(q))return false;
+   return true;
+  });
+ },[allPts,docs,sourceName,profitAnnex,profitScope,profitQ]);
  if(!fin)return null;
  const base=Math.max(1,fin.boqBasic,fin.actualCost+fin.poOpenCommitment);
  const pct=v=>Math.max(0,Math.min(100,(v/base)*100)).toFixed(1)+'%';
  const marginSeg=Math.max(0,fin.boqBasic-fin.materialCost-fin.expenses-fin.poOpenCommitment);
+ const hasFilter=Boolean(profitAnnex||profitScope||profitQ.trim());
+ const filtBoq=filteredPts.reduce((s,pt)=>s+(pt.boqValue||0),0);
+ const filtExec=filteredPts.reduce((s,pt)=>s+(pt.executedValue||0),0);
+ const filtCost=filteredPts.reduce((s,pt)=>s+(pt.actualCost||0),0);
+ const filtPo=filteredPts.reduce((s,pt)=>s+(pt.poCommitted||0),0);
  return <div className="np-panel">
   <div className="np-head-small">
    <div>
@@ -583,11 +672,34 @@ function ProjectProfitPanel({id,fin,closed,canCreatePo}){
    </div>
   </div>
   <h3>Line-by-line profitability & outsourcing</h3>
+  {(annexGroups.length>1||presentScopes.length>0||allPts.length>10)&&<div className="tp-filter-bar" aria-label="Filter profitability by annexure">
+   {annexGroups.length>1&&<div className="tp-filter-row">
+    <div className="tp-filter-pills">
+     <button type="button" className={'tp-filter-pill'+(!profitAnnex?' is-active':'')} onClick={()=>setProfitAnnex('')}>All annexures <small>({allPts.length})</small></button>
+     {annexGroups.map(g=><button type="button" key={g.key} className={'tp-filter-pill'+(profitAnnex===g.key?' is-active':'')} onClick={()=>setProfitAnnex(profitAnnex===g.key?'':g.key)}>
+      {g.label} <small>({g.count} · {money(g.boqBasicPaise)})</small>
+     </button>)}
+    </div>
+   </div>}
+   <div className="tp-filter-row">
+    {presentScopes.length>0&&<div className="tp-filter-pills">
+     <button type="button" className={'tp-filter-pill'+(!profitScope?' is-active':'')} onClick={()=>setProfitScope('')}>All scopes</button>
+     {presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(profitScope===k?' is-active':'')} onClick={()=>setProfitScope(profitScope===k?'':k)}>
+      {SCOPE_PART_LABELS[k]} <small>({allPts.filter(pt=>pt.scopePart===k).length})</small>
+     </button>)}
+    </div>}
+    <input className="tp-filter-search" aria-label="Search profitability points" placeholder="Search point, description, vendor…" value={profitQ} onChange={e=>setProfitQ(e.target.value)}/>
+   </div>
+   {hasFilter&&<div className="tp-filter-summary">
+    <span>Filtered ({filteredPts.length} of {allPts.length}): BOQ <b>{money(filtBoq)}</b> · Executed <b>{money(filtExec)}</b> · Cost <b>{money(filtCost)}</b> · Vendor POs <b>{money(filtPo)}</b></span>
+    <button type="button" className="tp-source-link" onClick={()=>{setProfitAnnex('');setProfitScope('');setProfitQ('');}}>Clear filters</button>
+   </div>}
+  </div>}
   <div className="np-table-scroll">
    <table>
     <thead><tr><th>BOQ Point</th><th>Execution Mode</th><th>BOQ Value</th><th>Executed Value</th><th>Actual Cost</th><th>Vendor POs</th><th>Profit on Executed</th><th>Margin</th>{!closed&&canCreatePo&&<th>Procurement</th>}</tr></thead>
-    <tbody>{(fin.pointFinancials||[]).map(pt=><tr key={pt.pointId}>
-     <td><strong>{pt.code}</strong><p>{pt.description.slice(0,110)}</p>{pt.preferredVendor&&<small>Vendor: {pt.preferredVendor}</small>}</td>
+    <tbody>{filteredPts.map(pt=>{const ax=resolvePointAnnexure(pt,docs,sourceName);return <tr key={pt.pointId}>
+     <td><div className="np-row" style={{justifyContent:'flex-start',gap:6}}><strong>{pt.code}</strong>{annexGroups.length>1&&<span className="tp-annex-badge">{ax.label}</span>}{pt.scopePart&&<span className={'tp-scope-badge tp-scope-'+pt.scopePart.toLowerCase()}>{SCOPE_PART_LABELS[pt.scopePart]||pt.scopePart}</span>}</div><p>{pt.description.slice(0,110)}</p>{pt.preferredVendor&&<small>Vendor: {pt.preferredVendor}</small>}</td>
      <td><span className={'np-status np-'+String(pt.executionMode).toLowerCase()}>{modeLabel(pt.executionMode)}</span></td>
      <td>{money(pt.boqValue)}</td>
      <td>{money(pt.executedValue)}</td>
@@ -596,18 +708,37 @@ function ProjectProfitPanel({id,fin,closed,canCreatePo}){
      <td className={pt.profitOnExecuted>=0?'np-good':'np-danger'}>{money(pt.profitOnExecuted)}</td>
      <td>{pt.marginPct!==null?<span className={pt.marginPct>=0?'np-good':'np-danger'}>{pt.marginPct}%</span>:'—'}</td>
      {!closed&&canCreatePo&&<td><div className="np-point-actions"><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/service-orders/new?project=${id}&point=${pt.pointId}`}>Service PO</Link><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/orders/new?project=${id}&point=${pt.pointId}`}>Material PO</Link></div></td>}
-    </tr>)}</tbody>
+    </tr>;})}</tbody>
    </table>
   </div>
  </div>;
 }
 
-function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data,error,refresh}=useList('/projects/'+id,{page}),[tab,setTab]=useState('boq'),[busy,setBusy]=useState(false),[actionError,setActionError]=useState(''),{can}=useAuth();const p=data?.project;
+function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data,error,refresh}=useList('/projects/'+id,{page}),[tab,setTab]=useState('boq'),[busy,setBusy]=useState(false),[actionError,setActionError]=useState(''),[boqAnnex,setBoqAnnex]=useState(''),[boqScope,setBoqScope]=useState(''),[boqQuery,setBoqQuery]=useState(''),{can}=useAuth();const p=data?.project;
+ const allPoints=useMemo(()=>p?.points||[],[p]);
+ const docsList=useMemo(()=>data?.docs||[],[data]);
+ const annexSummary=useMemo(()=>buildAnnexureSummary(allPoints,docsList,p?.sourceName||''),[allPoints,docsList,p]);
+ const filteredPoints=useMemo(()=>{
+  const q=boqQuery.trim().toLowerCase();
+  return allPoints.filter(x=>{
+   if(boqAnnex&&resolvePointAnnexure(x,docsList,p?.sourceName||'').key!==boqAnnex)return false;
+   if(boqScope&&x.scopePart!==boqScope)return false;
+   if(q&&!`${x.code||''} ${x.description||''} ${x.sku||''} ${x.annexure||''} ${x.source||''}`.toLowerCase().includes(q))return false;
+   return true;
+  });
+ },[allPoints,docsList,p,boqAnnex,boqScope,boqQuery]);
  async function run(path,body){if(!path){refresh();return true;}setBusy(true);setActionError('');try{await post('/projects/'+id+path,body,{silent:true});refresh();return true;}catch(e){setActionError(err(e));return false;}finally{setBusy(false);}}
  if(error&&!p)return <Notice error>{error}</Notice>;if(!p)return <p>Loading project…</p>;
  const metrics=progressFigures(p);
  const boqGrand=boqTotalPaise(p), unattached=unattachedScopePaise(p);
  const scopeParts=summarizeProjectScopeParts(p.points,p.awardBreakdown);
+ const presentScopes=Object.keys(SCOPE_PART_LABELS).filter(k=>allPoints.some(x=>x.scopePart===k));
+ const activeAnnexObj=boqAnnex?annexSummary.find(g=>g.key===boqAnnex):null;
+ const hasBoqFilter=Boolean(boqAnnex||boqScope||boqQuery.trim());
+ const filtBasic=filteredPoints.reduce((s,x)=>s+(x.amount||0),0);
+ const filtTax=filteredPoints.reduce((s,x)=>s+(Number.isSafeInteger(x.tax)?x.tax:0),0);
+ const filtExec=filteredPoints.reduce((s,x)=>s+linePaise(x.executed,x.rate),0);
+ const filtCost=filteredPoints.reduce((s,x)=>s+(x.materialCost||0)+(x.expenses||0),0);
  const viewer=data.viewer===true,closed=p.status==='CLOSED',fin=data.financials,executed=p.points.reduce((s,x)=>s+linePaise(x.executed,x.rate),0),budget=p.points.reduce((s,x)=>s+x.budget,0),actual=p.totalMaterial+p.totalExpense,plannedCount=p.points.filter(x=>(x.materials||[]).length).length,issuedCount=p.points.filter(x=>(x.materials||[]).length&&(x.materials||[]).every(m=>m.issued>=m.planned)).length;
  return <>
  <Link className="np-back" to="/projects"><ChevronLeft size={17}/> All projects</Link>
@@ -617,8 +748,8 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  <div className="np-tabs" role="tablist">{[['boq','BOQ & materials'],...(!viewer?[['profit','Profit & costing']]:[]),['docs','Documents'],['actions','Actions'],...(can('purchase.read')?[['purchases','Purchase orders']]:[]),['activity','Activity & approvals'],['money','Money flow'],...(!viewer?[['trail','Handovers & mail']]:[])].filter(([k])=>!viewer||['boq','docs'].includes(k)).map(([k,l])=><button type="button" role="tab" aria-selected={tab===k} key={k} onClick={()=>setTab(k)}>{l}</button>)}</div>
  {actionError&&<Notice error>{actionError}</Notice>}{closed&&<Notice>Project is closed. All entries and documents are read-only.</Notice>}
  {!viewer&&pendingDocuments(p.status,data.docs).length>0&&<Notice>Awaiting approval before the next stage · {pendingDocuments(p.status,data.docs).map(display).join(' · ')}</Notice>}
- {tab==='boq'&&<div className="np-panel"><div className="np-head-small"><div><h2>BOQ points</h2><p>Manage in-house raw material takeoffs (via Groq AI or Store items) and raise vendor POs for subcontracted lines.</p></div></div>{!viewer&&!closed&&can('projects.update')&&<AiMaterialTakeoff projectId={id} points={p.points} status={p.status} onApplied={refresh}/>}<div className="np-table-scroll"><table><thead><tr><th>Point / activity</th><th>Master SKU</th><th>BOQ qty</th><th>Unit</th><th>Rate</th><th>BOQ value</th><th>Executed / billed</th><th>Executed value</th>{!viewer&&<th>Budget / actual</th>}</tr></thead><tbody>{p.points.map(x=><tr key={x._id}><td><div className="np-row" style={{justifyContent:'flex-start',gap:7}}><strong>{x.code}</strong>{x.scopePart&&<span className={'tp-scope-badge tp-scope-'+x.scopePart.toLowerCase()}>{SCOPE_PART_LABELS[x.scopePart]||x.scopePart}</span>}{!viewer&&<span className={'np-status np-'+String(x.executionMode||'IN_HOUSE').toLowerCase()}>{modeLabel(x.executionMode)}</span>}</div><p>{x.description}</p><small>{x.source}{!viewer&&x.preferredVendor?` · Vendor: ${x.preferredVendor}`:''}</small>{(x.materials||[]).length?<details><summary><Package size={14}/> {(x.materials||[]).length} material lines</summary>{(x.materials||[]).map(m=><p key={m.item}><b>{m.sku}</b> {m.name}: {qty(m.issued)} / {qty(m.planned)} {m.uom}{m.approvedLimit>m.planned?' · approved limit '+qty(m.approvedLimit):''}</p>)}</details>:<small style={{display:'block'}}>No approved material takeoff</small>}{!viewer&&!closed&&can('purchase.create')&&<div className="np-point-actions"><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/service-orders/new?project=${id}&point=${x._id}`}>Service PO</Link><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/orders/new?project=${id}&point=${x._id}`}>Material PO</Link></div>}</td><td>{x.sku}{x.hsnSac&&<small className="tp-row-no">HSN {x.hsnSac}</small>}</td><td>{qty(x.quantity)}</td><td>{x.uom}</td><td>{money(x.rate*100)}</td><td>{money(x.amount)}</td><td>{qty(x.executed)} / {qty(x.billed)}</td><td>{money(linePaise(x.executed,x.rate))}</td>{!viewer&&<td>{money(x.budget)} / {money(x.materialCost+x.expenses)}</td>}</tr>)}</tbody></table></div></div>}
- {tab==='profit'&&!viewer&&<ProjectProfitPanel id={id} fin={fin} closed={closed} canCreatePo={can('purchase.create')}/>}
+ {tab==='boq'&&<div className="np-panel"><div className="np-head-small"><div><h2>BOQ points</h2><p>Filter by uploaded Annexure PDF or scope part, manage raw material takeoffs (Groq AI / Store), and raise vendor POs.</p></div>{!viewer&&!closed&&can('projects.update')&&<Button secondary onClick={()=>setTab('docs')}><FileText size={15}/> Upload / view Annexure PDFs</Button>}</div>{!viewer&&!closed&&can('projects.update')&&<AiMaterialTakeoff projectId={id} points={p.points} status={p.status} onApplied={refresh}/>}<div className="tp-filter-bar" aria-label="Filter BOQ by annexure and scope">{annexSummary.length>0&&<div className="tp-filter-row"><div className="tp-filter-pills"><button type="button" className={'tp-filter-pill'+(!boqAnnex?' is-active':'')} onClick={()=>setBoqAnnex('')}>All annexures <small>({allPoints.length})</small></button>{annexSummary.map(g=><button type="button" key={g.key} className={'tp-filter-pill'+(boqAnnex===g.key?' is-active':'')} onClick={()=>setBoqAnnex(boqAnnex===g.key?'':g.key)}>{g.label} <small>({g.count} · {money(g.boqBasicPaise)})</small></button>)}</div>{activeAnnexObj?.docId&&<Button secondary onClick={()=>download('/projects/'+id+'/documents/'+activeAnnexObj.docId+'/download',activeAnnexObj.docName||activeAnnexObj.label+'.pdf').catch(e=>setActionError(err(e)))}><Download size={14}/> {activeAnnexObj.label} PDF</Button>}</div>}<div className="tp-filter-row">{presentScopes.length>0&&<div className="tp-filter-pills"><button type="button" className={'tp-filter-pill'+(!boqScope?' is-active':'')} onClick={()=>setBoqScope('')}>All scopes</button>{presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(boqScope===k?' is-active':'')} onClick={()=>setBoqScope(boqScope===k?'':k)}>{SCOPE_PART_LABELS[k]} <small>({allPoints.filter(x=>x.scopePart===k).length})</small></button>)}</div>}<input className="tp-filter-search" aria-label="Search BOQ points" placeholder="Search point, description, SKU, annexure…" value={boqQuery} onChange={e=>setBoqQuery(e.target.value)}/></div>{hasBoqFilter&&<div className="tp-filter-summary"><span>Showing <b>{filteredPoints.length}</b> of {allPoints.length} lines · BOQ basic <b>{money(filtBasic)}</b>{filtTax>0?<> · GST <b>{money(filtTax)}</b> · Total <b>{money(filtBasic+filtTax)}</b></>:null} · Executed <b>{money(filtExec)}</b>{!viewer?<> · Cost <b>{money(filtCost)}</b></>:null}</span><button type="button" className="tp-source-link" onClick={()=>{setBoqAnnex('');setBoqScope('');setBoqQuery('');}}>Clear filters</button></div>}</div><div className="np-table-scroll"><table><thead><tr><th>Point / activity</th><th>Master SKU</th><th>BOQ qty</th><th>Unit</th><th>Rate</th><th>BOQ value</th><th>Executed / billed</th><th>Executed value</th>{!viewer&&<th>Budget / actual</th>}</tr></thead><tbody>{filteredPoints.map(x=>{const ax=resolvePointAnnexure(x,docsList,p.sourceName||'');return <tr key={x._id}><td><div className="np-row" style={{justifyContent:'flex-start',gap:7}}><strong>{x.code}</strong>{(annexSummary.length>1||x.annexure)&&<span className="tp-annex-badge">{ax.label}</span>}{x.scopePart&&<span className={'tp-scope-badge tp-scope-'+x.scopePart.toLowerCase()}>{SCOPE_PART_LABELS[x.scopePart]||x.scopePart}</span>}{!viewer&&<span className={'np-status np-'+String(x.executionMode||'IN_HOUSE').toLowerCase()}>{modeLabel(x.executionMode)}</span>}</div><p>{x.description}</p><small>{x.source}{!viewer&&x.preferredVendor?` · Vendor: ${x.preferredVendor}`:''}</small>{(x.materials||[]).length?<details><summary><Package size={14}/> {(x.materials||[]).length} material lines</summary>{(x.materials||[]).map(m=><p key={m.item}><b>{m.sku}</b> {m.name}: {qty(m.issued)} / {qty(m.planned)} {m.uom}{m.approvedLimit>m.planned?' · approved limit '+qty(m.approvedLimit):''}</p>)}</details>:<small style={{display:'block'}}>No approved material takeoff</small>}{!viewer&&!closed&&can('purchase.create')&&<div className="np-point-actions"><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/service-orders/new?project=${id}&point=${x._id}`}>Service PO</Link><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/orders/new?project=${id}&point=${x._id}`}>Material PO</Link></div>}</td><td>{x.sku}{x.hsnSac&&<small className="tp-row-no">HSN {x.hsnSac}</small>}</td><td>{qty(x.quantity)}</td><td>{x.uom}</td><td>{money(x.rate*100)}</td><td>{money(x.amount)}</td><td>{qty(x.executed)} / {qty(x.billed)}</td><td>{money(linePaise(x.executed,x.rate))}</td>{!viewer&&<td>{money(x.budget)} / {money(x.materialCost+x.expenses)}</td>}</tr>;})}</tbody></table>{!filteredPoints.length&&<p style={{color:'var(--np-muted)',padding:'14px 4px'}}>No BOQ points match the selected annexure/scope filter.</p>}</div></div>}
+ {tab==='profit'&&!viewer&&<ProjectProfitPanel id={id} fin={fin} docs={docsList} sourceName={p.sourceName||''} closed={closed} canCreatePo={can('purchase.create')}/>}
  {tab==='purchases'&&<div className="np-panel"><div className="np-head-small"><div><h2>Project purchase orders</h2><p>Vendor commitments, receipts and billing status. Actual costs remain based on stock issues and approved expenses.</p></div>{!closed&&can('purchase.create')&&<div className="flex flex-wrap gap-2"><Link className="np-btn np-btn-primary" to={'/purchase/orders/new?project='+id}>New material PO</Link><Link className="np-btn np-btn-secondary" to={'/purchase/service-orders/new?project='+id}>New service PO</Link></div>}</div>{data.purchaseTruncated&&<Notice>Showing the latest 500 orders. Use the purchase register for older orders.</Notice>}<div className="np-table-scroll"><table><thead><tr><th>PO / supplier</th><th>BOQ point</th><th>Type</th><th>Status</th><th>Receipt</th><th>Billing</th><th>Total incl. tax</th></tr></thead><tbody>{(data.purchaseOrders||[]).map(po=><tr key={po._id}><td><Link to={'/purchase/orders/'+po._id}>{po.number}</Link><p>{po.supplier?.name}</p></td><td>{po.projectPointCode||'Project-wide'}</td><td>{po.poType}</td><td><Status status={po.status}/></td><td>{display(po.receiptStatus)}</td><td>{display(po.billingStatus)}</td><td>{money(Math.round(po.grandTotal*100))}</td></tr>)}</tbody></table></div>{!data.purchaseOrders?.length&&<p>No linked vendor purchase orders yet.</p>}{data.pendingPurchaseBills?.length>0&&<Notice>{data.pendingPurchaseBills.length} posted vendor bill(s) await project expense allocation/approval. Supplier payments are already pulled from Accounts; book the approved expense once using its existing bill.</Notice>}</div>}
  {tab==='docs'&&<Documents id={id} docs={data.docs} canManage={data.canManage} closed={closed} run={run}/>}
  {tab==='actions'&&(!closed?<ActionForm p={p} docs={data.docs} canManage={data.canManage} run={run} busy={busy}/>:<Notice>Closed project cannot be changed.</Notice>)}

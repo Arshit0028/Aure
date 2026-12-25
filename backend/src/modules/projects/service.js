@@ -145,7 +145,7 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(new Set(related.map(m=>m.id)).size!==related.length)throw badRequest('Repeated material identity under point '+r.point+'. Consolidate quantities explicitly.');
     const materials=related.map(m=>({item:m.id,sku:m.sku,name:m.description,uom:m.uom,planned:m.quantity,source:m.source}));
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
-    return {code:r.point,description:r.description,kind:r.kind,...(r.scopePart?{scopePart:r.scopePart}:{}),executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
+    return {code:r.point,description:r.description,kind:r.kind,...(r.scopePart?{scopePart:r.scopePart}:{}),...(r.annexure?{annexure:r.annexure}:{}),executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
   const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){
@@ -211,6 +211,9 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
       pointId:String(x._id),
       code:x.code,
       description:x.description,
+      annexure:x.annexure||'',
+      scopePart:x.scopePart||'',
+      source:x.source||'',
       executionMode:mode,
       preferredVendor:x.preferredVendor||'',
       subcontractBudget:x.subcontractBudget||0,
@@ -264,8 +267,8 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
 export async function listProjects(plant,query,actor){
   const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=Math.min(100,Math.max(1,Math.floor(Number(query.limit)||30)));
   const condition={plant,...(!internal(actor)?{viewers:actor._id}:{})};
-  if(typeof query.q==='string'&&query.q.trim()){const rx=new RegExp(query.q.trim().slice(0,100).replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');condition.$or=[{name:rx},{number:rx},{clientName:rx},{awardNo:rx},{poNo:rx},{tenderNo:rx}];}
-  const publicFields='number name clientName tenderNo awardNo poNo site status completionDate contractValue contractTax taxComplete awardValue awardTaxBasis totalBilled';
+  if(typeof query.q==='string'&&query.q.trim()){const rx=new RegExp(query.q.trim().slice(0,100).replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');condition.$or=[{name:rx},{number:rx},{clientName:rx},{awardNo:rx},{poNo:rx},{tenderNo:rx},{schedule:rx},{sourceName:rx}];}
+  const publicFields='number name clientName tenderNo awardNo poNo schedule sourceName site status completionDate contractValue contractTax taxComplete awardValue awardTaxBasis totalBilled';
   const fields=!internal(actor) ? publicFields : query.view==='cards'
     ? publicFields+' totalMaterial totalExpense' : '-points -approvalMatrix -viewers';
   const [rows,count]=await Promise.all([Project.find(condition).select(fields).sort({updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),Project.countDocuments(condition)]);
@@ -283,7 +286,7 @@ export async function listProjects(plant,query,actor){
 }
 export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
-  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
+  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,scopePart:x.scopePart,annexure:x.annexure,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
   // Authorisation and the restricted viewer return must precede all reads.
   const [events,allDocs,vendorLinks,purchaseOrders]=await Promise.all([
     Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean(),
@@ -330,13 +333,14 @@ export async function detail(plant,id,actor,{page=1}={}){
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
   const kind=String(body.kind);
-  if(!['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
+  if(!['ANNEXURE','AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
   if(!['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))requireManager(p,actor);
   else if(!isManager(p,actor)&&!p.points.some(x=>same(x.manager,actor._id)))throw forbidden('You are not assigned to a BOQ point.');
   if(!file?.buffer?.length||file.buffer.length>MAX_PROJECT_FILE_BYTES||!/\.(pdf|xlsx|xls|csv|png|jpe?g)$/i.test(file.originalname))throw badRequest('Attach a PDF, Excel, CSV or image up to 32 MB.');
   const gridfsId=large?.get(0);
   if(file.buffer.length>INLINE_DOCUMENT_BYTES&&!gridfsId)throw conflict('Large attachment was not staged.');
-  const documentKey=identity(kind==='BG'?text(body.bgNumber,'BG number'):['DRAWING','GTP'].includes(kind)?text(body.clientReference,'Stable drawing or GTP identity'):text(body.clientReference||'DEFAULT','Document identity',200,false));
+  const defaultKey=kind==='ANNEXURE'?String(file.originalname||'ANNEXURE').replace(/\.[^.]+$/,''):'DEFAULT';
+  const documentKey=identity(kind==='BG'?text(body.bgNumber,'BG number'):['DRAWING','GTP'].includes(kind)?text(body.clientReference,'Stable drawing or GTP identity'):text(body.clientReference||defaultKey,'Document identity',200,false));
   const latest=await Doc.findOne({plant,project:p._id,kind,documentKey}).sort({revision:-1}).session(session).lean();const checksum=digest(file.buffer);
   if(await Doc.exists({plant,project:p._id,kind,checksum}).session(session))throw conflict('This exact evidence already exists for this document type.');
   const fields=kind==='BG'?{bgNumber:text(body.bgNumber,'BG number'),bank:text(body.bank,'Bank'),bgValue:paise(body.bgValue,'BG value'),validityDate:date(body.validityDate,'BG expiry',true)}:{};
