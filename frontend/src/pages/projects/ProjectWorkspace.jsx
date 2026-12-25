@@ -11,14 +11,10 @@ import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPr
 import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
-import NationalNav from './NationalNav.jsx';
 import AiMaterialTakeoff from './AiMaterialTakeoff.jsx';
 import AutomationTrail from './AutomationTrail.jsx';
 
 const TenderReader=lazy(()=>import("./TenderReader.jsx"));
-const NationalHub=lazy(()=>import("./NationalHub.jsx"));
-const EquipmentDesk=lazy(()=>import("./EquipmentDesk.jsx"));
-const NationalSopDesk=lazy(()=>import("./NationalSopDesk.jsx"));
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
 const money=v=>inr.format(Number(v||0)/100);
 const qty=v=>Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:6});
@@ -97,7 +93,6 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{c
  const pageBilled=rows.reduce((s,p)=>s+(p.totalBilled||0),0);
  const pageCost=rows.reduce((s,p)=>s+(p.totalExpense||0)+(p.totalMaterial||0),0);
  return <>
-  {!viewer&&<NationalNav active="projects"/>}
   <div className="np-head"><div><div className="np-kicker">National Enterprises</div><h1>Projects</h1><p>Govt & private tender contracts, AI material takeoffs, vendor POs, and real-time profit tracking.</p></div><div className="np-row">{can('projects.import')&&<Link to="/projects/new?reader=pdf" className="np-btn np-btn-secondary"><FileText size={17}/> Tender reader</Link>}{can('projects.create')&&can('projects.import')&&<Link to="/projects/new" className="np-btn np-btn-primary"><Plus size={17}/> New project</Link>}</div></div>
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="Contract value on this page" value={money(rows.reduce((s,p)=>s+effectiveValue(p),0))} detail={'BOQ basic '+money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Cost & profit on this page" value={money(pageCost)} detail={pageBilled>0?`Net billed ${money(pageBilled)} · Margin ${((pageBilled-pageCost)*100/pageBilled).toFixed(1)}%`:'Materials + approved expenses'}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client or award" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
@@ -607,7 +602,6 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  const boqGrand=boqTotalPaise(p), unattached=unattachedScopePaise(p);
  const viewer=data.viewer===true,closed=p.status==='CLOSED',fin=data.financials,executed=p.points.reduce((s,x)=>s+linePaise(x.executed,x.rate),0),budget=p.points.reduce((s,x)=>s+x.budget,0),actual=p.totalMaterial+p.totalExpense,plannedCount=p.points.filter(x=>(x.materials||[]).length).length,issuedCount=p.points.filter(x=>(x.materials||[]).length&&(x.materials||[]).every(m=>m.issued>=m.planned)).length;
  return <>
- {!viewer&&<NationalNav active="projects"/>}
  <Link className="np-back" to="/projects"><ChevronLeft size={17}/> All projects</Link>
  <div className="np-head"><div><div className="np-kicker">{p.number}</div><h1>{p.name}</h1><p>{p.clientName} · {p.site||'Site not specified'} · BOQ rev {p.revision}</p><Status status={p.status}/></div>{can('projects.export')&&<div className="flex flex-wrap gap-2"><Button secondary onClick={()=>download('/projects/'+id+'/report',p.number+'.xlsx').catch(e=>setActionError(err(e)))}><Download size={17}/> Export XLSX</Button><Button secondary onClick={()=>download('/projects/'+id+'/report.pdf',p.number+'-summary.pdf').catch(e=>setActionError(err(e)))}><Download size={17}/> PDF summary</Button></div>}</div>
  <div className="np-metrics">{Number.isSafeInteger(p.awardValue)&&<Metric label="Award / PO contract value" value={money(p.awardValue)} detail={[awardBasisLabel(p.awardTaxBasis),unattached?'Unattached annexure scope '+money(unattached):null].filter(Boolean).join(' · ')||'Full awarded contract'}/>}<Metric label="Contract BOQ" value={money(p.contractValue)} detail={p.taxComplete?"GST "+money(p.contractTax)+" · total "+money(p.contractValue+p.contractTax):p.points.length+" points · GST not fully supplied"}/>{boqGrand!==null&&<Metric label="BOQ total (incl. GST)" value={money(boqGrand)} detail={'Basic '+money(p.contractValue)+' + GST '+money(p.contractTax)}/>}<Metric label="Executed value" value={money(executed)} detail={p.contractValue?(executed/p.contractValue*100).toFixed(1)+'% of BOQ':'—'}/>{!viewer&&<Metric label="Actual project cost" value={money(actual)} detail={'Budget '+money(budget)+(budget?' · '+(actual*100/budget).toFixed(1)+'% used':'')}/>}{!viewer&&fin&&<Metric label="Vendor PO commitments" value={money(fin.poCommittedTotal)} detail={`Service ${money(fin.poServiceTotal)} · Material ${money(fin.poMaterialTotal)}`}/>}<Metric label="Completion" value={metrics.completion}/><Metric label="Billing vs BOQ" value={metrics.billing}/><Metric label="Net billed" value={money(p.totalBilled)} detail={'Discount '+money(p.totalDiscount)}/>{!viewer&&<><Metric label="Margin on billed value" value={money(p.totalBilled-actual)} detail={fin?.grossMarginPct!==null&&fin?.grossMarginPct!==undefined?`Gross margin ${fin.grossMarginPct}%`:'Net billed minus actual cost'}/><Metric label="Material issued" value={metrics.materials} detail="Average fulfilment per planned material line"/><Metric label="Materials fulfilled" value={issuedCount+' / '+plannedCount} detail="Points with planned quantities"/><Metric label="Cash paid" value={money(p.cashOut+data.vendorCash)} detail="Tracked + posted vendor allocations"/><Metric label="Cash received (tracked)" value={money(p.cashIn)} detail={p.completionDate?'Completion '+date(p.completionDate):'No completion date'}/></>}</div>
@@ -631,11 +625,7 @@ export default function ProjectWorkspace({mode='list'}){
  if(!access)return <p>Checking working plant…</p>;
  if(!isNationalCode(current?.code))return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;
  return <div className="np-workspace">
-  {mode==='hub'?<Suspense fallback={<p>Opening National hub…</p>}><NationalHub key={current._id}/></Suspense>
-   :mode==='equipment'?<Suspense fallback={<p>Opening SS & Clean Room desk…</p>}><EquipmentDesk key={current._id}/></Suspense>
-   :mode==='sop'?<Suspense fallback={<p>Opening SOP & Supervisor Control Center…</p>}><NationalSopDesk key={current._id}/></Suspense>
-   :mode==='trail'?<AutomationTrail key={current._id}/>
-   :mode==='new'&&params.get('reader')==='pdf'?<Suspense fallback={<p>Opening tender reader…</p>}><TenderReader key={current._id}/></Suspense>
+  {mode==='new'&&params.get('reader')==='pdf'?<Suspense fallback={<p>Opening tender reader…</p>}><TenderReader key={current._id}/></Suspense>
    :mode==='new'?<CreateProject/>
    :mode==='detail'?<ProjectDetail/>
    :<ProjectList/>}

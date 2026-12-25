@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { Mail, BellRing, RefreshCw, Send, CheckCircle2, AlertTriangle, ArrowUpRight } from 'lucide-react';
 import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import NationalNav from './NationalNav.jsx';
 
 const err = e => e?.response?.data?.error?.message || e?.message || 'Unable to load activity trail.';
 const CHANNELS = [
@@ -90,24 +89,21 @@ export default function AutomationTrail({ projectId = null, project = null, clos
   return (
     <>
       {!embedded && (
-        <>
-          <NationalNav active="trail" />
-          <div className="np-head">
-            <div>
-              <div className="np-kicker">National Enterprises · Automation</div>
-              <h1>Handovers & Notification Trail</h1>
-              <p>Every department handover, approval alert, and automated National email in one chronological ledger.</p>
-            </div>
-            <div className="np-row">
-              <Link to="/profile" className="np-btn np-btn-secondary">
-                <Mail size={15} /> Mail & Gmail setup
-              </Link>
-              <button type="button" className="np-btn np-btn-secondary" onClick={() => setTick(t => t + 1)}>
-                <RefreshCw size={15} /> Refresh
-              </button>
-            </div>
+        <div className="np-head">
+          <div>
+            <div className="np-kicker">National Enterprises · Automation</div>
+            <h1>Handovers & Notification Trail</h1>
+            <p>Every department handover, approval alert, and automated National email in one chronological ledger.</p>
           </div>
-        </>
+          <div className="np-row">
+            <Link to="/profile" className="np-btn np-btn-secondary">
+              <Mail size={15} /> Mail & Gmail setup
+            </Link>
+            <button type="button" className="np-btn np-btn-secondary" onClick={() => setTick(t => t + 1)}>
+              <RefreshCw size={15} /> Refresh
+            </button>
+          </div>
+        </div>
       )}
 
       {mailStatus && (

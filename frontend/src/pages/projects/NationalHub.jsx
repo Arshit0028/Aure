@@ -6,7 +6,6 @@ import {
 } from 'lucide-react';
 import { get } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import NationalNav from './NationalNav.jsx';
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
 const moneyPaise = v => inr.format(Number(v || 0) / 100);
@@ -40,8 +39,8 @@ export default function NationalHub() {
     return () => { alive = false; };
   }, []);
 
-  if (loading) return <><NationalNav active="hub" /><p role="status">Loading National Industries command center…</p></>;
-  if (error) return <><NationalNav active="hub" /><div className="np-notice np-error"><AlertTriangle size={17} /><span>{error}</span></div></>;
+  if (loading) return <p role="status">Loading National Industries command center…</p>;
+  if (error) return <div className="np-notice np-error"><AlertTriangle size={17} /><span>{error}</span></div>;
 
   const proj = summary?.projects || {};
   const equip = summary?.equipment || {};
@@ -49,8 +48,6 @@ export default function NationalHub() {
 
   return (
     <>
-      <NationalNav active="hub" />
-
       <div className="np-head">
         <div>
           <div className="np-kicker">National Enterprises · NILS Command Center</div>
@@ -68,7 +65,7 @@ export default function NationalHub() {
               <ShoppingCart size={15} /> Punch SS / Clean Room SO
             </Link>
           )}
-          <Link to="/projects/sop" className="np-btn np-btn-secondary">
+          <Link to="/sop" className="np-btn np-btn-secondary">
             <CheckCircle2 size={15} /> 16+12 SOP &amp; Supervisor
           </Link>
           {can('purchase.create') && (
@@ -196,7 +193,7 @@ export default function NationalHub() {
               <div className="np-kicker">Pillar 2 · Manufacturing</div>
               <h2>SS & Clean Room Equipment Flow</h2>
             </div>
-            <Link to="/projects/equipment" className="np-btn np-btn-secondary np-btn-sm">
+            <Link to="/equipment" className="np-btn np-btn-secondary np-btn-sm">
               Open desk <ArrowUpRight size={14} />
             </Link>
           </div>
@@ -258,7 +255,7 @@ export default function NationalHub() {
             <h2><BellRing size={18} /> Recent handovers & email trail</h2>
             <p>Real-time cross-department alerts across Projects, Store, Purchase, Production, and Accounts.</p>
           </div>
-          <Link to="/projects/trail" className="np-btn np-btn-secondary np-btn-sm">
+          <Link to="/national/trail" className="np-btn np-btn-secondary np-btn-sm">
             Full trail <ArrowUpRight size={14} />
           </Link>
         </div>

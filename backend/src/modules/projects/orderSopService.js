@@ -81,6 +81,7 @@ function sendSopHandover({ plant, order, actor, type, kicker, title, body, facts
     toPermissions,
     toUsers,
     priority,
+    linkPath: `/sop?order=${order._id}`,
     dedupeKey: `SOP:${order._id}:${type}:${Date.now()}`,
   });
 }
