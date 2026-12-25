@@ -26,6 +26,7 @@ export const P2P = {
   gateLookup: (number) => get("/procurement/gate-entries/lookup", { number }, { silent: true }),
   grnFromGate: (body) => post("/procurement/grns/from-gate-entry", body, { silent: true }),
   closeGateEntryShort: (id, reason) => post(`/procurement/gate-entries/${id}/close-short`, { reason }, { silent: true }),
+  reopenGateEntry: (id, reason) => post(`/procurement/gate-entries/${id}/reopen`, { reason }, { silent: true }),
   billable: (poId) => get(`/procurement/purchase-orders/${poId}/billable`, undefined, { silent: true }),
   billFromReceipts: (body) => post("/procurement/vendor-bills/from-receipts", body, { silent: true }),
   updateBillRateVariance: (id, body) => post(`/procurement/vendor-bills/${id}/rate-variance`, body, { silent: true }),

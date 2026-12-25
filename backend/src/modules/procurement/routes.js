@@ -98,7 +98,32 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.get('/purchase-orders/open', can('gateRead'), run(async (req, res) => res.json(envelope(await receiving.openOrdersForGate(req.query)))));
   r.get('/purchase-orders/:id/position', can('read'), run(async (req, res) => {
     const { po, facts, position: p } = await position.positionOf(req.params.id);
-    res.json(envelope({ ...p, supplier: po.supplier, poStatus: po.status, closures: facts.closures, gateEntries: facts.gateEntries.map((g) => ({ _id: g._id, number: g.number, gateStatus: g.gateStatus, entryDate: g.entryDate, vehicleNumber: g.vehicleNumber, supplierInvoiceNo: g.supplierInvoiceNo })), grns: facts.grns.map((g) => ({ _id: g._id, number: g.number, status: g.status, qcStatus: g.qcStatus, date: g.date })), matches: facts.matches.map((m) => ({ _id: m._id, number: m.number, status: m.status, invoiceNo: m.invoiceNo, invoiceDate: m.invoiceDate, invoiceTotal: m.invoiceTotal })) }));
+    const grnById = new Map((facts.grns || []).map((g) => [String(g._id), { _id: g._id, number: g.number, status: g.status, qcStatus: g.qcStatus, date: g.date }]));
+    const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+    const gateEntries = (facts.gateEntries || []).map((g) => {
+      const docQty = round3((g.lines || []).reduce((s, l) => s + Number(l.documentQty || 0), 0));
+      const recQty = round3((g.lines || []).reduce((s, l) => s + Number(l.receivedQty || 0), 0));
+      const discQty = round3((g.lines || []).reduce((s, l) => s + Number(l.discrepancyQty || 0), 0));
+      const outQty = g.gateStatus === 'CLOSED'
+        ? 0
+        : round3((g.lines || []).reduce((s, l) => s + Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)), 0));
+      const reopenInfo = typeof receiving.computeGateReopenable === 'function' ? receiving.computeGateReopenable(g, p) : { reopenableQty: 0 };
+      return {
+        _id: g._id,
+        number: g.number,
+        gateStatus: g.gateStatus,
+        entryDate: g.entryDate,
+        vehicleNumber: g.vehicleNumber,
+        supplierInvoiceNo: g.supplierInvoiceNo,
+        documentQty: docQty,
+        receivedQty: recQty,
+        discrepancyQty: discQty,
+        outstandingQty: outQty,
+        reopenableQty: round3(reopenInfo.reopenableQty || 0),
+        grns: (g.grns || []).map((gid) => grnById.get(String(gid))).filter(Boolean),
+      };
+    });
+    res.json(envelope({ ...p, supplier: po.supplier, poStatus: po.status, closures: facts.closures, gateEntries, grns: facts.grns.map((g) => ({ _id: g._id, number: g.number, status: g.status, qcStatus: g.qcStatus, date: g.date })), matches: facts.matches.map((m) => ({ _id: m._id, number: m.number, status: m.status, invoiceNo: m.invoiceNo, invoiceDate: m.invoiceDate, invoiceTotal: m.invoiceTotal })) }));
   }));
   r.post('/purchase-orders/:id/short-close', can('close'), json, run(async (req, res) => res.json(envelope(await receiving.shortClose({ poId: req.params.id, lineIds: req.body?.lines, reason: req.body?.reason, supplierReference: req.body?.supplierReference, actor: req.user })))));
   /* A GRN entered twice / for material that did not come: cancelled before it posts. */
@@ -113,6 +138,9 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   }));
   r.post('/gate-entries/:id/close-short', can('receive'), json, run(async (req, res) => {
     res.json(envelope(await receiving.closeGateEntryShort({ id: req.params.id, reason: req.body?.reason, actor: req.user })));
+  }));
+  r.post('/gate-entries/:id/reopen', can('receive'), json, run(async (req, res) => {
+    res.json(envelope(await receiving.reopenGateEntry({ id: req.params.id, reason: req.body?.reason, actor: req.user })));
   }));
 
   r.get('/inspections/queue', can('qcRead'), run(async (req, res) => res.json(envelope(await receiving.inspectionQueue()))));

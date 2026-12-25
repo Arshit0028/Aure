@@ -216,11 +216,11 @@ export default function PurchaseOrderDetail() {
               </button>
             )}
             {/* Receiving is the store's (round 66): gate entry, GRN, post. */}
-            {!service && ["APPROVED", "PARTIAL"].includes(po.status) &&
+            {!service && (["APPROVED", "RELEASED", "PARTIAL"].includes(po.status) || (po.status === "COMPLETED" && po.receiptStatus !== "RECEIVED")) &&
               can("inventory.create", "inventory.update", "inventory.post") && (
                 <button
                   className="btn btn-signal"
-                  onClick={() => navigate("/inventory/gate-entries")}
+                  onClick={() => navigate(`/inventory/gate-entries?po=${encodeURIComponent(po._id)}`)}
                   title="Purchase-order material is received at the gate: counted, inspected, then posted"
                 >
                   <PackagePlus size={14} /> Receive at the gate

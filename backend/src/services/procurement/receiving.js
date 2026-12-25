@@ -103,18 +103,60 @@ export async function checkGateEntry({ purchaseOrder, lines = [] }) {
 }
 
 /** Approved POs that still have something receivable — for the gate entry form. */
-export async function openOrdersForGate({ supplier, search, limit = 50 } = {}) {
+export async function openOrdersForGate({ supplier, search, purchaseOrder, limit = 50 } = {}) {
   const PO = M('PurchaseOrder');
+  const want = Math.max(1, Math.min(Math.floor(Number(limit) || 50), 200));
   /* Service POs are completed by Purchase (service completion), never received at the gate.
-     Only exclude SHORT_CLOSED in the initial query; let computePosition decide exact line
-     receivable > 0 so a stale procurementState never hides a partially received PO. */
-  const filter = { status: { $in: [...RECEIVABLE_PO_STATUSES, 'COMPLETED'] }, procurementState: { $ne: 'SHORT_CLOSED' }, poType: { $ne: 'SERVICE' } };
+     Narrow out genuinely finished COMPLETED POs before .limit() so older partial POs are never
+     crowded out, while still letting computePosition decide exact live receivable > 0. */
+  const filter = {
+    status: { $in: [...RECEIVABLE_PO_STATUSES, 'COMPLETED'] },
+    procurementState: { $ne: 'SHORT_CLOSED' },
+    poType: { $ne: 'SERVICE' },
+  };
+  if (purchaseOrder && isId(purchaseOrder)) {
+    filter._id = oid(purchaseOrder);
+  } else {
+    filter.$and = [
+      {
+        $or: [
+          { status: { $in: RECEIVABLE_PO_STATUSES } },
+          { receiptStatus: { $ne: 'RECEIVED' } },
+          {
+            $expr: {
+              $anyElementTrue: {
+                $map: {
+                  input: { $ifNull: ['$lines', []] },
+                  as: 'l',
+                  in: {
+                    $lt: [
+                      { $ifNull: ['$$l.receivedQty', 0] },
+                      { $subtract: [{ $ifNull: ['$$l.quantity', 0] }, { $ifNull: ['$$l.cancelledQty', 0] }] },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    ];
+  }
   if (supplier && isId(supplier)) filter.supplier = oid(supplier);
-  if (search) filter.number = new RegExp(String(search).slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  const pos = await PO.find(filter).sort({ createdAt: -1 }).limit(Math.max(1,Math.min(Math.floor(Number(limit)||50),200)))
+  const term = String(search || '').trim().slice(0, 40);
+  if (term) {
+    const rx = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const supplierIds = mongoose.models.Supplier
+      ? (await mongoose.models.Supplier.find({ $or: [{ name: rx }, { code: rx }] }).select('_id').limit(50).lean()).map((s) => s._id)
+      : [];
+    const searchClause = supplierIds.length ? { $or: [{ number: rx }, { supplier: { $in: supplierIds } }] } : { number: rx };
+    filter.$and = [...(filter.$and || []), searchClause];
+  }
+  const scanLimit = purchaseOrder && isId(purchaseOrder) ? 1 : Math.min(Math.max(want * 4, 250), 500);
+  const pos = await PO.find(filter).sort({ createdAt: -1 }).limit(scanLimit)
     .populate('supplier', 'code name').populate('lines.item', 'sku name type category inspectionRequired qcRequired').populate('lines.uom', 'code').lean();
   const out = [];
-  const factsByPo=await loadFactsMany(pos.map(po=>po._id));
+  const factsByPo = await loadFactsMany(pos.map((po) => po._id));
   for (const po of pos) {
     const facts = factsByPo.get(S(po._id));
     const p = computePosition({ po, ...facts, tolerance: tolerancePct() });
@@ -132,6 +174,7 @@ export async function openOrdersForGate({ supplier, search, limit = 50 } = {}) {
         };
       }),
     });
+    if (out.length >= want) break;
   }
   return out;
 }
@@ -315,6 +358,105 @@ export async function closeGateEntryShort({ id, reason, actor }) {
   });
   if (gate.purchaseOrder) await reconcilePurchaseOrder(gate.purchaseOrder).catch(() => reconcileLater(gate.purchaseOrder));
   return { _id: gate._id, number: gate.number, gateStatus: 'CLOSED', releasedQty: releasedTotal };
+}
+
+/**
+ * Pure: how much unreceived quantity on a gate entry (marked short / closed under earlier partial
+ * receipt behaviour, or explicitly closed short) can safely be reopened without exceeding what is
+ * still receivable on the purchase order.
+ */
+export function computeGateReopenable(gate, position) {
+  if (!gate || gate.gateStatus === 'TURNED_AWAY' || !position?.lines?.length) {
+    return { reopenableQty: 0, lines: [] };
+  }
+  const byId = new Map(position.lines.map((l) => [S(l._id), l]));
+  const room = new Map(position.lines.map((l) => [S(l._id), Math.max(0, round(Number(l.receivable || 0)))]));
+  let total = 0;
+  const outLines = [];
+  for (const gl of gate.lines || []) {
+    const docQty = round(Number(gl.documentQty || 0));
+    const recQty = round(Number(gl.receivedQty || 0));
+    const discQty = round(Number(gl.discrepancyQty || 0));
+    const unreceived = round(Math.max(0, docQty - recQty));
+    const currentlyOpen = gate.gateStatus === 'CLOSED'
+      ? 0
+      : round(Math.max(0, docQty - recQty - discQty));
+    const closedUnreceived = round(Math.max(0, unreceived - currentlyOpen));
+    const pl = byId.get(S(gl.purchaseOrderLine)) || position.lines.find((x) => S(x.item) === S(gl.item));
+    const poRoom = pl ? (room.get(S(pl._id)) ?? 0) : 0;
+    const reopenable = closedUnreceived > EPS && poRoom > EPS ? round(Math.min(closedUnreceived, poRoom)) : 0;
+    if (pl && reopenable > EPS) room.set(S(pl._id), round(Math.max(0, poRoom - reopenable)));
+    total = round(total + reopenable);
+    outLines.push({
+      _id: gl._id,
+      purchaseOrderLine: gl.purchaseOrderLine,
+      unreceived,
+      currentlyOpen,
+      closedUnreceived,
+      poReceivable: pl ? round(Number(pl.receivable || 0)) : 0,
+      poPending: pl ? round(Number(pl.pending || 0)) : 0,
+      reopenableQty: reopenable,
+    });
+  }
+  return { reopenableQty: total, lines: outLines };
+}
+
+/**
+ * Reopens unreceived/short-closed quantity on a gate entry (such as a partially received entry
+ * closed before partial-balance retention) strictly capped by the PO's live receivable quantity,
+ * so the store can create another GRN directly against the same gate entry.
+ */
+export async function reopenGateEntry({ id, reason, actor }) {
+  const { withLock } = await import('../locks.js');
+  return withLock(`receive:gate:${id}`, async () => {
+    if (!isId(id)) throw notFound('Gate entry not found.');
+    const GateEntry = M('GateEntry');
+    const gate = await GateEntry.findById(id).lean();
+    if (!gate) throw notFound('Gate entry not found.');
+    if (gate.gateStatus === 'TURNED_AWAY') throw conflict('This vehicle was turned away and cannot be reopened.', 'TURNED_AWAY');
+    if (!gate.purchaseOrder) throw conflict('This gate entry is not linked to a purchase order.', 'NO_PO');
+
+    const { po, position } = await positionOf(gate.purchaseOrder);
+    if (['CANCELLED', 'CLOSED'].includes(po.status)) throw conflict(`${po.number} is ${po.status.toLowerCase()}.`, 'PO_NOT_RECEIVABLE');
+    if (po.poType === 'SERVICE') throw conflict(`${po.number} is a service PO.`, 'SERVICE_PO');
+
+    const check = computeGateReopenable(gate, position);
+    if (check.reopenableQty <= EPS) {
+      const anyOpen = (gate.lines || []).some((gl) => round(Number(gl.documentQty || 0) - Number(gl.receivedQty || 0) - Number(gl.discrepancyQty || 0)) > EPS);
+      if (anyOpen && gate.gateStatus !== 'CLOSED') {
+        return { _id: gate._id, number: gate.number, gateStatus: gate.gateStatus, reopenedQty: 0, alreadyOpen: true };
+      }
+      throw conflict(
+        `Nothing on ${gate.number} can be reopened — either everything declared on this gate entry was already counted, or the pending balance on ${po.number} is already received, at another gate, in QC, or short-closed.`,
+        'NOTHING_TO_REOPEN',
+      );
+    }
+
+    const $set = {};
+    const arrayFilters = [];
+    const anyReceived = (gate.lines || []).some((gl) => Number(gl.receivedQty || 0) > EPS);
+    check.lines.forEach((info, i) => {
+      if (info.reopenableQty <= EPS) return;
+      /* Set discrepancyQty explicitly to (unreceived - currentlyOpen - reopenableQty) so even if
+         discrepancyQty was stripped on a legacy closed entry, documentQty - receivedQty - discrepancyQty
+         now equals currentlyOpen + reopenableQty exactly. */
+      const newDisc = round(Math.max(0, info.unreceived - info.currentlyOpen - info.reopenableQty));
+      $set[`lines.$[g${i}].discrepancyQty`] = newDisc;
+      arrayFilters.push({ [`g${i}._id`]: info._id });
+    });
+    const nextStatus = anyReceived ? 'RECEIVED' : 'OPEN';
+    const note = String(reason || '').trim().slice(0, 300);
+    $set.gateStatus = nextStatus;
+    if (note) $set.remarks = [gate.remarks, `Reopened: ${note}`].filter(Boolean).join(' · ').slice(0, 500);
+
+    await GateEntry.collection.updateOne({ _id: gate._id }, { $set }, arrayFilters.length ? { arrayFilters } : {});
+    await audit({
+      action: 'UPDATE', entityType: 'GateEntry', entityId: gate._id, entityNumber: gate.number, actor,
+      message: `Reopened ${fmt(check.reopenableQty)} pending qty on ${gate.number} for GRN receipt${note ? ` — ${note}` : ''}`,
+    });
+    await reconcilePurchaseOrder(gate.purchaseOrder).catch(() => reconcileLater(gate.purchaseOrder));
+    return { _id: gate._id, number: gate.number, gateStatus: nextStatus, reopenedQty: check.reopenableQty };
+  }, { busyMessage: 'This gate entry is currently being updated — refresh in a moment.' });
 }
 
 /* ------------------------------------------------------------------------ *
@@ -524,11 +666,45 @@ export async function cancelGrn({ grnId, reason, actor }) {
   if (why.length < 5) throw bad('Say why this GRN is cancelled (at least 5 characters). It is kept on the GRN and the PO.', 'REASON_REQUIRED');
   if (!mongoose.isValidObjectId(String(grnId || ''))) throw httpError(404, 'GRN not found.', 'NOT_FOUND');
   const Grn = M('Grn');
-  const grn = await Grn.findById(grnId).select('number status purchaseOrder lines').lean();
+  const grn = await Grn.findById(grnId).select('number status purchaseOrder gateEntry lines').lean();
   if (!grn) throw httpError(404, 'GRN not found.', 'NOT_FOUND');
   if (grn.status === 'POSTED') throw conflict(`${grn.number} is posted — its stock is in the ledger. Return the material to the supplier (purchase return) instead of cancelling.`, 'GRN_POSTED');
   if (grn.status === 'CANCELLED') throw conflict(`${grn.number} is already cancelled.`, 'GRN_CANCELLED');
   await Grn.collection.updateOne({ _id: grn._id, status: { $ne: 'POSTED' } }, { $set: { status: 'CANCELLED', cancelReason: why.slice(0, 500), cancelledAt: new Date(), cancelledBy: actor?._id || null } });
+
+  /* Restore receivedQty on the linked GateEntry so the store can re-count and raise a corrected GRN. */
+  if (grn.gateEntry && mongoose.models.GateEntry) {
+    const GateEntry = M('GateEntry');
+    const gate = await GateEntry.findById(grn.gateEntry).lean();
+    if (gate && gate.gateStatus !== 'TURNED_AWAY') {
+      const $set = {};
+      const arrayFilters = [];
+      const cancelledByPoLine = new Map();
+      for (const gl of grn.lines || []) {
+        const key = S(gl.purchaseOrderLine || gl.item);
+        cancelledByPoLine.set(key, round((cancelledByPoLine.get(key) || 0) + Number(gl.receivedQty || 0)));
+      }
+      let anyLeft = false;
+      let anyReceivedAfter = false;
+      (gate.lines || []).forEach((line, i) => {
+        const key = S(line.purchaseOrderLine || line.item);
+        const drop = cancelledByPoLine.get(key) || 0;
+        const curRec = Number(line.receivedQty || 0);
+        const nextRec = drop > EPS ? round(Math.max(0, curRec - drop)) : curRec;
+        if (drop > EPS) {
+          $set[`lines.$[g${i}].receivedQty`] = nextRec;
+          arrayFilters.push({ [`g${i}._id`]: line._id });
+        }
+        if (nextRec > EPS) anyReceivedAfter = true;
+        if (round(Number(line.documentQty || 0) - nextRec - Number(line.discrepancyQty || 0)) > EPS) anyLeft = true;
+      });
+      if (arrayFilters.length) {
+        if (anyLeft) $set.gateStatus = anyReceivedAfter ? 'RECEIVED' : 'OPEN';
+        await GateEntry.collection.updateOne({ _id: gate._id }, { $set }, { arrayFilters });
+      }
+    }
+  }
+
   await audit({ action: 'UPDATE', entityType: 'Grn', entityId: grn._id, entityNumber: grn.number, actor, message: `Cancelled before posting (no stock moved) — ${why}` });
   if (grn.purchaseOrder) await reconcilePurchaseOrder(grn.purchaseOrder);
   return { ok: true, number: grn.number };
@@ -614,6 +790,6 @@ export async function checkGrnBeforePost(grnId) {
 }
 
 export default {
-  needsInspection, checkGateEntry, openOrdersForGate, receiveFromGateEntry, closeGateEntryShort, inspectionQueue, decideInspection, markReturned,
-  shortClose, reopenLine, prepareDirectGrn, checkGrnBeforePost, receiptViaGatePolicy, httpError,
+  needsInspection, checkGateEntry, openOrdersForGate, receiveFromGateEntry, closeGateEntryShort, computeGateReopenable, reopenGateEntry,
+  inspectionQueue, decideInspection, markReturned, shortClose, reopenLine, cancelGrn, recalculateTotals, prepareDirectGrn, checkGrnBeforePost, receiptViaGatePolicy, httpError,
 };

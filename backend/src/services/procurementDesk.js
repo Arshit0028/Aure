@@ -107,13 +107,37 @@ export async function gateEntryForGrn(number) {
     .populate('lines.item', 'sku name type category inspectionRequired qcRequired iqcRequired').populate('supplier', 'name').populate('purchaseOrder', 'number status').populate('warehouse', 'code name').lean();
   if (!gate) throw notFound(`No gate entry ${n}.`);
   if (!gate.purchaseOrder) throw conflict(`${gate.number} is not against a purchase order.`);
-  const { needsInspection } = await import('./procurement/receiving.js');
+  const [{ needsInspection, computeGateReopenable }, { positionOf }] = await Promise.all([
+    import('./procurement/receiving.js'),
+    import('./procurement/poPosition.js'),
+  ]);
+  let position = null;
+  try {
+    ({ position } = await positionOf(gate.purchaseOrder._id || gate.purchaseOrder));
+  } catch { position = null; }
+  const reopen = computeGateReopenable(gate, position);
+  const reopenByLine = new Map(reopen.lines.map((x) => [S(x._id), x]));
+  const poReceivableTotal = position ? r3((position.lines || []).reduce((s, l) => s + Number(l.receivable || 0), 0)) : 0;
   return {
     ...gate,
-    lines: (gate.lines || []).map((l) => ({
-      ...l, toCount: r3(Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)),
-      inspectionRequired: needsInspection(l.item),
-    })),
+    reopenableQty: r3(reopen.reopenableQty),
+    poReceivableTotal,
+    lines: (gate.lines || []).map((l) => {
+      const rInfo = reopenByLine.get(S(l._id));
+      const toCount = gate.gateStatus === 'CLOSED'
+        ? 0
+        : r3(Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)));
+      return {
+        ...l,
+        toCount,
+        discrepancyQty: r3(Math.max(0, Number(l.discrepancyQty || 0))),
+        closedUnreceived: r3(rInfo?.closedUnreceived || 0),
+        poReceivable: r3(rInfo?.poReceivable || 0),
+        poPending: r3(rInfo?.poPending || 0),
+        reopenableQty: r3(rInfo?.reopenableQty || 0),
+        inspectionRequired: needsInspection(l.item),
+      };
+    }),
   };
 }
 

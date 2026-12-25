@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Plus,
   Truck,
@@ -8,6 +8,7 @@ import {
   PackageCheck,
   LogOut,
   Clock,
+  RotateCcw,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
@@ -66,9 +67,13 @@ const GATE_TONE = {
 };
 
 export default function GateEntryList() {
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const prefillPo = params.get("po") || "";
   const [gateStatus, setGateStatus] = useState("OPEN,RECEIVED");
   const [search, setSearch] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [poSearch, setPoSearch] = useState("");
+  const [creating, setCreating] = useState(Boolean(prefillPo));
   const [receiving, setReceiving] = useState(null);
   const [turningAway, setTurningAway] = useState(null);
   const [closingShort, setClosingShort] = useState(null);
@@ -77,7 +82,7 @@ export default function GateEntryList() {
   const [busy, setBusy] = useState(false);
 
   const [form, setForm] = useState({
-    purchaseOrder: "",
+    purchaseOrder: prefillPo,
     vehicleNumber: "",
     supplierInvoiceNo: "",
     supplierDcNumber: "",
@@ -91,18 +96,25 @@ export default function GateEntryList() {
     qty: {},
   });
 
+  /* Searching by entry/PO/vehicle/invoice scans across all tabs so closed partial entries
+     like GE/NEMR/2026/00004 are never hidden behind the default "On site" tab. */
+  const activeSearch = search.trim();
   const {
     data: rows,
     loading,
     reload,
   } = useResource("/store/gate-entries", {
-    gateStatus: gateStatus || undefined,
-    search: search || undefined,
+    gateStatus: activeSearch ? undefined : gateStatus || undefined,
+    search: activeSearch || undefined,
     limit: 100,
   });
   const { data: openOrders, reload: reloadOpenOrders } = useResource(
     "/store/gate-entries/open-orders",
-    { limit: 100 },
+    {
+      limit: 100,
+      search: poSearch.trim() || undefined,
+      purchaseOrder: !poSearch.trim() && prefillPo ? prefillPo : undefined,
+    },
     { skip: !creating },
   );
   const { data: warehouses } = useResource(
@@ -129,6 +141,13 @@ export default function GateEntryList() {
   const selectedPo = (openOrders || []).find(
     (p) => p._id === form.purchaseOrder,
   );
+
+  useEffect(() => {
+    if (prefillPo) {
+      setCreating(true);
+      setForm((f) => ({ ...f, purchaseOrder: prefillPo }));
+    }
+  }, [prefillPo]);
 
   useEffect(() => {
     if (creating) reloadOpenOrders({ fresh: true });
@@ -158,6 +177,16 @@ export default function GateEntryList() {
       toast.error(err.message || "That did not work");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const closeCreateModal = () => {
+    setCreating(false);
+    setPoSearch("");
+    if (prefillPo) {
+      const next = new URLSearchParams(params);
+      next.delete("po");
+      setParams(next, { replace: true });
     }
   };
 
@@ -197,7 +226,7 @@ export default function GateEntryList() {
         { silent: true },
       );
 
-      setCreating(false);
+      closeCreateModal();
       setForm({
         purchaseOrder: "",
         vehicleNumber: "",
@@ -268,6 +297,19 @@ export default function GateEntryList() {
       toast.success(
         `${data?.number || closingShort.number} closed short — pending qty (${fmtNum(data?.releasedQty || 0)}) returned to PO for future gate entry`,
       );
+    });
+
+  const doReopen = (g) =>
+    run(async () => {
+      const { data } = await post(
+        `/procurement/gate-entries/${g._id}/reopen`,
+        { reason: "Reopened partial balance for GRN receipt" },
+        { silent: true },
+      );
+      toast.success(
+        `${g.number} reopened (${fmtNum(data?.reopenedQty || g.reopenableQty || 0)} pending ready for GRN)`,
+      );
+      navigate(`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`);
     });
 
   return (
@@ -374,6 +416,10 @@ export default function GateEntryList() {
                       <td className="right cell-num">
                         {g.outstandingQty > 0 ? (
                           fmtNum(g.outstandingQty)
+                        ) : g.gateStatus === "CLOSED" && g.reopenableQty > 0 ? (
+                          <span className="tone-warn" title="Closed after partial receipt; pending quantity is still receivable on the PO">
+                            {fmtNum(g.reopenableQty)} <small>short</small>
+                          </span>
                         ) : (
                           <span className="muted">—</span>
                         )}
@@ -454,6 +500,18 @@ export default function GateEntryList() {
                                 waiting for the store's GRN
                               </span>
                             ))}
+                          {g.gateStatus === "CLOSED" &&
+                            g.reopenableQty > 0 &&
+                            mayReceive && (
+                              <button
+                                className="btn btn-sm btn-signal"
+                                disabled={busy}
+                                title={`Reopen ${fmtNum(g.reopenableQty)} unreceived balance on ${g.number} for GRN receipt`}
+                                onClick={() => doReopen(g)}
+                              >
+                                <RotateCcw size={12} /> Reopen &amp; GRN
+                              </button>
+                            )}
                           {g.gateStatus === "OPEN" && mayEnter && (
                             <button
                               className="btn btn-sm btn-ghost"
@@ -502,11 +560,11 @@ export default function GateEntryList() {
       {/* ----------------------------- Vehicle in ----------------------------- */}
       <Modal
         open={creating}
-        onClose={() => setCreating(false)}
+        onClose={closeCreateModal}
         title="Log a vehicle in"
         footer={
           <>
-            <button className="btn" onClick={() => setCreating(false)}>
+            <button className="btn" onClick={closeCreateModal}>
               Cancel
             </button>
             <button
@@ -528,8 +586,19 @@ export default function GateEntryList() {
         </div>
 
         <Field
+          label="Find purchase order"
+          hint="Filter by PO number (e.g. PO/2026/00024) or supplier name."
+        >
+          <TextInput
+            value={poSearch}
+            onChange={(e) => setPoSearch(e.target.value)}
+            placeholder="Search PO number or supplier…"
+          />
+        </Field>
+
+        <Field
           label="Against purchase order"
-          hint="Approved orders still expecting material. If the order is not listed, the vehicle may be at the wrong gate — check with the buyer before letting it in."
+          hint="Approved orders still expecting material. If a partially received gate entry is still open on site, count the rest on that gate entry or Close short first."
         >
           <Select
             value={form.purchaseOrder}

@@ -14,6 +14,9 @@ const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : Array.i
 const eq = (a, b) => (Array.isArray(a) ? a.some((x) => S(x) === S(b)) : S(a) === S(b));
 function matches(doc, f = {}) {
   return Object.entries(f).every(([k, c]) => {
+    if (k === '$and') return (c || []).every((sub) => matches(doc, sub));
+    if (k === '$or') return (c || []).some((sub) => matches(doc, sub));
+    if (k === '$expr') return true;
     const v = getPath(doc, k);
     if (c instanceof RegExp) return c.test(String(v ?? ''));
     if (c && typeof c === 'object' && !(c instanceof ObjectId) && !(c instanceof Date)) {
@@ -215,6 +218,10 @@ test('procurement router wires draft PO add-lines, close-short gate entry, rate-
   assert.ok(closeShort, 'POST /gate-entries/:id/close-short mounted');
   assert.ok(closeShort.perms.includes('inventory.create'));
 
+  const reopenGate = findRoute('POST', '/gate-entries/:id/reopen');
+  assert.ok(reopenGate, 'POST /gate-entries/:id/reopen mounted');
+  assert.ok(reopenGate.perms.includes('inventory.create'));
+
   const billCreate = findRoute('POST', '/vendor-bills/from-receipts');
   assert.ok(billCreate.perms.includes('inventory.create'), 'Store can create vendor bill from completed GRN');
   assert.ok(billCreate.perms.includes('inventory.update'));
@@ -231,6 +238,103 @@ test('procurement router wires draft PO add-lines, close-short gate entry, rate-
 
   const override = findRoute('POST', '/vendor-bills/:id/override-match');
   assert.deepEqual(override.perms, ['accounts.approve', 'admin.update'], 'Only Finance/Admin can accept rate variance');
+});
+
+test('reopenGateEntry recovers previously closed partial gate entries (with or without stripped discrepancyQty) and caps strictly at live PO receivable', async () => {
+  const prevPo = mongoose.models.PurchaseOrder;
+  const prevGate = mongoose.models.GateEntry;
+  const prevGrn = mongoose.models.Grn;
+  const prevBill = mongoose.models.VendorBill;
+  const prevClosureFind = PoLineClosure.find;
+  const prevMatchFind = SupplierInvoiceMatch.find;
+  const prevInspFind = IncomingInspection.find;
+  const prevSeriesFindOne = NumberSeries.findOne;
+  const prevSeriesFau = NumberSeries.findOneAndUpdate;
+
+  try {
+    const PO_ID = new ObjectId();
+    const L1 = new ObjectId();
+    const SUP = new ObjectId();
+    const WH = new ObjectId();
+    const ITEM1 = { _id: new ObjectId(), sku: 'PANEL-PART', name: 'Panel Part', type: 'CONSUMABLE' };
+    const GL1 = new ObjectId();
+    const GE1 = {
+      _id: new ObjectId(), number: 'GE/NEMR/2026/00004', purchaseOrder: PO_ID, supplier: SUP, warehouse: WH,
+      gateStatus: 'CLOSED', vehicleNumber: 'HR55XY9999',
+      /* Legacy closed partial entry where discrepancyQty was stripped to 0 after Vehicle Out save */
+      lines: [{ _id: GL1, purchaseOrderLine: L1, item: ITEM1._id, documentQty: 10, receivedQty: 4, discrepancyQty: 0 }],
+    };
+    const store = {
+      po: [{
+        _id: PO_ID, number: 'PO/2026/00024', status: 'PARTIAL', supplier: SUP, date: new Date('2026-10-01'), warehouse: WH,
+        lines: [{ _id: L1, item: ITEM1, quantity: 10, rate: 250, taxRate: 18, receivedQty: 4 }],
+      }],
+      gate: [GE1],
+      grn: [{
+        _id: new ObjectId(), number: 'GRN/2026/00004', purchaseOrder: PO_ID, status: 'POSTED', qcStatus: 'NOT_REQUIRED',
+        lines: [{ _id: new ObjectId(), purchaseOrderLine: L1, item: ITEM1._id, receivedQty: 4, acceptedQty: 4 }],
+      }],
+      closures: [], matches: [], bills: [],
+    };
+
+    mongoose.models.PurchaseOrder = fake(store.po);
+    mongoose.models.GateEntry = fake(store.gate);
+    mongoose.models.Grn = fake(store.grn);
+    mongoose.models.VendorBill = fake(store.bills);
+    PoLineClosure.find = fake(store.closures).find;
+    SupplierInvoiceMatch.find = fake(store.matches).find;
+    IncomingInspection.find = fake([]).find;
+
+    const series = { _id: new ObjectId(), documentType: 'Grn', prefix: 'GRN', padding: 5, nextNumber: 5, resetPolicy: 'NEVER', lastResetKey: null };
+    NumberSeries.findOne = async () => ({ ...series });
+    NumberSeries.findOneAndUpdate = async (f, u) => {
+      const prev = { ...series };
+      if (u.$set) Object.assign(series, u.$set);
+      if (u.$inc) series.nextNumber += u.$inc.nextNumber;
+      return prev;
+    };
+    const actor = { _id: new ObjectId(), name: 'Storekeeper' };
+
+    // 1. Before reopen, computeGateReopenable sees 6 units recoverable even with stripped discrepancyQty = 0
+    const beforePos = (await positionOf(PO_ID)).position;
+    const preview = receiving.computeGateReopenable(store.gate[0], beforePos);
+    assert.equal(preview.reopenableQty, 6);
+
+    // 2. Reopen GE/NEMR/2026/00004 -> becomes RECEIVED with discrepancyQty 0 (6 open for GRN)
+    const reopened = await receiving.reopenGateEntry({ id: S(GE1._id), reason: 'Receive balance', actor });
+    assert.equal(reopened.gateStatus, 'RECEIVED');
+    assert.equal(reopened.reopenedQty, 6);
+    assert.equal(store.gate[0].gateStatus, 'RECEIVED');
+    assert.equal(store.gate[0].lines[0].discrepancyQty, 0);
+
+    // 3. Receive 2 more on GE/NEMR/2026/00004 -> 4 still open, then close short -> 4 released back to PO
+    await receiving.receiveFromGateEntry({ id: S(GE1._id), lines: [{ gateEntryLine: GL1, countedQty: 2 }], actor });
+    assert.equal(store.gate[0].lines[0].receivedQty, 6);
+    assert.equal(store.gate[0].gateStatus, 'RECEIVED');
+    await receiving.closeGateEntryShort({ id: S(GE1._id), reason: 'Short 4', actor });
+    assert.equal(store.gate[0].gateStatus, 'CLOSED');
+    assert.equal(store.gate[0].lines[0].discrepancyQty, 4);
+
+    // 4. Suppose another truck brought 3 of the 4 -> only 1 remains receivable on PO
+    store.gate.push({
+      _id: new ObjectId(), number: 'GE/NEMR/2026/00009', purchaseOrder: PO_ID, supplier: SUP, warehouse: WH,
+      gateStatus: 'OPEN', vehicleNumber: 'HR55ZZ1111',
+      lines: [{ _id: new ObjectId(), purchaseOrderLine: L1, item: ITEM1._id, documentQty: 3, receivedQty: 0, discrepancyQty: 0 }],
+    });
+    const capped = await receiving.reopenGateEntry({ id: S(GE1._id), reason: 'Cap test', actor });
+    assert.equal(capped.reopenedQty, 1, 'reopen must strictly cap at live PO receivable (1), never allowing over-receipt');
+    assert.equal(store.gate[0].lines[0].discrepancyQty, 3, '3 remains closed short because another gate holds 3');
+  } finally {
+    mongoose.models.PurchaseOrder = prevPo;
+    mongoose.models.GateEntry = prevGate;
+    mongoose.models.Grn = prevGrn;
+    mongoose.models.VendorBill = prevBill;
+    PoLineClosure.find = prevClosureFind;
+    SupplierInvoiceMatch.find = prevMatchFind;
+    IncomingInspection.find = prevInspFind;
+    NumberSeries.findOne = prevSeriesFindOne;
+    NumberSeries.findOneAndUpdate = prevSeriesFau;
+  }
 });
 
 test('addDraftPurchaseOrderLines strictly allows only DRAFT purchase orders and rejects duplicate items', async () => {
