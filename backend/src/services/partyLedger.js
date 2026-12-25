@@ -55,7 +55,14 @@ export async function partyLedger({partyType,partyId,from,to}={}){
   const current=!to;
   for(const d of side.documents){
    const model=M(d.model);if(!model){issues.push('Document model unavailable: '+d.model);documents[d.model]=[];continue;}
-   const list=await model.find({[d.party]:partyId,status:{$in:['POSTED','PARTIAL','CLOSED']},...(to?{[d.date]:{$lte:dayEndIST(to)}}:{})}).select(`number ${d.date} ${d.total} ${d.open||''} allocations status dueDate journalEntry plant referenceNo mode quotationNumber salesOrderNumber`).sort({[d.date]:1,number:1,_id:1}).session(session).lean();
+   let docQuery=model.find({[d.party]:partyId,status:{$in:['POSTED','PARTIAL','CLOSED']},...(to?{[d.date]:{$lte:dayEndIST(to)}}:{})}).select(`number ${d.date} ${d.total} ${d.open||''} allocations status dueDate journalEntry plant referenceNo mode quotationNumber salesOrderNumber supplierBillNo purchaseOrder billingMode paymentTerm`);
+   if(d.model==='VendorBill')docQuery=docQuery.populate('purchaseOrder','number paymentTerms');
+   const list=await docQuery.sort({[d.date]:1,number:1,_id:1}).session(session).lean();
+   const evidenceByDoc=new Map();
+   if((d.model==='VendorBill'||d.model==='SupplierPayment')&&list.length&&M('FileAsset')){
+    const assets=await M('FileAsset').find({entityType:d.model,entityId:{$in:list.map(x=>x._id)}}).select('entityId originalName secureUrl createdAt').sort({createdAt:-1}).session(session).lean();
+    for(const a of assets){const k=S(a.entityId);if(!evidenceByDoc.has(k))evidenceByDoc.set(k,[]);evidenceByDoc.get(k).push({_id:a._id,name:a.originalName,url:a.secureUrl,uploadedAt:a.createdAt});}
+   }
    documents[d.model]=[];
    for(const x of list){
     trackPlant(x);
@@ -63,7 +70,7 @@ export async function partyLedger({partyType,partyId,from,to}={}){
     const total=money(x[d.total]);let remaining=null;
     if(d.open){remaining=money(x[d.open]);if(remaining<0||remaining>total)issues.push('Invalid outstanding amount: '+x.number);if(current)documentPaise=add(documentPaise,paise(remaining));}
     else {remaining=unapplied(x)/100;if(remaining<0)issues.push('Over-allocated payment: '+x.number);if(current)documentPaise=add(documentPaise,-paise(remaining));}
-    documents[d.model].push({_id:x._id,label:d.label,number:x.number,date:x[d.date],status:x.status,total,outstanding:current&&d.open?remaining:null,unapplied:current&&!d.open?remaining:null,dueDate:x.dueDate||null,referenceNo:x.referenceNo||null,mode:x.mode||null,quotationNumber:x.quotationNumber||null,salesOrderNumber:x.salesOrderNumber||null,allocations:(x.allocations||[]).map(a=>({documentId:S(a.invoice||a.bill),amount:money(a.amount),appliedAt:a.appliedAt||null,reversedAt:a.reversedAt||null}))});
+    documents[d.model].push({_id:x._id,label:d.label,number:x.number,date:x[d.date],status:x.status,total,outstanding:current&&d.open?remaining:null,unapplied:current&&!d.open?remaining:null,dueDate:x.dueDate||null,referenceNo:x.referenceNo||null,mode:x.mode||null,quotationNumber:x.quotationNumber||null,salesOrderNumber:x.salesOrderNumber||null,supplierBillNo:x.supplierBillNo||null,purchaseOrderNumber:x.purchaseOrder?.number||null,billingMode:x.billingMode||null,paymentTerm:x.paymentTerm||null,evidence:evidenceByDoc.get(S(x._id))||[],allocations:(x.allocations||[]).map(a=>({documentId:S(a.invoice||a.bill),amount:money(a.amount),appliedAt:a.appliedAt||null,reversedAt:a.reversedAt||null}))});
    }
   }
   // Resolve allocation references only through the same authorized party and plant scope.

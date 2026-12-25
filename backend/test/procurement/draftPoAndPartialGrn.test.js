@@ -192,7 +192,7 @@ test('accountsMailbox defaults to accounts@nemrgroup.com and respects per-plant 
   );
 });
 
-test('procurement router wires draft PO add-lines, close-short gate entry, rate-variance update, and grants Store vendor-bill creation & handoff', () => {
+test('procurement router wires draft PO add-lines, close-short/reopen gate entry, PO payment terms billing, and restricts vendor billing to Purchase & Finance (not Store)', () => {
   const mounted = [];
   const auth = (req, res, next) => next();
   const requirePermission = (...perms) => {
@@ -222,19 +222,27 @@ test('procurement router wires draft PO add-lines, close-short gate entry, rate-
   assert.ok(reopenGate, 'POST /gate-entries/:id/reopen mounted');
   assert.ok(reopenGate.perms.includes('inventory.create'));
 
+  const poTermsList = findRoute('GET', '/po-payment-terms');
+  assert.ok(poTermsList, 'GET /po-payment-terms mounted');
+  assert.ok(poTermsList.perms.includes('purchase.read'));
+  assert.ok(poTermsList.perms.includes('accounts.read'));
+
+  const poTermsOne = findRoute('GET', '/purchase-orders/:id/payment-terms');
+  assert.ok(poTermsOne, 'GET /purchase-orders/:id/payment-terms mounted');
+
+  const poTermsBill = findRoute('POST', '/purchase-orders/:id/payment-term-bill');
+  assert.ok(poTermsBill, 'POST /purchase-orders/:id/payment-term-bill mounted');
+  assert.deepEqual(poTermsBill.perms, ['accounts.create', 'purchase.create']);
+
   const billCreate = findRoute('POST', '/vendor-bills/from-receipts');
-  assert.ok(billCreate.perms.includes('inventory.create'), 'Store can create vendor bill from completed GRN');
-  assert.ok(billCreate.perms.includes('inventory.update'));
-  assert.ok(billCreate.perms.includes('inventory.post'));
+  assert.deepEqual(billCreate.perms, ['accounts.create', 'purchase.create'], 'GRN-to-accounts Store billing removed; only Purchase & Finance create vendor bills');
 
   const rateVar = findRoute('POST', '/vendor-bills/:id/rate-variance');
   assert.ok(rateVar, 'POST /vendor-bills/:id/rate-variance mounted');
-  assert.ok(rateVar.perms.includes('inventory.create'));
-  assert.ok(rateVar.perms.includes('purchase.create'));
-  assert.ok(rateVar.perms.includes('accounts.create'));
+  assert.deepEqual(rateVar.perms, ['accounts.create', 'purchase.create']);
 
   const accountsHandoff = findRoute('POST', '/vendor-bills/:id/accounts');
-  assert.ok(accountsHandoff.perms.includes('inventory.create'), 'Store can send vendor bill to Accounts');
+  assert.deepEqual(accountsHandoff.perms, ['accounts.create', 'purchase.create']);
 
   const override = findRoute('POST', '/vendor-bills/:id/override-match');
   assert.deepEqual(override.perms, ['accounts.approve', 'admin.update'], 'Only Finance/Admin can accept rate variance');

@@ -1,27 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, CircleAlert, CheckCircle2, RefreshCw, ShieldAlert, XCircle, BookCheck, Banknote, Mail, Send, SlidersHorizontal } from "lucide-react";
+import { ArrowLeft, CircleAlert, CheckCircle2, RefreshCw, ShieldAlert, XCircle, BookCheck, Banknote, Mail, Send, SlidersHorizontal, Paperclip, BookOpen } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import { FileUpload } from "../../components/FileUpload.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import { P2P, MATCH_LABEL, errText, idOf, r2, r3 } from "./p2p.js";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
 
 /**
- * Purchase / Store / Finance › Vendor bill.
+ * Purchase / Finance › Vendor bill.
  *
- *   New (from receipts)  pick the PO (or arrive straight from a completed GRN),
- *                        confirm received quantities and supplier invoice rates.
- *                        Any difference from the PO rate is shown live as Rate Variance
- *                        and can be sent straight to Accounts (auto-emails accounts@nemrgroup.com).
- *   Detail               Store/Purchase can update rate variance on open drafts and
- *                        forward/auto-email to Accounts; Finance reviews the rate variance
- *                        in Vendor bills, accepts the mismatch with a reason, and posts.
+ *   New (from receipts)  pick a PO with posted GRN receipts, confirm received
+ *                        quantities and supplier invoice rates, record rate variance,
+ *                        and send straight to Accounts (auto-emails accounts@nemrgroup.com).
+ *                        PO payment-term bills (advance / partial / full delivery / credit)
+ *                        are created directly from the Purchase Order page or PO Payment Terms Tracker.
+ *   Detail               Purchase/Finance can update rate variance on GRN bills, review
+ *                        PO payment-term milestones, forward/auto-email to Accounts, post,
+ *                        pay, and attach Payment & Invoice Evidence (visible in Supplier Ledger).
  */
 export default function VendorBill() {
   const { id } = useParams();
@@ -206,8 +208,8 @@ function NewBill() {
   return (
     <>
       <Link to="/purchase/bills" className="dsk-back muted"><ArrowLeft size={14} /> Vendor bills</Link>
-      <PageHeader eyebrow="Store · Purchase · Finance" title="Vendor bill from receipts"
-        subtitle="Create the vendor bill against completed (posted) GRN receipts, record any rate variance against the PO, and send directly to Accounts (auto-emails accounts@nemrgroup.com)." />
+      <PageHeader eyebrow="Purchase · Finance" title="Vendor bill from receipts"
+        subtitle="Enter a supplier invoice against posted GRN receipts, or generate payment-term bills directly from any approved Purchase Order (advance, partial, or full delivery)." />
       <div className="pc-grid">
         <div className="stack">
           <Panel title="Purchase order">
@@ -317,6 +319,7 @@ function BillDetail({ id }) {
   const { can } = useAuth();
   const reduce = useReducedMotion();
   const { data: bill, loading, error, reload } = useResource(`/purchase/bills/${id}`, undefined, { live: ["VendorBill", "SupplierPayment"] });
+  const { data: files, reload: reloadFiles } = useResource("/files", { entityType: "VendorBill", entityId: id });
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(null); // 'override' | 'cancel' | 'variance'
   const [reason, setReason] = useState("");
@@ -334,11 +337,12 @@ function BillDetail({ id }) {
   if (error && !bill) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div>;
   if (!bill) return null;
   const m = bill.match || {};
+  const isPoTermBill = bill.billingMode === "PO_PAYMENT_TERM";
   /* Not posted yet: nothing is claimed on the receipts, so the bill can still be accepted, corrected or cancelled. */
   const open = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(bill.status);
   const draft = ["DRAFT", "APPROVED"].includes(bill.status);
   const cancellable = ["DRAFT", "APPROVED", "REJECTED"].includes(bill.status);
-  const mayBillEdit = can("inventory.create", "inventory.update", "inventory.post", "purchase.create", "accounts.create");
+  const mayBillEdit = can("purchase.create", "accounts.create");
   const mayPost = can("accounts.post") && draft && ["MATCHED", "OVERRIDDEN"].includes(m.status || (bill.purchaseOrder ? "" : "MATCHED"));
   const qtyIssue = (m.issues || []).some((i) => ["QTY", "NO_RECEIPT", "GRN_NOT_POSTED"].includes(i.code));
   const totalIssue = (m.issues || []).some((i) => i.code === "TOTAL");
@@ -367,11 +371,16 @@ function BillDetail({ id }) {
   return (
     <>
       <Link to="/purchase/bills" className="dsk-back muted"><ArrowLeft size={14} /> Vendor bills</Link>
-      <PageHeader eyebrow="Vendor bill" title={bill.number}
+      <PageHeader eyebrow={isPoTermBill ? "Vendor bill · PO payment term" : "Vendor bill"} title={bill.number}
         subtitle={`${bill.supplier?.name || ""} · supplier invoice ${bill.supplierBillNo || "—"} of ${fmtDate(bill.supplierBillDate)}${bill.dueDate ? ` · due ${fmtDate(bill.dueDate)}` : ""}`}
         actions={<div className="dsk-actions">
           <StatusPill value={bill.status} />
-          {open && bill.purchaseOrder && !bill.sourceMatch && mayBillEdit && (
+          {bill.supplier && can("accounts.read") && (
+            <Link className="btn btn--ghost" to={`/accounts/party-ledger?side=suppliers&party=${idOf(bill.supplier)}`}>
+              <BookOpen size={14} /> Supplier ledger
+            </Link>
+          )}
+          {open && bill.purchaseOrder && !isPoTermBill && !bill.sourceMatch && mayBillEdit && (
             <button className="btn btn--ghost" disabled={busy} onClick={openVarianceModal}><SlidersHorizontal size={14} /> Update rate variance</button>
           )}
           {open && bill.purchaseOrder && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => P2P.matchBill(id), "Match re-checked")}><RefreshCw size={14} /> Re-check match</button>}
@@ -383,7 +392,16 @@ function BillDetail({ id }) {
         </div>} />
       {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
 
-      {bill.purchaseOrder && (
+      {bill.purchaseOrder && (isPoTermBill ? (
+        <motion.div initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`banner ${m.status === "EXCEPTION" ? "tone-alert" : "tone-ok"}`} role="status" style={{ marginBottom: 14 }}>
+          <b>{m.status === "EXCEPTION" ? <ShieldAlert size={15} style={{ verticalAlign: -3 }} /> : <CheckCircle2 size={15} style={{ verticalAlign: -3 }} />} PO Payment Term Bill · <Link to={`/purchase/orders/${idOf(bill.purchaseOrder)}`} style={{ textDecoration: "underline" }}>{bill.purchaseOrder?.number || "Open PO"}</Link></b>
+          {bill.paymentTerm?.label && <span> · <strong>{bill.paymentTerm.label}</strong></span>}
+          {bill.paymentTerm?.percentage != null && <span> ({bill.paymentTerm.percentage}% of PO {fmtMoney(bill.paymentTerm.poGrandTotal)})</span>}
+          {bill.dueDate && <span> · Due {fmtDate(bill.dueDate)}</span>}
+          {bill.paymentTerm?.termText && <div className="cr-small">PO Payment Terms: {bill.paymentTerm.termText}</div>}
+          {(m.issues || []).length > 0 && <ul className="pc-issues" style={{ background: "transparent", padding: "4px 0 0 18px" }}>{m.issues.map((i, k) => <li key={k}><b>{i.code}</b> — {i.message}</li>)}</ul>}
+        </motion.div>
+      ) : (
         <motion.div initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`banner ${m.status === "EXCEPTION" ? "tone-alert" : m.status === "OVERRIDDEN" ? "tone-warn" : "tone-ok"}`} role="status" style={{ marginBottom: 14 }}>
           <b>{m.status === "MATCHED" ? <CheckCircle2 size={15} style={{ verticalAlign: -3 }} /> : <ShieldAlert size={15} style={{ verticalAlign: -3 }} />} PO–GRN–invoice: {MATCH_LABEL[m.status] || "not checked"}</b>
           {Math.abs(priceVariance) > 0.005 && <span> · Rate variance: <strong>{priceVariance > 0 ? "+" : ""}{fmtMoney(priceVariance)}</strong></span>}
@@ -394,7 +412,7 @@ function BillDetail({ id }) {
           {(m.issues || []).length > 0 && <ul className="pc-issues" style={{ background: "transparent", padding: "4px 0 0 18px" }}>{m.issues.map((i, k) => <li key={k}><b>{i.code}</b> — {i.message}</li>)}</ul>}
           {qtyIssue && open && <div className="cr-small">A quantity mismatch cannot be accepted: cancel this bill and enter it for what was received.</div>}
         </motion.div>
-      )}
+      ))}
 
       <div className="pc-kpis">
         <div className="pc-kpi"><div className="pc-kpi__label">Bill total</div><div className="pc-kpi__value">{fmtMoney(bill.grandTotal)}</div></div>
@@ -439,6 +457,27 @@ function BillDetail({ id }) {
             <dt className="is-total">Total</dt><dd className="is-total">{fmtMoney(bill.grandTotal)}</dd>
           </dl>
         </div>
+      </Panel>
+
+      <Panel
+        title={`Payment & invoice evidence${files?.length ? ` · ${files.length}` : ""}`}
+        actions={bill.supplier && can("accounts.read") ? (
+          <Link className="btn btn-sm btn-ghost" to={`/accounts/party-ledger?side=suppliers&party=${idOf(bill.supplier)}`}>
+            <Paperclip size={13} /> View in supplier ledger
+          </Link>
+        ) : undefined}
+      >
+        <p className="muted cr-small" style={{ marginTop: 0, marginBottom: 10 }}>
+          Attach the supplier&apos;s tax invoice / proforma, NEFT/RTGS/UTR payment receipt, or remittance advice here. Every uploaded file is automatically linked in the Supplier Ledger.
+        </p>
+        <FileUpload
+          category="vendor-bills"
+          entityType="VendorBill"
+          entityId={id}
+          existing={files || []}
+          onUploaded={reloadFiles}
+          canDelete={can("accounts.create", "accounts.update", "purchase.create")}
+        />
       </Panel>
 
       <Modal open={ask === "override" || ask === "cancel"} onClose={() => setAsk(null)} title={ask === "override" ? "Accept the mismatch" : "Cancel this bill"}

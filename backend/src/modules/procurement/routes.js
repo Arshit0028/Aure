@@ -45,7 +45,7 @@ const P = {
   qcRead: ['quality.read', 'inventory.read'],
   qcDecide: ['quality.approve', 'quality.update'],
   returned: ['inventory.update', 'inventory.create', 'quality.update'],
-  matchRead: ['accounts.read', 'purchase.read', 'inventory.read'],
+  matchRead: ['accounts.read', 'purchase.read'],
   matchWrite: ['accounts.create', 'accounts.update', 'purchase.create'],
   matchApprove: ['accounts.approve', 'purchase.approve', 'admin.update'],
   matchCancel: ['accounts.update', 'accounts.approve', 'admin.update'],
@@ -55,9 +55,9 @@ const P = {
   poDraftEdit: ['purchase.create', 'purchase.update'],
   cancelRequest: ['purchase.cancel', 'purchase.update', 'purchase.approve'],
   cancelDecide: ['purchase.approve', 'admin.update'],
-  /* Store (after GRN completion), Purchase, and Accounts may raise draft vendor bills from receipts,
-     record rate variance, and forward to Accounts for Finance acceptance & posting. */
-  billCreate: ['accounts.create', 'purchase.create', 'inventory.create', 'inventory.update', 'inventory.post'],
+  /* Purchase and Accounts raise vendor bills (from PO payment terms or receipts), record rate variance,
+     and forward to Accounts for Finance review, payment, and evidence attachment. */
+  billCreate: ['accounts.create', 'purchase.create'],
   billOverride: ['accounts.approve', 'admin.update'],
   supplierRead: ['purchase.read', 'accounts.read'],
   supplierMap: ['purchase.update', 'purchase.approve', 'inventory.update'],
@@ -183,6 +183,31 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   /* ---- GRN by Purchase, from the gate entry number ---- */
   r.get('/gate-entries/lookup', can('gateRead'), run(async (req, res) => res.json(envelope(await (await desk()).gateEntryForGrn(req.query.number)))));
   r.post('/grns/from-gate-entry', can('receive'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).grnFromGateEntry({ gateEntryNumber: req.body?.gateEntryNumber, warehouse: req.body?.warehouse, lines: req.body?.lines, closeShort: req.body?.closeShort === true, actor: req.user })))));
+
+  /* ---- PO Payment Terms Tracker & PO-driven Vendor Billing ---- */
+  const poTerms = () => import('../../services/procurement/poPaymentTerms.js');
+  r.get('/po-payment-terms', can('poRead'), run(async (req, res) =>
+    res.json(envelope(await (await poTerms()).listPoPaymentTerms({
+      view: req.query.view || 'all',
+      supplier: req.query.supplier,
+      search: req.query.search || req.query.q,
+      limit: req.query.limit,
+    })))));
+  r.get('/purchase-orders/:id/payment-terms', can('poRead'), run(async (req, res) =>
+    res.json(envelope(await (await poTerms()).poPaymentSchedule(req.params.id)))));
+  r.post('/purchase-orders/:id/payment-term-bill', can('billCreate'), json, run(async (req, res) =>
+    res.status(201).json(envelope(await (await poTerms()).createBillFromPoTerm({
+      poId: req.params.id,
+      milestoneIndex: req.body?.milestoneIndex,
+      percentage: req.body?.percentage,
+      amount: req.body?.amount,
+      supplierBillNo: req.body?.supplierBillNo,
+      supplierBillDate: req.body?.supplierBillDate,
+      dueDate: req.body?.dueDate,
+      remarks: req.body?.remarks,
+      sendToAccounts: req.body?.sendToAccounts !== false,
+      actor: req.user,
+    })))));
 
   /* ---- Vendor bills from posted GRNs, PO–GRN–invoice matched ---- */
   const handoff=()=>import('../../services/procurement/accountsHandoff.js');

@@ -29,6 +29,7 @@ import AddDraftPoLinesModal from "../components/purchase/AddDraftPoLinesModal.js
 import ChangePoTerms, { SavedPoTerms } from "../components/purchase/ChangePoTerms.jsx";
 import PoTermsRevision from "../components/purchase/PoTermsRevision.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
+import PoPaymentTermsPanel from "../components/purchase/PoPaymentTermsPanel.jsx";
 import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import RateVsLast, { RateLegend, trendClass } from "../components/purchase/RateVsLast.jsx";
@@ -480,6 +481,9 @@ export default function PurchaseOrderDetail() {
         <div className="stack po-detail-wide">
           {/* Service PO: the work recorded as completed (what the bill is built from) and the terms it carries. */}
           {service && <ServiceCompletionPanel po={po} onChanged={reload} />}
+          {["APPROVED", "RELEASED", "PARTIAL", "COMPLETED"].includes(po.status) && (
+            <PoPaymentTermsPanel key={`pt-${id}-${po.status}`} po={po} onChanged={reload} />
+          )}
           <PoFulfilment key={id} poId={id} onChanged={reload} />
           {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
           {hasAmendments && <div id="amendments"><PoAmendmentPanel key={id + "-" + (po.revision || 0)} poId={id} onChanged={reload} /></div>}

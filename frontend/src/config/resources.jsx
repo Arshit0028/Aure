@@ -451,10 +451,10 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/purchase/bills",
     module: "purchase",
-    subtitle: "Supplier invoices booked against posted receipts. The PO–GRN–invoice match is checked when a bill is posted; a supplier's invoice number is booked once.",
+    subtitle: "Supplier invoices booked against PO payment terms or posted receipts. Track PO payment milestones, attach payment evidence, and post to the supplier ledger.",
     createPath: "/purchase/bills/new",
     createLabel: "Bill from receipts",
-    createPermissions: ["accounts.create", "purchase.create", "inventory.create", "inventory.update", "inventory.post"],
+    createPermissions: ["accounts.create", "purchase.create"],
     detailPath: (r) => `/purchase/bills/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },

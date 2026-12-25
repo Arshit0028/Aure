@@ -605,8 +605,8 @@ const ALL_MODULES = [
     hue: "amber",
     home: "/inventory/balances",
     match: (p) => p.startsWith("/inventory") || dash("inventory")(p),
-    /* The store's own material check and issue for a work order, requisitions, and vendor bills from completed GRNs. */
-    uses: [(p) => /^\/workflow\/work-orders\/[^/]+\/material(\/|$)/.test(p), "/workflow/requisitions", "/purchase/bills"],
+    /* The store's own material check and issue for a work order, and requisitions. */
+    uses: [(p) => /^\/workflow\/work-orders\/[^/]+\/material(\/|$)/.test(p), "/workflow/requisitions"],
     sections: [
       {
         label: "Stock",

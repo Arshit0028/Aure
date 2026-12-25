@@ -237,33 +237,768 @@ async function runReportTool({ key, from, to, period }, user) {
 }
 
 const DOCS = [
-  { model: 'SalesOrder', perm: 'sales.read', select: 'number date status grandTotal customer deliveryStatus', populate: ['customer', 'name'] },
+  { model: 'SalesOrder', perm: ['sales.read', 'accounts.read'], select: 'number date status grandTotal customer deliveryStatus', populate: ['customer', 'name'] },
   { model: 'Quotation', perm: 'sales.read', select: 'number date status grandTotal customer', populate: ['customer', 'name'] },
-  { model: 'SalesInvoice', perm: 'sales.read', select: 'number date status grandTotal outstanding customer', populate: ['customer', 'name'] },
-  { model: 'PurchaseOrder', perm: 'purchase.read', select: 'number date status grandTotal supplier receiptStatus', populate: ['supplier', 'name'] },
-  { model: 'Grn', perm: 'purchase.read', select: 'number date status qcStatus supplier', populate: ['supplier', 'name'] },
+  { model: 'SalesInvoice', perm: ['sales.read', 'accounts.read'], select: 'number date dueDate status grandTotal outstanding customer', populate: ['customer', 'name'] },
+  { model: 'CustomerReceipt', perm: ['accounts.read', 'sales.read'], select: 'number date status amount mode reference customer', populate: ['customer', 'name'] },
+  { model: 'PurchaseOrder', perm: ['purchase.read', 'accounts.read'], select: 'number date expectedDate status grandTotal paymentTerms paymentTermDays supplier receiptStatus billingStatus', populate: ['supplier', 'name'] },
+  { model: 'VendorBill', perm: ['accounts.read', 'purchase.read'], select: 'number date dueDate status billingMode paymentTerm supplierBillNo grandTotal amountPaid outstanding supplier purchaseOrder', populate: ['supplier', 'name'] },
+  { model: 'SupplierPayment', perm: ['accounts.read', 'purchase.read'], select: 'number date status amount mode reference supplier', populate: ['supplier', 'name'] },
+  { model: 'Grn', perm: ['purchase.read', 'inventory.read'], select: 'number date status qcStatus supplier', populate: ['supplier', 'name'] },
+  { model: 'GateEntry', perm: ['inventory.read', 'purchase.read'], select: 'number date status supplier vehicleNo supplierChallanNo', populate: ['supplier', 'name'] },
   { model: 'WorkOrder', perm: 'production.read', select: 'number status productionStage quantity producedQty item requiredBy', populate: ['item', 'sku name'] },
-  { model: 'MaterialRequest', perm: 'purchase.read', select: 'number date status' },
-  { model: 'Inspection', perm: 'quality.read', select: 'number stage verdict rejectedQty' },
+  { model: 'MaterialRequest', perm: ['purchase.read', 'inventory.read', 'production.read'], select: 'number date status' },
+  { model: 'Inspection', perm: ['quality.read', 'inventory.read'], select: 'number stage verdict rejectedQty' },
+  { model: 'Shipment', perm: ['dispatch.read', 'sales.read'], select: 'number date status customer carrier trackingNumber', populate: ['customer', 'name'] },
+  { model: 'DeliveryChallan', perm: ['dispatch.read', 'sales.read'], select: 'number date status customer', populate: ['customer', 'name'] },
+  { model: 'NationalProject', perm: ['projects.read', 'sales.read', 'purchase.read'], select: 'number name clientName tenderNo awardNo poNo status contractValue awardValue totalBilled totalExpense totalMaterial cashIn cashOut', inPaise: ['contractValue', 'awardValue', 'totalBilled', 'totalExpense', 'totalMaterial', 'cashIn', 'cashOut'] },
 ];
 
+const hasDocPerm = (user, perm) => (Array.isArray(perm) ? has(user, ...perm) : has(user, perm));
+
 async function findDocument({ number }, user) {
-  const n = String(number || '').trim().slice(0, 40);
+  const n = String(number || '').trim().slice(0, 50);
   if (!n) throw E(400, 'Give a document number.');
   const rx = new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const found = [];
   for (const d of DOCS) {
-    if (!M(d.model) || !has(user, d.perm)) continue;
+    if (!M(d.model) || !hasDocPerm(user, d.perm)) continue;
     let q = M(d.model).findOne({ number: rx }).select(`${d.select} createdBy createdAt updatedAt`);
     if (d.populate) q = q.populate(d.populate[0], d.populate[1]);
     const doc = await q.populate('createdBy', 'name').lean();
-    if (doc) found.push({ type: d.model, ...doc, createdBy: doc.createdBy?.name || null });
+    if (doc) {
+      if (d.inPaise) {
+        for (const f of d.inPaise) if (typeof doc[f] === 'number') doc[f] = r2(doc[f] / 100);
+      }
+      found.push({ type: d.model, ...doc, createdBy: doc.createdBy?.name || null });
+    }
   }
   if (!found.length) return { found: false, note: `Nothing numbered ${n} that you are allowed to see.` };
   const history = has(user, 'admin.read') || has(user, 'reports.read')
     ? await M('AuditEvent').find({ entityNumber: rx }).select('action actorName message createdAt').sort({ createdAt: -1 }).limit(15).lean()
     : [];
   return { found: true, documents: found, history: history.map((h) => ({ at: h.createdAt, by: h.actorName, did: ACTION_WORDS[h.action] || h.action, note: (h.message || '').slice(0, 140) })) };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Safe, permission- & plant-scoped MongoDB query tools
+ * -------------------------------------------------------------------------- */
+
+const escRx = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const COLLECTIONS = {
+  PurchaseOrder: {
+    perms: ['purchase.read', 'accounts.read'],
+    select: 'number date expectedDate status receiptStatus billingStatus paymentTerms paymentTermDays grandTotal subTotal taxTotal supplier poType',
+    populate: [['supplier', 'code name']],
+    searchFields: ['number', 'paymentTerms', 'remarks'],
+    partyField: 'supplier',
+    partyModel: 'Supplier',
+    dateField: 'date',
+    amountField: 'grandTotal',
+  },
+  VendorBill: {
+    perms: ['accounts.read', 'purchase.read'],
+    select: 'number supplierBillNo date dueDate status billingMode paymentTerm grandTotal amountPaid outstanding accountsSentAt accountsMailedAt supplier purchaseOrder match.status match.priceVariance',
+    populate: [['supplier', 'code name'], ['purchaseOrder', 'number']],
+    searchFields: ['number', 'supplierBillNo', 'remarks'],
+    partyField: 'supplier',
+    partyModel: 'Supplier',
+    dateField: 'date',
+    dueField: 'dueDate',
+    amountField: 'grandTotal',
+    outstandingField: 'outstanding',
+  },
+  SupplierPayment: {
+    perms: ['accounts.read', 'purchase.read'],
+    select: 'number date status amount mode reference supplier remarks',
+    populate: [['supplier', 'code name']],
+    searchFields: ['number', 'reference', 'remarks'],
+    partyField: 'supplier',
+    partyModel: 'Supplier',
+    dateField: 'date',
+    amountField: 'amount',
+  },
+  Supplier: {
+    perms: ['purchase.read', 'accounts.read'],
+    select: 'code name gstin email phone city state paymentTerms paymentTermDays isActive',
+    searchFields: ['code', 'name', 'gstin', 'email', 'city'],
+    dateField: 'createdAt',
+  },
+  Grn: {
+    perms: ['purchase.read', 'inventory.read'],
+    select: 'number date status qcStatus supplier purchaseOrder supplierDcNumber',
+    populate: [['supplier', 'code name'], ['purchaseOrder', 'number']],
+    searchFields: ['number', 'supplierDcNumber', 'remarks'],
+    partyField: 'supplier',
+    partyModel: 'Supplier',
+    dateField: 'date',
+  },
+  GateEntry: {
+    perms: ['inventory.read', 'purchase.read'],
+    select: 'number date status vehicleNo supplierChallanNo supplier purchaseOrder',
+    populate: [['supplier', 'code name'], ['purchaseOrder', 'number']],
+    searchFields: ['number', 'vehicleNo', 'supplierChallanNo'],
+    partyField: 'supplier',
+    partyModel: 'Supplier',
+    dateField: 'date',
+  },
+  SalesOrder: {
+    perms: ['sales.read', 'accounts.read'],
+    select: 'number date promisedDate status deliveryStatus grandTotal customer customerPoNumber',
+    populate: [['customer', 'code name']],
+    searchFields: ['number', 'customerPoNumber', 'remarks'],
+    partyField: 'customer',
+    partyModel: 'Customer',
+    dateField: 'date',
+    amountField: 'grandTotal',
+  },
+  Quotation: {
+    perms: ['sales.read'],
+    select: 'number date validUntil status grandTotal customer',
+    populate: [['customer', 'code name']],
+    searchFields: ['number', 'remarks'],
+    partyField: 'customer',
+    partyModel: 'Customer',
+    dateField: 'date',
+    amountField: 'grandTotal',
+  },
+  SalesInvoice: {
+    perms: ['sales.read', 'accounts.read'],
+    select: 'number date dueDate status grandTotal amountReceived outstanding customer salesOrder',
+    populate: [['customer', 'code name'], ['salesOrder', 'number']],
+    searchFields: ['number', 'remarks'],
+    partyField: 'customer',
+    partyModel: 'Customer',
+    dateField: 'date',
+    dueField: 'dueDate',
+    amountField: 'grandTotal',
+    outstandingField: 'outstanding',
+  },
+  Customer: {
+    perms: ['sales.read', 'accounts.read'],
+    select: 'code name gstin email phone city state paymentTermDays isActive',
+    searchFields: ['code', 'name', 'gstin', 'email', 'city'],
+    dateField: 'createdAt',
+  },
+  CustomerReceipt: {
+    perms: ['accounts.read', 'sales.read'],
+    select: 'number date status amount mode reference customer',
+    populate: [['customer', 'code name']],
+    searchFields: ['number', 'reference', 'remarks'],
+    partyField: 'customer',
+    partyModel: 'Customer',
+    dateField: 'date',
+    amountField: 'amount',
+  },
+  Item: {
+    perms: ['inventory.read', 'purchase.read', 'sales.read', 'production.read'],
+    select: 'sku name type category materialGroup hsnSac reorderLevel standardCost isActive',
+    searchFields: ['sku', 'name', 'category', 'hsnSac'],
+    dateField: 'createdAt',
+    amountField: 'standardCost',
+  },
+  StockBalance: {
+    perms: ['inventory.read'],
+    select: 'item warehouse quantity reserved updatedAt',
+    populate: [['item', 'sku name reorderLevel'], ['warehouse', 'code name']],
+    searchFields: [],
+    dateField: 'updatedAt',
+    amountField: 'quantity',
+  },
+  WorkOrder: {
+    perms: ['production.read'],
+    select: 'number status productionStage priority quantity producedQty scrapQty plannedStart plannedEnd item salesOrder',
+    populate: [['item', 'sku name'], ['salesOrder', 'number']],
+    searchFields: ['number', 'remarks'],
+    dateField: 'createdAt',
+  },
+  MaterialRequest: {
+    perms: ['purchase.read', 'inventory.read', 'production.read'],
+    select: 'number date requiredBy status remarks',
+    searchFields: ['number', 'remarks'],
+    dateField: 'date',
+  },
+  Inspection: {
+    perms: ['quality.read', 'inventory.read'],
+    select: 'number stage verdict inspectedQty acceptedQty rejectedQty referenceNumber createdAt',
+    searchFields: ['number', 'referenceNumber'],
+    dateField: 'createdAt',
+  },
+  NationalProject: {
+    perms: ['projects.read', 'sales.read', 'purchase.read'],
+    select: 'number name clientName tenderNo awardNo poNo site status contractValue awardValue totalBilled totalExpense totalMaterial cashIn cashOut awardDate completionDate',
+    searchFields: ['number', 'name', 'clientName', 'tenderNo', 'awardNo', 'poNo', 'site'],
+    dateField: 'createdAt',
+    amountField: 'contractValue',
+    inPaise: ['contractValue', 'awardValue', 'totalBilled', 'totalExpense', 'totalMaterial', 'cashIn', 'cashOut'],
+  },
+  Expense: {
+    perms: ['accounts.read'],
+    select: 'number date status category amount description',
+    searchFields: ['number', 'category', 'description'],
+    dateField: 'date',
+    amountField: 'amount',
+  },
+  Shipment: {
+    perms: ['dispatch.read', 'sales.read'],
+    select: 'number date status carrier trackingNumber customer',
+    populate: [['customer', 'code name']],
+    searchFields: ['number', 'carrier', 'trackingNumber'],
+    partyField: 'customer',
+    partyModel: 'Customer',
+    dateField: 'date',
+  },
+  Employee: {
+    perms: ['hr.read', 'admin.read'],
+    select: 'code name designation department email phone status joiningDate',
+    populate: [['department', 'name']],
+    searchFields: ['code', 'name', 'designation', 'email'],
+    dateField: 'createdAt',
+  },
+};
+
+const COLLECTION_ALIASES = new Map([
+  ['po', 'PurchaseOrder'], ['pos', 'PurchaseOrder'], ['purchaseorder', 'PurchaseOrder'], ['purchaseorders', 'PurchaseOrder'], ['purchase_order', 'PurchaseOrder'], ['purchase_orders', 'PurchaseOrder'],
+  ['bill', 'VendorBill'], ['bills', 'VendorBill'], ['vendorbill', 'VendorBill'], ['vendorbills', 'VendorBill'], ['vendor_bill', 'VendorBill'], ['vendor_bills', 'VendorBill'], ['payable', 'VendorBill'], ['payables', 'VendorBill'],
+  ['supplierpayment', 'SupplierPayment'], ['supplierpayments', 'SupplierPayment'], ['supplier_payment', 'SupplierPayment'], ['supplier_payments', 'SupplierPayment'], ['payments', 'SupplierPayment'],
+  ['supplier', 'Supplier'], ['suppliers', 'Supplier'], ['vendor', 'Supplier'], ['vendors', 'Supplier'],
+  ['grn', 'Grn'], ['grns', 'Grn'],
+  ['gateentry', 'GateEntry'], ['gateentries', 'GateEntry'], ['gate_entry', 'GateEntry'], ['gate_entries', 'GateEntry'],
+  ['so', 'SalesOrder'], ['sos', 'SalesOrder'], ['salesorder', 'SalesOrder'], ['salesorders', 'SalesOrder'], ['sales_order', 'SalesOrder'], ['sales_orders', 'SalesOrder'],
+  ['quotation', 'Quotation'], ['quotations', 'Quotation'], ['quote', 'Quotation'], ['quotes', 'Quotation'],
+  ['invoice', 'SalesInvoice'], ['invoices', 'SalesInvoice'], ['salesinvoice', 'SalesInvoice'], ['salesinvoices', 'SalesInvoice'], ['sales_invoice', 'SalesInvoice'], ['sales_invoices', 'SalesInvoice'], ['receivable', 'SalesInvoice'], ['receivables', 'SalesInvoice'],
+  ['customer', 'Customer'], ['customers', 'Customer'], ['client', 'Customer'], ['clients', 'Customer'],
+  ['receipt', 'CustomerReceipt'], ['receipts', 'CustomerReceipt'], ['customerreceipt', 'CustomerReceipt'], ['customerreceipts', 'CustomerReceipt'], ['customer_receipt', 'CustomerReceipt'],
+  ['item', 'Item'], ['items', 'Item'], ['product', 'Item'], ['products', 'Item'], ['material', 'Item'], ['materials', 'Item'],
+  ['stock', 'StockBalance'], ['stockbalance', 'StockBalance'], ['stockbalances', 'StockBalance'], ['inventory', 'StockBalance'],
+  ['wo', 'WorkOrder'], ['wos', 'WorkOrder'], ['workorder', 'WorkOrder'], ['workorders', 'WorkOrder'], ['work_order', 'WorkOrder'],
+  ['mr', 'MaterialRequest'], ['requisition', 'MaterialRequest'], ['materialrequest', 'MaterialRequest'], ['materialrequests', 'MaterialRequest'],
+  ['inspection', 'Inspection'], ['inspections', 'Inspection'], ['qc', 'Inspection'],
+  ['project', 'NationalProject'], ['projects', 'NationalProject'], ['nationalproject', 'NationalProject'], ['nationalprojects', 'NationalProject'], ['tender', 'NationalProject'], ['tenders', 'NationalProject'],
+  ['expense', 'Expense'], ['expenses', 'Expense'],
+  ['shipment', 'Shipment'], ['shipments', 'Shipment'], ['dispatch', 'Shipment'],
+  ['employee', 'Employee'], ['employees', 'Employee'], ['staff', 'Employee'],
+]);
+
+const ALL_DB_PERMS = [...new Set(Object.values(COLLECTIONS).flatMap((c) => c.perms))];
+const hasAnyDbPerm = (user) => has(user, 'admin.read', ...ALL_DB_PERMS);
+
+function resolveCollectionName(raw) {
+  const key = String(raw || '').trim();
+  if (COLLECTIONS[key]) return key;
+  const norm = key.toLowerCase().replace(/[\s-]+/g, '');
+  return COLLECTION_ALIASES.get(norm) || COLLECTION_ALIASES.get(key.toLowerCase()) || null;
+}
+
+export async function queryDatabase({
+  collection,
+  status,
+  search,
+  partyName,
+  from,
+  to,
+  period,
+  overdueOnly = false,
+  minAmount,
+  maxAmount,
+  sortBy = 'newest',
+  groupBy,
+  limit = 20,
+}, user) {
+  const colName = resolveCollectionName(collection);
+  if (!colName) {
+    throw E(400, `Unknown collection "${collection}". Available collections: ${Object.keys(COLLECTIONS).join(', ')}.`);
+  }
+  const spec = COLLECTIONS[colName];
+  if (!has(user, 'admin.read', ...spec.perms)) {
+    throw E(403, `Reading ${colName} requires one of: ${spec.perms.join(', ')}.`);
+  }
+  const Model = M(colName);
+  if (!Model) throw E(404, `Collection ${colName} is not loaded on this server.`);
+
+  const filter = {};
+  if (status) {
+    const list = String(status).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    if (list.length === 1) filter.status = list[0];
+    else if (list.length > 1) filter.status = { $in: list };
+  }
+
+  if (from || to || period) {
+    const p = resolvePeriod({ from, to, period });
+    filter[spec.dateField || 'createdAt'] = range(p);
+  }
+
+  if (overdueOnly && spec.outstandingField && spec.dueField) {
+    filter[spec.outstandingField] = { $gt: 0.01 };
+    filter[spec.dueField] = { $lt: new Date() };
+    if (!filter.status) filter.status = { $in: ['POSTED', 'PARTIAL'] };
+  }
+
+  if (spec.amountField && (minAmount != null || maxAmount != null)) {
+    const mult = spec.inPaise?.includes(spec.amountField) ? 100 : 1;
+    const cond = {};
+    if (minAmount != null && Number.isFinite(Number(minAmount))) cond.$gte = Number(minAmount) * mult;
+    if (maxAmount != null && Number.isFinite(Number(maxAmount))) cond.$lte = Number(maxAmount) * mult;
+    if (Object.keys(cond).length) filter[spec.amountField] = cond;
+  }
+
+  if (partyName && spec.partyField && spec.partyModel && M(spec.partyModel)) {
+    const rx = new RegExp(escRx(String(partyName).trim().slice(0, 60)), 'i');
+    const parties = await M(spec.partyModel).find({ $or: [{ name: rx }, { code: rx }] }).select('_id').limit(40).lean();
+    if (!parties.length) return { collection: colName, totalMatched: 0, showing: 0, summary: { totalAmount: 0, totalOutstanding: 0, byStatus: {} }, rows: [] };
+    filter[spec.partyField] = { $in: parties.map((p) => p._id) };
+  }
+
+  if (search) {
+    const term = String(search).trim().slice(0, 60);
+    if (term) {
+      const rx = new RegExp(escRx(term), 'i');
+      const ors = (spec.searchFields || []).map((f) => ({ [f]: rx }));
+      if (spec.partyField && spec.partyModel && M(spec.partyModel)) {
+        const parties = await M(spec.partyModel).find({ $or: [{ name: rx }, { code: rx }] }).select('_id').limit(30).lean();
+        if (parties.length) ors.push({ [spec.partyField]: { $in: parties.map((p) => p._id) } });
+      }
+      if (colName === 'StockBalance' && M('Item')) {
+        const items = await M('Item').find({ $or: [{ sku: rx }, { name: rx }] }).select('_id').limit(40).lean();
+        if (items.length) ors.push({ item: { $in: items.map((i) => i._id) } });
+      }
+      if (ors.length) filter.$or = ors;
+    }
+  }
+
+  const max = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));
+  const dateField = spec.dateField || 'createdAt';
+  const sort = sortBy === 'oldest' ? { [dateField]: 1, _id: 1 }
+    : sortBy === 'amount_desc' && spec.amountField ? { [spec.amountField]: -1, _id: -1 }
+      : sortBy === 'amount_asc' && spec.amountField ? { [spec.amountField]: 1, _id: 1 }
+        : sortBy === 'due_asc' && spec.dueField ? { [spec.dueField]: 1, _id: 1 }
+          : { [dateField]: -1, _id: -1 };
+
+  let q = Model.find(filter).select(spec.select).sort(sort).limit(max);
+  for (const [field, sel] of spec.populate || []) q = q.populate(field, sel);
+
+  const amountScale = spec.inPaise?.includes(spec.amountField) ? 100 : 1;
+  const aggPromise = Model.aggregate([
+    { $match: filter },
+    {
+      $group: {
+        _id: '$status',
+        count: { $sum: 1 },
+        amount: spec.amountField ? { $sum: { $ifNull: [`$${spec.amountField}`, 0] } } : { $sum: 0 },
+        outstanding: spec.outstandingField ? { $sum: { $ifNull: [`$${spec.outstandingField}`, 0] } } : { $sum: 0 },
+      },
+    },
+  ]);
+
+  const partyGroupPromise = groupBy === 'party' && spec.partyField
+    ? Model.aggregate([
+      { $match: filter },
+      {
+        $group: {
+          _id: `$${spec.partyField}`,
+          count: { $sum: 1 },
+          amount: spec.amountField ? { $sum: { $ifNull: [`$${spec.amountField}`, 0] } } : { $sum: 0 },
+          outstanding: spec.outstandingField ? { $sum: { $ifNull: [`$${spec.outstandingField}`, 0] } } : { $sum: 0 },
+        },
+      },
+      { $sort: { amount: -1, count: -1 } },
+      { $limit: 25 },
+    ])
+    : Promise.resolve(null);
+
+  const [rowsRaw, statusBuckets, partyBuckets] = await Promise.all([q.lean(), aggPromise, partyGroupPromise]);
+
+  const rows = rowsRaw.map((doc) => {
+    const out = { ...doc };
+    if (spec.inPaise) {
+      for (const f of spec.inPaise) if (typeof out[f] === 'number') out[f] = r2(out[f] / 100);
+    }
+    return out;
+  });
+
+  const totalMatched = statusBuckets.reduce((s, b) => s + b.count, 0);
+  const totalAmount = r2(statusBuckets.reduce((s, b) => s + (b.amount || 0), 0) / amountScale);
+  const totalOutstanding = r2(statusBuckets.reduce((s, b) => s + (b.outstanding || 0), 0));
+  const byStatus = {};
+  for (const b of statusBuckets) {
+    byStatus[b._id || 'UNSPECIFIED'] = {
+      count: b.count,
+      ...(spec.amountField ? { amount: r2((b.amount || 0) / amountScale) } : {}),
+      ...(spec.outstandingField ? { outstanding: r2(b.outstanding || 0) } : {}),
+    };
+  }
+
+  let groups = undefined;
+  if (groupBy === 'status') {
+    groups = Object.entries(byStatus).map(([k, v]) => ({ status: k, ...v }));
+  } else if (groupBy === 'party' && partyBuckets) {
+    const ids = partyBuckets.map((b) => b._id).filter(Boolean);
+    const names = spec.partyModel && M(spec.partyModel) && ids.length
+      ? new Map((await M(spec.partyModel).find({ _id: { $in: ids } }).select('name code').lean()).map((p) => [S(p._id), p.name]))
+      : new Map();
+    groups = partyBuckets.map((b) => ({
+      party: names.get(S(b._id)) || 'Unassigned',
+      count: b.count,
+      ...(spec.amountField ? { amount: r2((b.amount || 0) / amountScale) } : {}),
+      ...(spec.outstandingField ? { outstanding: r2(b.outstanding || 0) } : {}),
+    }));
+  }
+
+  return {
+    collection: colName,
+    currency: 'INR',
+    totalMatched,
+    showing: rows.length,
+    summary: {
+      totalAmount: spec.amountField ? totalAmount : undefined,
+      totalOutstanding: spec.outstandingField ? totalOutstanding : undefined,
+      byStatus,
+    },
+    ...(groups ? { groups } : {}),
+    rows,
+  };
+}
+
+export async function poPaymentTermsTool({ poNumber, view = 'unbilled', search, limit = 25 } = {}, user) {
+  if (!has(user, 'purchase.read', 'accounts.read', 'admin.read')) {
+    throw E(403, 'Reading PO payment terms requires purchase.read or accounts.read.');
+  }
+  const { listPoPaymentTerms, poPaymentSchedule } = await import('./procurement/poPaymentTerms.js');
+  if (poNumber) {
+    const rx = new RegExp(`^${escRx(String(poNumber).trim())}$`, 'i');
+    const po = await M('PurchaseOrder').findOne({ number: rx }).select('_id number').lean();
+    if (!po) return { found: false, note: `Purchase order ${poNumber} not found in this plant.` };
+    return { found: true, ...(await poPaymentSchedule(S(po._id))) };
+  }
+  const data = await listPoPaymentTerms({ view, search, limit: Math.min(40, Math.max(1, Number(limit) || 25)) });
+  return {
+    view,
+    summary: data.summary,
+    orders: data.rows.map((r) => ({
+      poNumber: r.purchaseOrder.number,
+      supplier: r.purchaseOrder.supplier?.name || null,
+      status: r.purchaseOrder.status,
+      receiptState: r.purchaseOrder.receiptState,
+      receivedPct: r.purchaseOrder.receivedPct,
+      paymentTerms: r.purchaseOrder.paymentTerms || (r.purchaseOrder.paymentTermDays != null ? `${r.purchaseOrder.paymentTermDays} days` : 'Standard'),
+      poValue: r.totals.poGrandTotal,
+      billed: r.totals.totalBilled,
+      paid: r.totals.totalPaid,
+      balanceToBill: r.totals.balanceToBill,
+      hasOverdue: r.hasOverdue,
+      nextMilestone: r.nextDue ? {
+        label: r.nextDue.label,
+        percentage: r.nextDue.percentage,
+        amount: r.nextDue.amount,
+        dueDate: r.nextDue.dueDate?.slice(0, 10),
+        status: r.nextDue.status,
+        overdue: r.nextDue.overdue,
+      } : null,
+      milestones: r.milestones.map((m) => ({
+        label: m.label,
+        percentage: m.percentage,
+        amount: m.amount,
+        dueDate: m.dueDate?.slice(0, 10),
+        status: m.status,
+        overdue: m.overdue,
+        billNumber: m.bill?.number || null,
+        evidenceFiles: m.bill?.evidenceCount || 0,
+      })),
+    })),
+  };
+}
+
+export async function partyLedgerSummary({ side = 'supplier', query } = {}, user) {
+  const isSupplier = String(side || 'supplier').toLowerCase().startsWith('sup');
+  if (isSupplier && !has(user, 'accounts.read', 'purchase.read', 'admin.read')) {
+    throw E(403, 'Supplier ledger summary requires accounts.read or purchase.read.');
+  }
+  if (!isSupplier && !has(user, 'accounts.read', 'sales.read', 'admin.read')) {
+    throw E(403, 'Customer ledger summary requires accounts.read or sales.read.');
+  }
+  const PartyModel = M(isSupplier ? 'Supplier' : 'Customer');
+  const q = String(query || '').trim().slice(0, 60);
+  if (!q) throw E(400, `Provide a ${isSupplier ? 'supplier' : 'customer'} name or code.`);
+  const rx = new RegExp(escRx(q), 'i');
+  const matches = await PartyModel.find({ $or: [{ name: rx }, { code: rx }, { gstin: rx }] })
+    .select('code name gstin paymentTerms paymentTermDays')
+    .limit(10)
+    .lean();
+  if (!matches.length) return { found: false, note: `No ${isSupplier ? 'supplier' : 'customer'} matching "${q}".` };
+
+  const party = matches.find((m) => m.name.toLowerCase() === q.toLowerCase() || m.code?.toLowerCase() === q.toLowerCase()) || matches[0];
+  const now = new Date();
+
+  if (isSupplier) {
+    const [bills, payments, openPos] = await Promise.all([
+      M('VendorBill').find({ supplier: party._id, status: { $nin: ['CANCELLED', 'REJECTED'] } })
+        .select('number supplierBillNo date dueDate status billingMode paymentTerm grandTotal amountPaid outstanding purchaseOrder')
+        .populate('purchaseOrder', 'number')
+        .sort({ date: -1 })
+        .limit(50)
+        .lean(),
+      M('SupplierPayment').find({ supplier: party._id, status: { $nin: ['CANCELLED', 'REJECTED'] } })
+        .select('number date status amount mode reference')
+        .sort({ date: -1 })
+        .limit(30)
+        .lean(),
+      M('PurchaseOrder').find({ supplier: party._id, status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] } })
+        .select('number date grandTotal paymentTerms receiptStatus billingStatus')
+        .sort({ date: -1 })
+        .limit(20)
+        .lean(),
+    ]);
+    const totalBilled = r2(bills.reduce((s, b) => s + Number(b.grandTotal || 0), 0));
+    const totalPaid = r2(payments.filter((p) => ['POSTED', 'COMPLETED', 'CLOSED'].includes(p.status)).reduce((s, p) => s + Number(p.amount || 0), 0));
+    const openPayable = r2(bills.filter((b) => ['POSTED', 'PARTIAL'].includes(b.status)).reduce((s, b) => s + Number(b.outstanding || 0), 0));
+    const overdueBills = bills.filter((b) => ['POSTED', 'PARTIAL'].includes(b.status) && Number(b.outstanding || 0) > 0.01 && b.dueDate && new Date(b.dueDate) < now);
+    return {
+      found: true,
+      side: 'supplier',
+      party,
+      otherMatches: matches.length > 1 ? matches.slice(1).map((m) => `${m.name} (${m.code})`) : [],
+      summary: {
+        billCount: bills.length,
+        paymentCount: payments.length,
+        openPoCount: openPos.length,
+        totalBilled,
+        totalPaid,
+        openPayable,
+        overdueCount: overdueBills.length,
+        overdueAmount: r2(overdueBills.reduce((s, b) => s + Number(b.outstanding || 0), 0)),
+      },
+      recentBills: bills.slice(0, 12).map((b) => ({
+        number: b.number, supplierBillNo: b.supplierBillNo, poNumber: b.purchaseOrder?.number || null,
+        date: b.date?.toISOString?.().slice(0, 10), dueDate: b.dueDate?.toISOString?.().slice(0, 10),
+        status: b.status, term: b.paymentTerm?.label || null, total: r2(b.grandTotal), paid: r2(b.amountPaid), outstanding: r2(b.outstanding),
+      })),
+      recentPayments: payments.slice(0, 10).map((p) => ({
+        number: p.number, date: p.date?.toISOString?.().slice(0, 10), status: p.status, amount: r2(p.amount), mode: p.mode, reference: p.reference,
+      })),
+      openPurchaseOrders: openPos.slice(0, 10),
+    };
+  }
+
+  const [invoices, receipts, openSos] = await Promise.all([
+    M('SalesInvoice').find({ customer: party._id, status: { $nin: ['CANCELLED', 'REJECTED'] } })
+      .select('number date dueDate status grandTotal amountReceived outstanding')
+      .sort({ date: -1 })
+      .limit(50)
+      .lean(),
+    M('CustomerReceipt').find({ customer: party._id, status: { $nin: ['CANCELLED', 'REJECTED'] } })
+      .select('number date status amount mode reference')
+      .sort({ date: -1 })
+      .limit(30)
+      .lean(),
+    M('SalesOrder').find({ customer: party._id, status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] } })
+      .select('number date grandTotal deliveryStatus')
+      .sort({ date: -1 })
+      .limit(20)
+      .lean(),
+  ]);
+  const totalInvoiced = r2(invoices.reduce((s, i) => s + Number(i.grandTotal || 0), 0));
+  const totalReceived = r2(receipts.filter((r) => ['POSTED', 'COMPLETED', 'CLOSED'].includes(r.status)).reduce((s, r) => s + Number(r.amount || 0), 0));
+  const openReceivable = r2(invoices.filter((i) => ['POSTED', 'PARTIAL'].includes(i.status)).reduce((s, i) => s + Number(i.outstanding || 0), 0));
+  const overdueInvoices = invoices.filter((i) => ['POSTED', 'PARTIAL'].includes(i.status) && Number(i.outstanding || 0) > 0.01 && i.dueDate && new Date(i.dueDate) < now);
+  return {
+    found: true,
+    side: 'customer',
+    party,
+    otherMatches: matches.length > 1 ? matches.slice(1).map((m) => `${m.name} (${m.code})`) : [],
+    summary: {
+      invoiceCount: invoices.length,
+      receiptCount: receipts.length,
+      openSoCount: openSos.length,
+      totalInvoiced,
+      totalReceived,
+      openReceivable,
+      overdueCount: overdueInvoices.length,
+      overdueAmount: r2(overdueInvoices.reduce((s, i) => s + Number(i.outstanding || 0), 0)),
+    },
+    recentInvoices: invoices.slice(0, 12).map((i) => ({
+      number: i.number, date: i.date?.toISOString?.().slice(0, 10), dueDate: i.dueDate?.toISOString?.().slice(0, 10),
+      status: i.status, total: r2(i.grandTotal), received: r2(i.amountReceived), outstanding: r2(i.outstanding),
+    })),
+    recentReceipts: receipts.slice(0, 10),
+    openSalesOrders: openSos.slice(0, 10),
+  };
+}
+
+export async function inventoryLookup({ query, lowStockOnly = false, limit = 25 } = {}, user) {
+  if (!has(user, 'inventory.read', 'admin.read')) {
+    throw E(403, 'Inventory lookup requires inventory.read.');
+  }
+  const max = Math.max(1, Math.min(50, Math.floor(Number(limit) || 25)));
+  const itemFilter = { isActive: { $ne: false } };
+  if (query) {
+    const rx = new RegExp(escRx(String(query).trim().slice(0, 60)), 'i');
+    itemFilter.$or = [{ sku: rx }, { name: rx }, { category: rx }, { hsnSac: rx }];
+  }
+  if (lowStockOnly) itemFilter.reorderLevel = { $gt: 0 };
+
+  const items = await M('Item').find(itemFilter)
+    .select('sku name type category reorderLevel standardCost')
+    .limit(lowStockOnly ? 250 : max)
+    .lean();
+  if (!items.length) return { count: 0, items: [] };
+
+  const balances = await M('StockBalance').find({ item: { $in: items.map((i) => i._id) } })
+    .populate('warehouse', 'code name')
+    .lean();
+  const byItem = new Map();
+  for (const b of balances) {
+    const k = S(b.item);
+    if (!byItem.has(k)) byItem.set(k, []);
+    byItem.get(k).push({ warehouse: b.warehouse?.code || b.warehouse?.name || 'WH', qty: r2(b.quantity), reserved: r2(b.reserved) });
+  }
+
+  let rows = items.map((it) => {
+    const whs = byItem.get(S(it._id)) || [];
+    const onHand = r2(whs.reduce((s, w) => s + w.qty, 0));
+    const reserved = r2(whs.reduce((s, w) => s + w.reserved, 0));
+    const reorderLevel = Number(it.reorderLevel || 0);
+    return {
+      sku: it.sku,
+      name: it.name,
+      type: it.type,
+      category: it.category || null,
+      onHand,
+      reserved,
+      available: r2(onHand - reserved),
+      reorderLevel,
+      belowReorder: reorderLevel > 0 && onHand <= reorderLevel,
+      warehouses: whs.filter((w) => w.qty !== 0 || w.reserved !== 0),
+    };
+  });
+
+  if (lowStockOnly) rows = rows.filter((r) => r.belowReorder);
+  rows = rows.slice(0, max);
+  return { count: rows.length, lowStockOnly, items: rows };
+}
+
+export async function databaseOverview(args, user) {
+  if (!hasAnyDbPerm(user)) throw E(403, 'Database overview requires read access to at least one ERP module.');
+  const now = new Date();
+  const out = { generatedAt: now.toISOString(), currency: 'INR', modules: {} };
+  const tasks = [];
+
+  if (has(user, 'purchase.read', 'accounts.read', 'admin.read') && M('PurchaseOrder')) {
+    tasks.push((async () => {
+      const [total, openAgg] = await Promise.all([
+        M('PurchaseOrder').countDocuments({}),
+        M('PurchaseOrder').aggregate([
+          { $match: { status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] } } },
+          { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ['$grandTotal', 0] } } } },
+        ]),
+      ]);
+      out.modules.purchaseOrders = { total, openCount: openAgg[0]?.count || 0, openValue: r2(openAgg[0]?.value || 0) };
+    })());
+  }
+
+  if (has(user, 'accounts.read', 'purchase.read', 'admin.read') && M('VendorBill')) {
+    tasks.push((async () => {
+      const [total, draftCount, unpaidAgg, overdueAgg] = await Promise.all([
+        M('VendorBill').countDocuments({ status: { $nin: ['CANCELLED', 'REJECTED'] } }),
+        M('VendorBill').countDocuments({ status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'] } }),
+        M('VendorBill').aggregate([
+          { $match: { status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 } } },
+          { $group: { _id: null, count: { $sum: 1 }, outstanding: { $sum: '$outstanding' } } },
+        ]),
+        M('VendorBill').aggregate([
+          { $match: { status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 }, dueDate: { $lt: now } } },
+          { $group: { _id: null, count: { $sum: 1 }, outstanding: { $sum: '$outstanding' } } },
+        ]),
+      ]);
+      out.modules.vendorBills = {
+        total,
+        openDrafts: draftCount,
+        unpaidCount: unpaidAgg[0]?.count || 0,
+        totalPayable: r2(unpaidAgg[0]?.outstanding || 0),
+        overdueCount: overdueAgg[0]?.count || 0,
+        overduePayable: r2(overdueAgg[0]?.outstanding || 0),
+      };
+    })());
+  }
+
+  if (has(user, 'sales.read', 'accounts.read', 'admin.read') && M('SalesOrder')) {
+    tasks.push((async () => {
+      const [total, openAgg] = await Promise.all([
+        M('SalesOrder').countDocuments({}),
+        M('SalesOrder').aggregate([
+          { $match: { status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] } } },
+          { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ['$grandTotal', 0] } } } },
+        ]),
+      ]);
+      out.modules.salesOrders = { total, openCount: openAgg[0]?.count || 0, openValue: r2(openAgg[0]?.value || 0) };
+    })());
+  }
+
+  if (has(user, 'sales.read', 'accounts.read', 'admin.read') && M('SalesInvoice')) {
+    tasks.push((async () => {
+      const [total, unpaidAgg, overdueAgg] = await Promise.all([
+        M('SalesInvoice').countDocuments({ status: { $nin: ['CANCELLED', 'REJECTED'] } }),
+        M('SalesInvoice').aggregate([
+          { $match: { status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 } } },
+          { $group: { _id: null, count: { $sum: 1 }, outstanding: { $sum: '$outstanding' } } },
+        ]),
+        M('SalesInvoice').aggregate([
+          { $match: { status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 }, dueDate: { $lt: now } } },
+          { $group: { _id: null, count: { $sum: 1 }, outstanding: { $sum: '$outstanding' } } },
+        ]),
+      ]);
+      out.modules.salesInvoices = {
+        total,
+        unpaidCount: unpaidAgg[0]?.count || 0,
+        totalReceivable: r2(unpaidAgg[0]?.outstanding || 0),
+        overdueCount: overdueAgg[0]?.count || 0,
+        overdueReceivable: r2(overdueAgg[0]?.outstanding || 0),
+      };
+    })());
+  }
+
+  if (has(user, 'inventory.read', 'admin.read') && M('Item')) {
+    tasks.push((async () => {
+      const [items, openGates, stockedSkus] = await Promise.all([
+        M('Item').countDocuments({ isActive: { $ne: false } }),
+        M('GateEntry') ? M('GateEntry').countDocuments({ status: { $in: ['ARRIVED', 'PARTIAL'] } }) : 0,
+        M('StockBalance') ? M('StockBalance').countDocuments({ quantity: { $gt: 0 } }) : 0,
+      ]);
+      out.modules.inventory = { activeItems: items, stockedLines: stockedSkus, openGateEntries: openGates };
+    })());
+  }
+
+  if (has(user, 'production.read', 'admin.read') && M('WorkOrder')) {
+    tasks.push((async () => {
+      const active = await M('WorkOrder').countDocuments({ status: { $in: ['RELEASED', 'PARTIAL', 'IN_PROGRESS', 'APPROVED'] } });
+      out.modules.production = { activeWorkOrders: active };
+    })());
+  }
+
+  if (has(user, 'projects.read', 'sales.read', 'purchase.read', 'admin.read') && M('NationalProject')) {
+    tasks.push((async () => {
+      const agg = await M('NationalProject').aggregate([
+        { $group: { _id: null, count: { $sum: 1 }, contractPaise: { $sum: { $ifNull: ['$contractValue', 0] } }, expensePaise: { $sum: { $ifNull: ['$totalExpense', 0] } } } },
+      ]);
+      if (agg[0]?.count) {
+        out.modules.projects = {
+          count: agg[0].count,
+          totalContractValue: r2((agg[0].contractPaise || 0) / 100),
+          totalExpense: r2((agg[0].expensePaise || 0) / 100),
+        };
+      }
+    })());
+  }
+
+  if (has(user, 'approvals.read', 'admin.read') && M('ApprovalRequest')) {
+    tasks.push((async () => {
+      const pending = await M('ApprovalRequest').countDocuments({ status: 'PENDING' });
+      out.modules.approvals = { pending };
+    })());
+  }
+
+  await Promise.all(tasks);
+  return out;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -347,8 +1082,78 @@ export const TOOLS = [
     run: ({ topics } = {}, user) => buildContext(user, Array.isArray(topics) ? topics : []),
   },
   {
-    name: 'find_document', description: 'Look up a document by its number (sales order, quotation, invoice, PO, GRN, work order, requisition, inspection) with its status and recent history.',
+    name: 'find_document', description: 'Look up any document by its number (SO, quotation, sales invoice, receipt, PO, vendor bill, supplier payment, GRN, gate entry, work order, requisition, inspection, shipment, project) with its status and recent history.',
     parameters: { type: 'object', properties: { number: { type: 'string' } }, required: ['number'] }, run: findDocument,
+  },
+  {
+    name: 'database_overview',
+    description: 'Live MongoDB overview of counts and financial totals (₹) across all ERP collections the caller is permitted to read: Purchase Orders, Vendor Bills/Payables, Sales Orders, Sales Invoices/Receivables, Inventory, Work Orders, National Projects, and Pending Approvals.',
+    parameters: { type: 'object', properties: {} },
+    run: databaseOverview,
+  },
+  {
+    name: 'query_database',
+    description: 'Safe read-only MongoDB query and aggregation over live ERP collections (PurchaseOrder, VendorBill, SupplierPayment, Supplier, Grn, GateEntry, SalesOrder, Quotation, SalesInvoice, Customer, CustomerReceipt, Item, StockBalance, WorkOrder, MaterialRequest, Inspection, NationalProject, Expense, Shipment, Employee). Supports status filter, search, partyName filter, date period, overdueOnly, amount bounds, sorting, and groupBy ("status" or "party").',
+    parameters: {
+      type: 'object',
+      properties: {
+        collection: { type: 'string', description: 'Collection name, e.g. PurchaseOrder, VendorBill, SupplierPayment, Supplier, SalesOrder, SalesInvoice, Customer, Item, StockBalance, WorkOrder, NationalProject, GateEntry, Grn, Expense.' },
+        status: { type: 'string', description: 'Optional status or comma-separated statuses, e.g. "POSTED,PARTIAL" or "APPROVED".' },
+        search: { type: 'string', description: 'Optional text search (document number, item SKU/name, remarks, party name).' },
+        partyName: { type: 'string', description: 'Optional supplier or customer name filter.' },
+        period,
+        from: date('Start day'),
+        to: date('End day'),
+        overdueOnly: { type: 'boolean', description: 'If true on VendorBill or SalesInvoice, returns only unpaid overdue documents.' },
+        minAmount: { type: 'number', description: 'Optional minimum value in INR.' },
+        maxAmount: { type: 'number', description: 'Optional maximum value in INR.' },
+        sortBy: { type: 'string', enum: ['newest', 'oldest', 'amount_desc', 'amount_asc', 'due_asc'] },
+        groupBy: { type: 'string', enum: ['status', 'party'], description: 'Optional aggregation grouping.' },
+        limit: { type: 'integer', description: 'Max rows to return (1-50, default 20).' },
+      },
+      required: ['collection'],
+    },
+    run: queryDatabase,
+  },
+  {
+    name: 'po_payment_terms',
+    description: 'Track PO payment terms across all issued Purchase Orders (or inspect one PO by poNumber): parses advance/delivery/credit/retention milestones, exact ₹ amounts, due dates, receipt %, linked Vendor Bills, payment status, and unbilled balance.',
+    parameters: {
+      type: 'object',
+      properties: {
+        poNumber: { type: 'string', description: 'Optional specific PO number (e.g. "PO/2026/00024") to inspect its full milestone schedule.' },
+        view: { type: 'string', enum: ['unbilled', 'due', 'partial', 'overdue', 'all'], description: 'Filter view when listing multiple POs (default: "unbilled").' },
+        search: { type: 'string', description: 'Optional supplier name, PO number, or payment term text filter.' },
+        limit: { type: 'integer', description: 'Max POs to return (default 25).' },
+      },
+    },
+    run: poPaymentTermsTool,
+  },
+  {
+    name: 'party_ledger_summary',
+    description: 'Live Supplier or Customer ledger summary from MongoDB: total billed/invoiced, total paid/received, open outstanding, overdue amounts, recent bills/invoices, payments/receipts, and open orders.',
+    parameters: {
+      type: 'object',
+      properties: {
+        side: { type: 'string', enum: ['supplier', 'customer'], description: '"supplier" for payables ledger or "customer" for receivables ledger.' },
+        query: { type: 'string', description: 'Supplier or customer name, code, or GSTIN.' },
+      },
+      required: ['side', 'query'],
+    },
+    run: partyLedgerSummary,
+  },
+  {
+    name: 'inventory_lookup',
+    description: 'Live inventory lookup by item SKU, name, or category, or all items currently at or below reorder level, with warehouse-wise on-hand and reserved quantities.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional item SKU, name, category, or HSN search.' },
+        lowStockOnly: { type: 'boolean', description: 'If true, returns only items at or below their reorder level.' },
+        limit: { type: 'integer', description: 'Max items to return (default 25).' },
+      },
+    },
+    run: inventoryLookup,
   },
 ];
 
@@ -357,6 +1162,10 @@ export function toolsFor(user) {
   return TOOLS.filter((t) => {
     if (t.name === 'find_people' || t.name === 'team_activity') return canSeePeople(user);
     if (t.name === 'list_reports' || t.name === 'run_report') return has(user, 'reports.read');
+    if (t.name === 'query_database' || t.name === 'database_overview') return hasAnyDbPerm(user);
+    if (t.name === 'po_payment_terms') return has(user, 'purchase.read', 'accounts.read', 'admin.read');
+    if (t.name === 'party_ledger_summary') return has(user, 'accounts.read', 'purchase.read', 'sales.read', 'admin.read');
+    if (t.name === 'inventory_lookup') return has(user, 'inventory.read', 'admin.read');
     return true;
   });
 }
@@ -376,4 +1185,7 @@ export async function runTool(name, args, user) {
   }
 }
 
-export default { TOOLS, toolsFor, runTool, resolvePeriod, personActivity, teamActivity, istDay };
+export default {
+  TOOLS, toolsFor, runTool, resolvePeriod, personActivity, teamActivity, istDay,
+  queryDatabase, poPaymentTermsTool, partyLedgerSummary, inventoryLookup, databaseOverview,
+};

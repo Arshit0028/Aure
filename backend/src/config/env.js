@@ -78,13 +78,14 @@ export const env = {
     model: process.env.ANTHROPIC_MODEL || "claude-opus-5-5",
     effort: process.env.ANTHROPIC_EFFORT || "medium",
   },
-  /* Groq (modules/projects) — optional server-side tender PDF & project assistance. */
+  /* Groq (modules/projects + services/groqAI.js) — tender PDF extraction & ERP Copilot over live MongoDB. */
   groq: {
     apiKey: (process.env.GROQ_API_KEY || "").trim(),
+    copilotModel: (process.env.GROQ_COPILOT_MODEL || "llama-3.3-70b-versatile").trim(),
     projectModel: (process.env.GROQ_PROJECT_MODEL || "openai/gpt-oss-20b").trim(),
     visionModel: (process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b").trim(),
   },
-  /* anthropic | openai — which model provider answers when both keys are set (default: anthropic). */
+  /* anthropic | groq | openai — which model provider answers when multiple keys are set (default: anthropic -> groq -> openai). */
   aiProvider: (process.env.AI_PROVIDER || "").toLowerCase(),
   allowNegativeStock: bool(process.env.ALLOW_NEGATIVE_STOCK, false),
   seed: {

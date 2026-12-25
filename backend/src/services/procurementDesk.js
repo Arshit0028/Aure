@@ -300,7 +300,32 @@ export async function matchBill(billId, session = null) {
   const links = raw?.grnLinks || [];
   const issues = [];
   let priceVariance = 0;
-  if (bill.purchaseOrder) {
+  if (bill.purchaseOrder && bill.billingMode === 'PO_PAYMENT_TERM') {
+    const po = await M('PurchaseOrder').findById(bill.purchaseOrder).session(session).lean();
+    if (!po) {
+      issues.push({ code: 'PO_MISSING', message: 'Linked purchase order was not found.' });
+    } else {
+      if (['DRAFT', 'PENDING_APPROVAL', 'REJECTED', 'CANCELLED'].includes(po.status)) {
+        issues.push({ code: 'PO_NOT_APPROVED', message: `${po.number} is ${String(po.status).toLowerCase()} — approve the PO before posting.` });
+      }
+      const otherBills = await M('VendorBill').find({
+        purchaseOrder: po._id,
+        _id: { $ne: bill._id },
+        status: { $nin: ['CANCELLED', 'REJECTED'] },
+      }).select('grandTotal').session(session).lean();
+      const totalWithThis = r2(otherBills.reduce((s, b) => s + Number(b.grandTotal || 0), 0) + Number(bill.grandTotal || 0));
+      if (totalWithThis > r2(po.grandTotal || 0) + 1) {
+        issues.push({ code: 'TOTAL', message: `Combined bills on ${po.number} (₹${totalWithThis}) exceed PO grand total ₹${r2(po.grandTotal || 0)}.` });
+      }
+      priceVariance = r2((bill.lines || []).reduce((s, l) => s + Number(l.rateVariance || 0), 0));
+      if (Math.abs(priceVariance) > 0.01) {
+        issues.push({ code: 'PRICE', message: `Rate variance of ${priceVariance > 0 ? '+' : ''}₹${priceVariance} vs PO ${po.number}.` });
+      }
+    }
+    if (raw?.invoiceTotal != null && Math.abs(Number(raw.invoiceTotal) - Number(bill.grandTotal)) > 1) {
+      issues.push({ code: 'TOTAL', message: `The supplier's invoice total ${raw.invoiceTotal} differs from the computed ${bill.grandTotal}.` });
+    }
+  } else if (bill.purchaseOrder) {
     const po = await M('PurchaseOrder').findById(bill.purchaseOrder).session(session).lean();
     const grns = await M('Grn').find({ _id: { $in: links.map((l) => l.grn) } }).session(session).lean();
     for (const bl of bill.lines || []) {
@@ -530,6 +555,22 @@ export async function claimBilledQty(bill, session, actor) {
   const m = await matchBill(bill._id, session);
   if (!['MATCHED', 'OVERRIDDEN'].includes(m.status)) {
     throw conflict(`PO–GRN–invoice match failed: ${m.issues.map((i) => i.message).join(' ')}`, { code: 'MATCH_EXCEPTION', issues: m.issues });
+  }
+  if (bill.billingMode === 'PO_PAYMENT_TERM') {
+    const po = await M('PurchaseOrder').findById(bill.purchaseOrder).select('grandTotal').session(session).lean();
+    const posted = await M('VendorBill').find({
+      purchaseOrder: bill.purchaseOrder,
+      _id: { $ne: bill._id },
+      status: { $in: ['POSTED', 'PARTIAL', 'CLOSED', 'COMPLETED'] },
+    }).select('grandTotal').session(session).lean();
+    const totalPosted = r2(posted.reduce((s, b) => s + Number(b.grandTotal || 0), 0) + Number(bill.grandTotal || 0));
+    const poTotal = r2(po?.grandTotal || 0);
+    await M('PurchaseOrder').updateOne(
+      { _id: bill.purchaseOrder },
+      { $set: { billingStatus: poTotal > 0 && totalPosted >= poTotal - 1 ? 'BILLED' : 'PARTIAL' } },
+      { session },
+    );
+    return;
   }
   const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1 }, session });
   const receipts=await M('Grn').find({_id:{$in:(raw?.grnLinks||[]).map(l=>l.grn)},purchaseOrder:bill.purchaseOrder,status:'POSTED'}).select('lines').session(session).lean();
