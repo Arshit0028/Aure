@@ -384,7 +384,7 @@ router.use('/bills', crudRouter({
   model: VendorBill, module: 'purchase', entityType: 'VendorBill',
   searchable: ['number', 'supplierBillNo'], filters: ['supplier', 'status', 'purchaseOrder'],
   populate: [{ path: 'supplier', select: 'code name gstin' }, { path: 'purchaseOrder', select: 'number' }],
-  detailPopulate: [{ path: 'purchaseOrder', select: 'number' }, { path: 'grns', select: 'number date' }, { path: 'lines.item', select: 'sku name' }],
+  detailPopulate: [{ path: 'grns', select: 'number date' }, { path: 'lines.item', select: 'sku name' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
     protectBillWorkflow(payload);

@@ -63,29 +63,33 @@ function Accounts({ id, busy, act }) {
   const path = "/procurement/vendor-bills/" + id + "/accounts";
   const { data, error, reload } = useResource(path);
   const [mailNote, setMailNote] = useState("");
+  const [handoff, setHandoff] = useState(null);
+  useEffect(() => { setHandoff(null); setMailNote(""); }, [id]);
   if (error) return <p role="alert">{errText(error)}</p>;
-  if (!data) return null;
+  const info = data || handoff ? { ...(data || {}), ...(handoff || {}) } : null;
+  if (!info) return null;
   const send = (explicitEmail) => {
-    if (explicitEmail && !window.confirm("Email this bill summary to " + data.recipient + " through the mail centre?")) return;
+    if (explicitEmail && !window.confirm("Email this bill summary to " + info.recipient + " through the mail centre?")) return;
     act(async () => {
       try {
         const res = await post(path, explicitEmail ? { email: true } : { autoEmail: true }, { silent: true });
+        if (res?.data) setHandoff((prev) => ({ ...(prev || {}), ...res.data }));
         if (res?.data?.mailNote) setMailNote(res.data.mailNote);
       } finally { reload(); }
-    }, explicitEmail ? `Emailed ${data.recipient}` : `Sent to Accounts (${data.recipient || "ERP inbox"})`);
+    }, explicitEmail ? `Emailed ${info.recipient}` : `Sent to Accounts (${info.recipient || "ERP inbox"})`);
   };
   return <Panel title="Accounts review & email handoff">
     <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-      {data.sentAt
-        ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={15} style={{ color: "var(--ok, #16a34a)" }} /> Forwarded {fmtDate(data.sentAt)}</span>
+      {info.sentAt
+        ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={15} style={{ color: "var(--ok, #16a34a)" }} /><span>Forwarded {fmtDate(info.sentAt)}</span></span>
         : <button className="btn btn-signal" disabled={busy} onClick={() => send(false)}><Send size={14} /> Send to Accounts</button>}
-      {data.mailedAt
-        ? <span className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Mail size={14} /> Emailed {data.recipient} on {fmtDate(data.mailedAt)}</span>
-        : data.recipient
-          ? <button className="btn" disabled={busy} onClick={() => send(true)}><Mail size={14} /> Email Accounts · {data.recipient}</button>
+      {info.mailedAt
+        ? <span className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Mail size={14} /><span>Emailed {info.recipient} on {fmtDate(info.mailedAt)}</span></span>
+        : info.recipient
+          ? <button className="btn" disabled={busy} onClick={() => send(true)}><Mail size={14} /> Email Accounts · {info.recipient}</button>
           : <p className="muted" style={{ margin: 0 }}>Ask your administrator to configure this plant’s Accounts email. You can still forward in the ERP.</p>}
     </div>
-    {mailNote && !data.mailedAt && <p className="muted cr-small" style={{ margin: "6px 0 0" }}>{mailNote}</p>}
+    {mailNote && !info.mailedAt && <p className="muted cr-small" style={{ margin: "6px 0 0" }}>{mailNote}</p>}
   </Panel>;
 }
 
