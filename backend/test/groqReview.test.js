@@ -101,3 +101,13 @@ test('truncated page keeps local readings and allows the next page inside the sa
   assert.match(d.vision.notes[0],/incomplete page/);
   assert.equal(d.rows[0].amount,row.amount);
 });
+
+test('equivalent UOM spellings and comma-formatted numbers do not trigger false scan conflicts',()=>{
+  const local=[{point:'1',description:'Plastering - 12mm thick',uom:'SQM',quantity:'1,200.00',rate:'150.00',amount:'1,80,000.00'}];
+  const vision=[{point:'1',description:'Plastering 12mm thick.',uom:'Sq.m.',quantity:'1200',rate:'150',amount:'180000'}];
+  const res=comparePage(local,vision);
+  assert.equal(res.flagged,0);
+  assert.equal(local[0].scanConflict,undefined);
+  assert.equal(local[0].visionNote,undefined);
+});
+

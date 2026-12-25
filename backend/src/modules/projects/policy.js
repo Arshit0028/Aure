@@ -31,7 +31,25 @@ export function extendedPaise(q,rate) {
   return result;
 }
 export function qtyAdd(a,b){return Number((Number(a)+Number(b)).toFixed(6));}
-export function unit(v){const k=identity(v).replace(/\./g,'');return ({'M2':'SQM','M²':'SQM','SQ M':'SQM','SQ METER':'SQM','SQUARE METRE':'SQM','M3':'CUM','M³':'CUM','CU M':'CUM','CUBIC METRE':'CUM','M':'MTR','METER':'MTR','METRE':'MTR','METERS':'MTR','NO':'NOS','NUMBER':'NOS','NUMBERS':'NOS','LS':'JOB','LUMP SUM':'JOB','KGS':'KG','KILOGRAM':'KG','LITRE':'LTR','LITRES':'LTR','HOUR':'HR','HOURS':'HR','RMT':'MTR','RM':'MTR','RUNNING METRE':'MTR','RUNNING METER':'MTR','EACH':'NOS','EA':'NOS','UNIT':'NOS','SQMETER':'SQM','SQ METRE':'SQM','CU METRE':'CUM'}[k]||k);}
+const UNIT_ALIASES = {
+  M2:'SQM','M²':'SQM','SQ M':'SQM','SQMTR':'SQM','SQMTRS':'SQM','SQ MTR':'SQM','SQ MTRS':'SQM','SQ MT':'SQM','SQMT':'SQM','S Q M':'SQM','SQ METER':'SQM','SQ METRE':'SQM','SQ METERS':'SQM','SQ METRES':'SQM','SQMETER':'SQM','SQMETRE':'SQM','SQUARE METER':'SQM','SQUARE METRE':'SQM','SQUARE METERS':'SQM','SQUARE METRES':'SQM',
+  'SQ FT':'SQFT','SFT':'SQFT','S F T':'SQFT','SQ FEET':'SQFT','SQUARE FEET':'SQFT','SQUARE FOOT':'SQFT',
+  M3:'CUM','M³':'CUM','CU M':'CUM','CUMTR':'CUM','CUMTRS':'CUM','CU MTR':'CUM','CU MTRS':'CUM','CU MT':'CUM','CUMT':'CUM','C U M':'CUM','CU METER':'CUM','CU METRE':'CUM','CU METERS':'CUM','CU METRES':'CUM','CUBIC METER':'CUM','CUBIC METRE':'CUM','CUBIC METERS':'CUM','CUBIC METRES':'CUM',
+  'CU FT':'CFT','C F T':'CFT','CU FEET':'CFT','CUBIC FEET':'CFT','CUBIC FOOT':'CFT',
+  M:'MTR',MTRS:'MTR',METER:'MTR',METRE:'MTR',METERS:'MTR',METRES:'MTR',RMT:'MTR',RMTS:'MTR','R M':'MTR','R MT':'MTR','R MTR':'MTR','R MTRS':'MTR',RM:'MTR','RUNNING METRE':'MTR','RUNNING METER':'MTR','RUNNING METRES':'MTR','RUNNING METERS':'MTR',
+  'R FT':'RFT','R F T':'RFT','RUNNING FEET':'RFT',FEET:'FT',FOOT:'FT',KMS:'KM','K M':'KM',KILOMETER:'KM',KILOMETRE:'KM',KILOMETERS:'KM',KILOMETRES:'KM',
+  NO:'NOS',NUM:'NOS',NUMBER:'NOS',NUMBERS:'NOS',EACH:'NOS',EA:'NOS',UNIT:'NOS',UNITS:'NOS',PC:'PCS',PIECE:'PCS',PIECES:'PCS',SETS:'SET',PAIRS:'PAIR',POINTS:'POINT',PTS:'POINT',PT:'POINT',LOTS:'LOT',
+  BOXES:'BOX',PKTS:'PKT',PACKET:'PKT',PACKETS:'PKT',BAGS:'BAG',DRUMS:'DRUM',ROLLS:'ROLL',BUNDLES:'BUNDLE',SHEETS:'SHEET',PANELS:'PANEL',LENGTHS:'LENGTH',COILS:'COIL',
+  KGS:'KG',KILOGRAM:'KG',KILOGRAMS:'KG','M T':'MT',TON:'MT',TONS:'MT',TONNE:'MT',TONNES:'MT','METRIC TON':'MT','METRIC TONNE':'MT','METRIC TONNES':'MT',QNTL:'QTL',QUINTAL:'QTL',QUINTALS:'QTL',GMS:'GM',GRAM:'GM',GRAMS:'GM',
+  LTRS:'LTR',LITRE:'LTR',LITRES:'LTR',LITER:'LTR',LITERS:'LTR',
+  LS:'JOB','L S':'JOB','LUMP SUM':'JOB',LUMPSUM:'JOB','LUMP-SUM':'JOB',JOBS:'JOB','COMPLETE JOB':'JOB',
+  HRS:'HR',HOUR:'HR',HOURS:'HR',DAYS:'DAY',MANDAY:'DAY',MANDAYS:'DAY','MAN DAY':'DAY','MAN DAYS':'DAY',MONTHS:'MONTH',YEARS:'YEAR',YR:'YEAR',YRS:'YEAR',SHIFTS:'SHIFT',VISITS:'VISIT',TESTS:'TEST',
+};
+export function unit(v){
+  const k=identity(v).replace(/^PER\s+/,'').replace(/\./g,' ').replace(/\s+/g,' ').trim();
+  const compact=k.replace(/\s+/g,'');
+  return UNIT_ALIASES[k]||UNIT_ALIASES[compact]||k;
+}
 export function masterSku(row, distinctKind = false) { const scope = distinctKind ? row.kind : (row.kind==='MATERIAL'?'MATERIAL':'PRODUCT'); return 'NILS002-PRJ-'+digest([scope,identity(row.description),row.uom]).slice(0,24).toUpperCase(); }
 export function normalizeRows(input) {
   if (!Array.isArray(input) || !input.length || input.length>MAX_POINTS) invalid('Provide 1–'+MAX_POINTS+' reviewed lines.');

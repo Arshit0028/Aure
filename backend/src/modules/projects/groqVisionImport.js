@@ -19,7 +19,7 @@ const basePrompt = [
   'Return valid JSON matching {"lines":["verbatim line"],"headers":["col1","col2"],"rows":[["v1","v2"]]}.',
   '1. "lines": list every printed text line OUTSIDE tables in print order (organisation header, Name of Work / Subject / Scope of Work, client, tender/NIT/LOA/PO/WO numbers, dates, annexure references, quoted rates "amounting to Rs. ...", "Say Rs. ...", GST/tax inclusivity clauses, and contract/award totals such as Total Supply Portion / Total Erection Portion / Total Civil Portion / Total Order Value).',
   '2. If the page contains ANY ruled or borderless BOQ/pricing/schedule OR Award summary table (e.g. SCHEDULE OF QUANTITY AND PRICES for Supply / Erection / Civil Works / Testing & Commissioning / O&M with Schedule & Annexure columns): put column header texts in "headers" ([] if continuation page has no repeated header) and EVERY table row in "rows" with the exact same column count as "headers".',
-  '3. Keep multi-line wrapped item descriptions together in the Description cell on the item row (omit SAP sub-line wrappers like (10.10) from creating separate rows). Keep duplicate/repeating line items verbatim — NEVER drop or merge repeated tender lines. Keep sub-items (3(a), 8(b)), section headings (Civil Works, Supply, Erection, Testing & Commissioning), per-line GST rows, carry-forward rows, and footer summary rows (Sub Total, Taxable Value, CGST, SGST, IGST, GST @ 18%, Total Supply Portion, Total Erection Portion, Grand Total, Total Order Value) as rows in "rows".',
+  '3. Keep multi-line wrapped item descriptions together in the Description cell on the item row (omit SAP sub-line wrappers like (10.10) from creating separate rows). Keep duplicate/repeating line items verbatim — NEVER drop or merge repeated tender lines. Keep sub-items (3(a), 8(b)), unpriced section headings (Civil Works, Supply, Erection, Testing & Commissioning — ALWAYS leave Unit, Qty, Rate, and Amount as "" on unpriced section headings, NEVER put "0" or "NOS"), per-line GST rows, carry-forward rows, and footer summary rows (Sub Total, Taxable Value, CGST, SGST, IGST, GST @ 18%, Total Supply Portion, Total Erection Portion, Grand Total, Total Order Value) as rows in "rows".',
   '4. Copy S.No./Point, HSN/SAC, Unit, Quantity, Unit Rate, and Amount digits, decimals (e.g. 19,62,92,626.06 or 7435538.533), and commas VERBATIM as printed. Use "" for blank cells. Never calculate, round, alter, or invent numbers.',
   '5. Return {"lines":[...],"headers":[],"rows":[]} if there is no table on the page (and {"lines":[],"headers":[],"rows":[]} if the page is blank or a drawing with no text).'
 ].join(' ');
@@ -148,72 +148,90 @@ function parseJsonContent(content) {
   return JSON.parse(cleaned);
 }
 
+const VISION_FALLBACK_MODELS = [
+  'qwen/qwen3.8-27b',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+];
+
 export async function readVisionPage(image, key, { prompt = basePrompt, signal, request = fetch, sleep = wait, model = process.env.GROQ_VISION_MODEL?.trim() || 'qwen/qwen3.8-27b' } = {}) {
-  const payload = JSON.stringify({
-    model,
-    temperature: 0,
-    max_completion_tokens: 12000,
-    ...(model.startsWith('qwen/') ? { reasoning_effort: 'none', reasoning_format: 'hidden' } : {}),
-    response_format: { type: 'json_object' },
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + image.toString('base64') } }
-      ]
-    }]
-  });
-  if (Buffer.byteLength(payload) > 5_000_000) throw new VisionImportError('model', false);
+  const candidates = [model, ...VISION_FALLBACK_MODELS].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+  const imageUrl = 'data:image/jpeg;base64,' + image.toString('base64');
 
-  for (let attempt = 0; attempt < 4; attempt++) {
-    signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(45_000);
-    let response;
-    try {
-      response = await request('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        redirect: 'error',
-        body: payload,
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key.trim() }
-      });
-    } catch (error) {
+  for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
+    const activeModel = candidates[mIdx];
+    const payload = JSON.stringify({
+      model: activeModel,
+      temperature: 0,
+      max_completion_tokens: 12000,
+      ...(activeModel.startsWith('qwen/') ? { reasoning_effort: 'none', reasoning_format: 'hidden' } : {}),
+      response_format: { type: 'json_object' },
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: imageUrl } }
+        ]
+      }]
+    });
+    if (Buffer.byteLength(payload) > 5_000_000) throw new VisionImportError('model', false);
+
+    let tryNextModel = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
       signal?.throwIfAborted();
-      throw new VisionImportError(error?.name === 'TimeoutError' ? 'timeout' : 'provider', false);
-    }
-
-    if (!response.ok) {
-      const { status } = response;
-      const retryHeader = response.headers?.get?.('retry-after');
-      const resetHeader = response.headers?.get?.('x-ratelimit-reset-tokens') || response.headers?.get?.('x-ratelimit-reset-requests');
-      await response.body?.cancel?.().catch(() => {});
-      if (status === 401 || status === 403) throw new VisionImportError('credentials', true);
-      if (status === 400 || status === 404 || status === 413) throw new VisionImportError('model', true);
-      if (status === 429 || status >= 500) {
-        const parsedRetry = Number(retryHeader) * 1000 || (retryHeader ? Date.parse(retryHeader) - Date.now() : 0) || parseResetMs(resetHeader) || 0;
-        const delay = Math.max(800 * 2 ** attempt, parsedRetry);
-        if (attempt === 3 || delay > 25_000) throw new VisionImportError(status === 429 ? 'limit' : 'provider', true);
-        await sleep(delay, undefined, { signal });
-        continue;
+      const timeout = AbortSignal.timeout(45_000);
+      let response;
+      try {
+        response = await request('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          redirect: 'error',
+          body: payload,
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key.trim() }
+        });
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw new VisionImportError(error?.name === 'TimeoutError' ? 'timeout' : 'provider', false);
       }
-      throw new VisionImportError('provider', false);
-    }
 
-    let data;
-    try {
-      data = await response.json();
-    } catch {
-      throw new VisionImportError('invalid', false);
+      if (!response.ok) {
+        const { status } = response;
+        const retryHeader = response.headers?.get?.('retry-after');
+        const resetHeader = response.headers?.get?.('x-ratelimit-reset-tokens') || response.headers?.get?.('x-ratelimit-reset-requests');
+        await response.body?.cancel?.().catch(() => {});
+        if (status === 401 || status === 403) throw new VisionImportError('credentials', true);
+        if (status === 404 && mIdx < candidates.length - 1) {
+          tryNextModel = true;
+          break;
+        }
+        if (status === 400 || status === 404 || status === 413) throw new VisionImportError('model', true);
+        if (status === 429 || status >= 500) {
+          const parsedRetry = Number(retryHeader) * 1000 || (retryHeader ? Date.parse(retryHeader) - Date.now() : 0) || parseResetMs(resetHeader) || 0;
+          const delay = Math.max(800 * 2 ** attempt, parsedRetry);
+          if (attempt === 3 || delay > 25_000) throw new VisionImportError(status === 429 ? 'limit' : 'provider', true);
+          await sleep(delay, undefined, { signal });
+          continue;
+        }
+        throw new VisionImportError('provider', false);
+      }
+
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new VisionImportError('invalid', false);
+      }
+      const choice = data?.choices?.[0];
+      if (choice?.finish_reason !== 'stop') throw new VisionImportError('incomplete', false);
+      let parsed;
+      try {
+        parsed = parseJsonContent(choice.message.content);
+      } catch {
+        throw new VisionImportError('invalid', false);
+      }
+      return normalizeGridAndLines(parsed);
     }
-    const choice = data?.choices?.[0];
-    if (choice?.finish_reason !== 'stop') throw new VisionImportError('incomplete', false);
-    let parsed;
-    try {
-      parsed = parseJsonContent(choice.message.content);
-    } catch {
-      throw new VisionImportError('invalid', false);
-    }
-    return normalizeGridAndLines(parsed);
+    if (!tryNextModel) break;
   }
   throw new VisionImportError('limit', true);
 }

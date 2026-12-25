@@ -7,7 +7,7 @@ import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
 import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, autoResolveDuplicatePoints, duplicateRowAt, SCOPE_PART_LABELS, summarizeProjectScopeParts, resolvePointAnnexure, buildAnnexureSummary } from './annexure.js';
-import { confirmedCoverage, coveragePlan, matchedScans, prepareRates, roundingPreview } from './tenderReview.js';
+import { applySubItemFixes, confirmedCoverage, coveragePlan, matchedScans, prepareRates, reconcileRowToPrintedAmount, reconcileRowToQtyTimesRate, roundingPreview, suggestedSubItemPoint } from './tenderReview.js';
 import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
@@ -109,6 +109,10 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  const decisionRef=useRef(null),coverageRef=useRef(null);
  const checks=useMemo(()=>draftChecks(rows),[rows]);const blocked=checks.filter((errors,i)=>errors.length||review?.rows[i]?.errors?.length).length;
  const duplicatePointCount=checks.filter(errors=>errors.some(e=>e.startsWith('Duplicate point'))).length;
+ const subItemCount=rows.filter(r=>r.referenceCheck&&!r.pointVerified).length;
+ const ocrConflictCount=rows.filter(r=>r.scanConflict&&!r.scanVerified).length;
+ const missingUomCount=rows.filter(r=>!String(r.uom||'').trim()).length;
+ const priceMismatchCount=checks.filter(errors=>errors.includes('Reconcile quantity, rate and amount')).length;
  const hasKindConflict=Boolean(review&&!review.ready&&review.rows?.some(r=>r.errors?.some(e=>/conflicting unit or classification|different item type or status/i.test(e))));
  const pendingRounding=rows.filter(r=>r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT').length;
  const headerReady=!!(header.name.trim()&&header.clientName.trim()&&[header.tenderNo,header.awardNo,header.poNo].some(v=>v.trim()));
@@ -263,6 +267,33 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    try{await checkMasters(lines,inspection.sourceHash,taxMethod,nextDistinct);}
    finally{setBusy(false);requestAnimationFrame(()=>reveal(decisionRef));}
  }
+ async function applyQuickFix(nextRows){
+   const prepared=prepareRates(nextRows);
+   setR(prepared);
+   const remaining=draftChecks(prepared).some(x=>x.length);
+   if(!remaining){
+     setOnlyBlocked(false);
+     if(inspection?.sourceHash&&!prepared.some(r=>r.needsFormulaReview)&&!busy){
+       setBusy(true);
+       try{await checkMasters(prepared,inspection.sourceHash,taxMethod,allowDistinctKinds);}
+       finally{setBusy(false);}
+     }
+   }
+ }
+ function confirmManualPages(pages){
+   setSourceReasons(prev=>{
+     const next={...prev};
+     for(const pg of pages||[]){
+       if(!String(next[pg.name]||'').trim()||String(next[pg.name]).trim().length<5){
+         next[pg.name]=pg.tableDetected
+           ? 'Verified headings, columns and printed BOQ values against original PDF.'
+           : 'Verified against original PDF — cover, terms or non-BOQ reference page.';
+       }
+     }
+     return next;
+   });
+   setConfirmed(false);
+ }
  async function create(){
    if(!canLock||!confirmed||busy)return;
    setBusy(true);setError('');
@@ -341,13 +372,35 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        <button type="button" className="tp-source-link" onClick={()=>viewSource(row)}>{row.source}</button>
        {' · Point '+row.point+' · ₹'+row.amount+' (other scan '+row.scanChoices.amount.filter(v=>v!==row.amount).join(', ')+')'}
      </p>)}
-     <Button secondary onClick={()=>setR(rows.map(row=>alignedScans.includes(row)?{...row,scanVerified:true}:row))}>
+     <Button secondary onClick={()=>applyQuickFix(rows.map(row=>alignedScans.includes(row)?{...row,scanVerified:true}:row))}>
        I checked these {alignedScans.length} amounts against the PDF
      </Button>
    </div>}
+   {ocrConflictCount>0&&ocrConflictCount>alignedScans.length&&<div className="tp-rounding">
+     <strong>{ocrConflictCount} {ocrConflictCount===1?'line has':'lines have'} OCR scan readings to confirm</strong>
+     <Button secondary onClick={()=>applyQuickFix(rows.map(r=>r.scanConflict&&!r.scanVerified?{...r,scanVerified:true}:r))}>Confirm all {ocrConflictCount} OCR readings</Button>
+   </div>}
+   {subItemCount>0&&<div className="tp-rounding">
+     <strong>{subItemCount} scanned sub-item {subItemCount===1?'reference needs':'references need'} prefix confirmation</strong>
+     <div className="np-row">
+       <Button secondary onClick={()=>applyQuickFix(applySubItemFixes(rows,true))}>Fix prefixes &amp; verify ({subItemCount})</Button>
+       <Button secondary onClick={()=>applyQuickFix(applySubItemFixes(rows,false))}>Keep printed &amp; verify</Button>
+     </div>
+   </div>}
+   {missingUomCount>0&&<div className="tp-rounding">
+     <strong>{missingUomCount} {missingUomCount===1?'line is':'lines are'} missing a unit (UOM)</strong>
+     <Button secondary onClick={()=>applyQuickFix(rows.map(r=>!String(r.uom||'').trim()?{...r,uom:'JOB'}:r))}>Set missing units to JOB</Button>
+   </div>}
+   {priceMismatchCount>0&&<div className="tp-rounding">
+     <strong>{priceMismatchCount} {priceMismatchCount===1?'line has':'lines have'} Qty × Rate ≠ Printed Amount</strong>
+     <div className="np-row">
+       <Button secondary onClick={()=>applyQuickFix(rows.map((r,idx)=>checks[idx].includes('Reconcile quantity, rate and amount')?reconcileRowToPrintedAmount(r):r))}>Match printed amounts (exact PDF total)</Button>
+       <Button secondary onClick={()=>applyQuickFix(rows.map((r,idx)=>checks[idx].includes('Reconcile quantity, rate and amount')?reconcileRowToQtyTimesRate(r):r))}>Recalculate from Qty × Rate</Button>
+     </div>
+   </div>}
    {duplicatePointCount>0&&<div className="tp-rounding">
      <strong>{duplicatePointCount} lines share a duplicate point number</strong>
-     <Button secondary onClick={()=>setR(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
+     <Button secondary onClick={()=>applyQuickFix(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
    </div>}
    {hasKindConflict&&!allowDistinctKinds&&<div className="tp-rounding">
      <strong>Some repeated BOQ descriptions use different item types (WORK / PRODUCT / MATERIAL)</strong>
@@ -384,7 +437,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        {noteRequired&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}
        {!verifiedTotalsMatch&&<Notice error>Printed totals must match the reviewed BOQ exactly.</Notice>}
      </details>
-     <CoverageSummary plan={sourcePlan} viewSource={viewSource} openFiles={()=>{reveal(sourcesRef);reveal(coverageRef);}}/>
+     <CoverageSummary plan={sourcePlan} viewSource={viewSource} openFiles={()=>{reveal(sourcesRef);reveal(coverageRef);}} onConfirmManual={confirmManualPages}/>
      <div className="tp-decision-actions">
        <label className="np-check"><input type="checkbox" disabled={!canLock} checked={confirmed&&canLock} onChange={e=>setConfirmed(e.target.checked)}/>
         I verified the project details, original pages, line types, quantities, units, printed rates and amounts, totals, material takeoffs and proposed masters.
@@ -489,7 +542,9 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
       {k==='point'&&<small className="tp-row-no">Row {i+1}</small>}{k==='description'?<textarea rows={3} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
     <td>
      <small className="tp-row-no">{r.annexure?`${r.annexure} · `:''}{r.source}</small>
-     {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span>New {review.rows[i].create?.type}</span>:<span className="np-good">Check source</span>}
+     {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span className="np-good">New {review.rows[i].create?.type}</span>:r.rateBasis==='PRINTED_AMOUNT'?<span className="np-good">Exact printed total</span>:<span className="np-good">Verified</span>}
+     {!String(r.uom||'').trim()&&<div className="tp-evidence"><small>Quick UOM</small><div>{['NOS','SQM','CUM','MTR','KG','JOB','LOT','SET'].map(u=><button type="button" key={u} onClick={()=>update('uom',u)}>{u}</button>)}</div></div>}
+     {checks[i].includes('Reconcile quantity, rate and amount')&&(()=>{const qn=n(r.quantity),rn=n(r.rate),an=n(r.amount);const qr=Number.isFinite(qn)&&Number.isFinite(rn)?linePaise(qn,rn):NaN;return <div className="tp-evidence"><small>1-click price match</small><div>{Number.isFinite(an)&&<button type="button" onClick={()=>setR(rows.map((x,j)=>j===i?reconcileRowToPrintedAmount(x):x))}>Keep printed ₹{r.amount}</button>}{Number.isFinite(qr)&&<button type="button" onClick={()=>setR(rows.map((x,j)=>j===i?reconcileRowToQtyTimesRate(x):x))}>Use Qty×Rate {money(qr)}</button>}</div></div>;})()}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>viewSource(r)}>Open source page</button>}
      {r.scanConflict&&<div className="tp-evidence">
        {r.visionNote&&<p>Groq reading · {r.visionNote}</p>}
@@ -500,10 +555,12 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        <label><input type="checkbox" checked={!!r.scanVerified} onChange={e=>update('scanVerified',e.target.checked)}/> Values checked against PDF</label>
      </div>}
      {r.referenceCheck&&r.referenceHint&&<p className="np-warning">{r.referenceHint}</p>}
+     {r.referenceCheck&&!r.pointVerified&&suggestedSubItemPoint(r)&&<button type="button" className="tp-source-link" onClick={()=>setR(rows.map((x,j)=>j===i?{...x,point:suggestedSubItemPoint(x),pointVerified:true}:x))}>Use {suggestedSubItemPoint(r)} &amp; verify</button>}
      {r.referenceCheck&&<label className="tp-evidence"><input type="checkbox" checked={!!r.pointVerified} onChange={e=>update('pointVerified',e.target.checked)}/> Sub-item checked against PDF</label>}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>compare(r)}>Compare here</button>}
      {r.otherPoint&&checks[i].some(x=>x.startsWith('Duplicate point'))&&<small className="tp-row-no">Other scan reading · {r.otherPoint}</small>}
      {r.scanSuggestion&&<button type="button" className="tp-source-link" onClick={()=>update(r.scanSuggestion.field,r.scanSuggestion.value)}>Use {r.scanSuggestion.field} {r.scanSuggestion.value} after checking PDF</button>}
+     {errors.length>0&&!r.amount&&!r.rate&&<button type="button" className="tp-source-link" onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove non-BOQ heading row</button>}
      <LineDetails>{()=><>
       {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
       <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>

@@ -89,9 +89,14 @@ function numeric(raw,ocr){
  return {v:s,changed:false};
 }
 function cleanUnit(s,ocr){
- const literal=s.trim();if(!ocr)return unit(literal);
+ const literal=s.trim();
+ if(!ocr)return unit(literal);
  // Only remove isolated punctuation around a known unit. Ambiguous words stay editable.
- const r=literal.replace(/^\W+|\W+$/g,'').trim();
+ const r=literal.replace(/^[^A-Za-z0-9²³]+|[^A-Za-z0-9²³]+$/g,'').trim();
+ if(/^[A-Za-z](?:\s+[A-Za-z]){1,3}$/.test(r)){
+  const joined=unit(r.replace(/\s+/g,''));
+  if(/^(?:SQM|CUM|MTR|NOS|PCS|SET|JOB|LOT|LTR|RMT|SQFT|CFT|RFT|KG|MT|KM)$/.test(joined))return joined;
+ }
  return unit(r);
 }
 // An OCR token is numeric evidence only if it is a numeric cell, not prose
@@ -167,7 +172,23 @@ function indexRow(a,m){
  const numbered=a.filter((cell,j)=>norm(value(cell))===String(j+1)).length;
  if(a.length>=5&&numbered>=a.length-2&&norm(get(a,m.amount)).startsWith('6')&&norm(get(a,m.uom))==='3')return true;
  return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
-function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
+function childOf(point,section){
+ const rp=cleanPoint(section).toUpperCase(),rk=cleanPoint(point).toUpperCase();
+ if(rp&&rk&&rk!==rp&&rk.startsWith(rp+'.'))return true;
+ const k=pointKey(point),p=pointKey(section);
+ return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));
+}
+const blankPlaceholder=x=>{const s=String(x??'').trim();return !s||/^[-–—_./\\*:\s]+$|^(?:nil|n\/?a|none)$/i.test(s);};
+const cleanZeroOrBlank=x=>{const s=String(x??'').trim();return blankPlaceholder(s)||/^(?:₹|INR|Rs\.?)?\s*0+(?:\.0+)?(?:\s*\/-)?$/i.test(s);};
+const sectionHeadingMarker=p=>/^(?:(?:part|sec(?:tion)?|sub[\s-]*head|head|sch(?:edule)?|group|annex(?:ure)?)[\s.:_-]*)?(?:[A-Za-z]{1,3}|[IVXL]{1,5}|\d+(?:\.\d+)*)[.)]?$/i.test(String(p||'').trim());
+function looksLikeSectionTitle(d){
+ const s=String(d||'').trim();
+ if(!s||s.length>220||!/[A-Za-z]/.test(s))return false;
+ if(/^(?:part|sec(?:tion)?|sub[\s-]*head|head|sch(?:edule)?|group|annex(?:ure)?|chapter|division|package|category|scope)\b/i.test(s))return true;
+ if(/^(?:[A-Z]|[IVXL]{1,5})\s*[.):–-]\s+[A-Z]/.test(s))return true;
+ const letters=s.replace(/[^A-Za-z]/g,'');
+ return letters.length>=4&&letters===letters.toUpperCase()&&!/\d{4,}/.test(s);
+}
 // A repeated ruled PDF table can have a damaged or absent header. Inherit only an
 // independently recognized layout with the same column count and multiple priced-row
 // anchors. Any contradictory recognized header rejects inheritance.
@@ -408,6 +429,9 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    if(pdf&&lastItem&&!parent&&!u&&!q0&&!r0&&!a0){
     const openSubCode=/^\(\d+(?:\.\d+)*$/.test(p);
     const subCode=/^\(\d+(?:\.\d+)*\)$/.test(p)||openSubCode||p===')'||(lastItem._openSubCode&&/^\d*(?:\.\d+)*\)$/.test(p));
+    if(!p&&d&&looksLikeSectionTitle(d)){
+     sections.push({point:d.slice(0,24),description:d,sheet:sheet.name,index:i});lastItem=null;recognized++;unpriced++;continue;
+    }
     if((!p&&d&&!metadataCaption(cells))||subCode){
      if(openSubCode)lastItem._openSubCode=true;
      else if(/\)$/.test(p))lastItem._openSubCode=false;
@@ -463,6 +487,19 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
      if(possibleSection||!zeroOrBlank(r0)||!zeroOrBlank(a0)){uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});}
      continue;
    }
+   // Clean BOQ section headings (e.g. "A | CIVIL WORKS", "1 | EARTHWORK", "PART-II | ERECTION")
+   // have descriptive text and empty/dash/nil (or clean-zero on non-OCR/Vision sheets) measure & price cells,
+   // followed by priced BOQ items. Keep them as section context instead of emitting broken error rows.
+   if(!parent&&d&&/[A-Za-z]/.test(d)&&blankPlaceholder(u)&&blankPlaceholder(q0)&&
+      (blankPlaceholder(r0)&&blankPlaceholder(a0)||(!sheet.cellReads&&cleanZeroOrBlank(r0)&&cleanZeroOrBlank(a0)))&&
+      ((p&&sectionHeadingMarker(p))||(!p&&looksLikeSectionTitle(d)))){
+     const hasLaterPriced=a.slice(i+1).some(r=>!blankRow(r)&&(measuredUnit(get(r,m.uom))||isNumber(numeric(get(r,m.quantity),ocr).v)||isNumber(numeric(get(r,m.amount),ocr).v)))||
+       (pdf&&sheets.slice(sheetIndex+1,sheetIndex+3).some(ns=>(ns.rows||[]).some(r=>!blankRow(r)&&r.length>=4&&r.filter(x=>isNumber(numeric(value(x),ocr).v)).length>=2)));
+     if(hasLaterPriced){
+       sections.push({point:p||d.slice(0,24),description:d,sheet:sheet.name,index:i});lastItem=null;recognized++;unpriced++;
+       continue;
+     }
+   }
    // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
    if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
    const issues=evidenceRead?.notes||[];if(inherited)issues.push('Continuation layout recovered from a verified adjacent table; check source alignment.');const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
@@ -501,7 +538,11 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)||!rawKind&&/^supply(?: of|$)/i.test(schedule)&&!/erection|install|commission|service|work|construction/i.test(schedule)?'PRODUCT':'WORK';
    const rawHsn=hsnCol!==undefined?get(cells,hsnCol).replace(/\s+/g,''):'';
    const hsnSac=/^\d{4,10}$/.test(rawHsn)?rawHsn:'';
-   const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0,...(hsnSac?{hsnSac}:{}),...(alt?.some(Boolean)?{ocrAlternatives:alt}:{})};
+   let resolvedUom=cleanUnit(u,ocr);
+   if(!resolvedUom&&!parent&&/\b(?:lump\s*sum|l\.?\s*s\.?|complete\s+job|testing\s*(?:&|and)\s*commissioning)\b/i.test(desc)&&Number.isFinite(number(vals.quantity.v))&&number(vals.quantity.v)>0&&Number.isFinite(number(vals.amount.v))){
+     resolvedUom='JOB';
+   }
+   const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:resolvedUom,quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0,...(hsnSac?{hsnSac}:{}),...(alt?.some(Boolean)?{ocrAlternatives:alt}:{})};
    if(evidenceRead?.pointChanged)row.referenceCheck=true;
    // OCR can lose the leftmost digit on multiple successive children. A matching
    // amount does not confirm a reference. Show the actual heading, never renumber.
