@@ -7,7 +7,91 @@ import { digest, identity, text, number, paise, unit } from './policy.js';
 const M = name => mongoose.model(name);
 const same = (a, b) => String(a?._id || a) === String(b?._id || b);
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_MODEL = () => process.env.GROQ_MATERIALS_MODEL || process.env.GROQ_TEXT_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+const FALLBACK_MODELS = [
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
+  'qwen/qwen3-32b',
+  'qwen/qwen3.8-27b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+];
+const MODEL_CACHE_TTL_MS = 15 * 60 * 1000;
+const workingModelCache = new Map();
+
+export function candidateGroqModels() {
+  const configured = [
+    process.env.GROQ_MATERIALS_MODEL,
+    process.env.GROQ_PROJECT_MODEL,
+    process.env.GROQ_TEXT_MODEL,
+    ...FALLBACK_MODELS,
+  ];
+  const out = [];
+  for (const raw of configured) {
+    const m = String(raw || '').trim();
+    if (m && !out.includes(m)) out.push(m);
+  }
+  return out;
+}
+
+const DEFAULT_MODEL = () => candidateGroqModels()[0];
+
+function isModelUnavailableError(status, detail) {
+  if (status === 404) return true;
+  if (status !== 400 && status !== 403) return false;
+  return /model_not_found|model_decommissioned|does not exist|do not have access|decommissioned|not supported|deprecated/i.test(String(detail || ''));
+}
+
+function isJsonFormatError(status, detail) {
+  return status === 400 && /response_format|json_validate_failed|json_object|structured output/i.test(String(detail || ''));
+}
+
+function modelSpecificOptions(model) {
+  const opts = {};
+  if (model.startsWith('openai/gpt-oss-')) opts.reasoning_effort = 'low';
+  else if (model.startsWith('qwen/')) {
+    opts.reasoning_effort = 'none';
+    opts.reasoning_format = 'hidden';
+  }
+  return opts;
+}
+
+function rankDiscoveredChatModel(id) {
+  const s = String(id || '').toLowerCase();
+  if (!s || /whisper|tts|orpheus|playai|guard|safeguard|embed|rerank|moderation|prompt-guard|compound-beta-mini/.test(s)) return -1;
+  if (s.includes('gpt-oss-20b')) return 100;
+  if (s.includes('gpt-oss-120b')) return 95;
+  if (s.includes('qwen3')) return 90;
+  if (s.includes('llama-4')) return 85;
+  if (s.includes('llama-3.3')) return 80;
+  if (s.includes('llama-3.1')) return 75;
+  if (s.includes('kimi') || s.includes('deepseek')) return 70;
+  return 50;
+}
+
+async function discoverLiveGroqModels(apiKey, fetchImpl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetchImpl(GROQ_MODELS_URL, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    const list = Array.isArray(data?.data) ? data.data : [];
+    return list
+      .filter(m => m && m.active !== false && rankDiscoveredChatModel(m.id) > 0)
+      .sort((a, b) => rankDiscoveredChatModel(b.id) - rankDiscoveredChatModel(a.id))
+      .map(m => String(m.id).trim());
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const UOM_DEFAULTS = {
   NOS: ['Numbers', 0], PCS: ['Pieces', 0], SET: ['Set', 0], BAG: ['Bag', 0], BAGS: ['Bags', 0],
@@ -101,7 +185,51 @@ export function normalizeMaterialSuggestions(parsed, requestedPoints, storeItems
   });
 }
 
-async function callGroqMaterials({ pointsBatch, catalogueSummary, apiKey, fetchImpl = fetch }) {
+async function requestGroqOnce({ model, systemPrompt, userPayload, apiKey, fetchImpl, useJsonFormat = true }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
+  try {
+    const response = await fetchImpl(GROQ_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.15,
+        max_completion_tokens: 6000,
+        ...modelSpecificOptions(model),
+        ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: JSON.stringify(userPayload) },
+        ],
+      }),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      return { ok: false, status: response.status, detail, headers: response.headers };
+    }
+    const payload = await response.json();
+    const content = payload?.choices?.[0]?.message?.content;
+    const parsed = parseJsonObject(content);
+    if (!parsed || !Array.isArray(parsed.points)) {
+      return { ok: false, status: 502, parseFailed: true, detail: 'unreadable JSON structure' };
+    }
+    return { ok: true, parsed, model };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw Object.assign(new Error('Groq AI material estimation timed out. Select fewer points or retry.'), { status: 504, expose: true });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGroqMaterials({ pointsBatch, catalogueSummary, apiKey, preferredModel, fetchImpl = fetch }) {
   const systemPrompt = [
     'You are a senior Indian EPC, Civil, Electrical Substation, Stainless Steel & Clean Room project quantity surveyor.',
     'Analyze each BOQ point and return STRICT JSON ONLY matching:',
@@ -125,46 +253,53 @@ async function callGroqMaterials({ pointsBatch, catalogueSummary, apiKey, fetchI
     nationalStoreCatalogue: catalogueSummary,
   };
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
-  try {
-    const response = await fetchImpl(GROQ_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: DEFAULT_MODEL(),
-        temperature: 0.15,
-        max_tokens: 4096,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: JSON.stringify(userPayload) },
-        ],
-      }),
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw Object.assign(new Error(`Groq AI returned HTTP ${response.status}${detail ? ': ' + detail.slice(0, 140) : ''}`), { status: 502, expose: true });
+  const queue = [];
+  const pushUnique = m => { const s = String(m || '').trim(); if (s && !queue.includes(s)) queue.push(s); };
+  if (preferredModel) pushUnique(preferredModel);
+  for (const m of candidateGroqModels()) pushUnique(m);
+
+  let discovered = false;
+  let lastError = null;
+  for (let idx = 0; idx < queue.length; idx++) {
+    const model = queue[idx];
+    let res = await requestGroqOnce({ model, systemPrompt, userPayload, apiKey, fetchImpl, useJsonFormat: true });
+    if (!res.ok && isJsonFormatError(res.status, res.detail)) {
+      res = await requestGroqOnce({ model, systemPrompt, userPayload, apiKey, fetchImpl, useJsonFormat: false });
     }
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    const parsed = parseJsonObject(content);
-    if (!parsed || !Array.isArray(parsed.points)) {
+    if (!res.ok && res.status === 429) {
+      const retrySec = Number(res.headers?.get?.('retry-after')) || 1.5;
+      const waitMs = Math.max(500, Math.min(4000, Math.round(retrySec * 1000)));
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+      res = await requestGroqOnce({ model, systemPrompt, userPayload, apiKey, fetchImpl, useJsonFormat: true });
+    }
+    if (res.ok) return { parsed: res.parsed, model };
+
+    lastError = res;
+    if (res.status === 401) {
+      throw Object.assign(new Error('Groq API key was rejected (HTTP 401). Check GROQ_API_KEY in Render environment settings.'), { status: 502, expose: true });
+    }
+    if (isModelUnavailableError(res.status, res.detail)) {
+      // If we are about to exhaust our static candidates, ask Groq for live chat models on this account.
+      if (!discovered && idx === queue.length - 1) {
+        discovered = true;
+        const live = await discoverLiveGroqModels(apiKey, fetchImpl);
+        for (const m of live.slice(0, 3)) pushUnique(m);
+      }
+      continue;
+    }
+    if (res.parseFailed) {
       throw Object.assign(new Error('Groq AI returned an unreadable material takeoff structure. Retry or enter materials manually.'), { status: 502, expose: true });
     }
-    return parsed;
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw Object.assign(new Error('Groq AI material estimation timed out. Select fewer points or retry.'), { status: 504, expose: true });
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+    throw Object.assign(
+      new Error(`Groq AI returned HTTP ${res.status}${res.detail ? ': ' + String(res.detail).slice(0, 180) : ''}`),
+      { status: 502, expose: true }
+    );
   }
+
+  throw Object.assign(
+    new Error(`No active Groq text model was accessible for your API key (last status HTTP ${lastError?.status || 404}). Set GROQ_MATERIALS_MODEL or GROQ_PROJECT_MODEL in Render to an enabled model from your Groq console.`),
+    { status: 502, expose: true }
+  );
 }
 
 /** Suggests execution mode and raw material takeoff using GROQ_API_KEY for up to 60 BOQ points per request. */
@@ -196,19 +331,55 @@ export async function suggestRawMaterials({ plant, points, fetchImpl = fetch }) 
     uom: i.uom?.code || '',
   }));
 
-  const suggestions = [];
-  const batchSize = 20;
+  const useCache = fetchImpl === fetch;
+  const cacheKey = useCache ? digest([apiKey, candidateGroqModels()[0]]) : '';
+  const cachedEntry = useCache ? workingModelCache.get(cacheKey) : null;
+  let activeModel = cachedEntry && cachedEntry.expiresAt > Date.now() ? cachedEntry.model : null;
+
+  const batches = [];
+  const batchSize = 15;
   for (let i = 0; i < cleanPoints.length; i += batchSize) {
-    const batch = cleanPoints.slice(i, i + batchSize);
-    const parsed = await callGroqMaterials({ pointsBatch: batch, catalogueSummary, apiKey, fetchImpl });
-    suggestions.push(...normalizeMaterialSuggestions(parsed, batch, storeItems));
+    batches.push(cleanPoints.slice(i, i + batchSize));
+  }
+
+  // Run batch 0 first to lock onto a confirmed working Groq model before dispatching remaining batches concurrently.
+  const firstRes = await callGroqMaterials({
+    pointsBatch: batches[0],
+    catalogueSummary,
+    apiKey,
+    preferredModel: activeModel,
+    fetchImpl,
+  });
+  activeModel = firstRes.model;
+  if (useCache) workingModelCache.set(cacheKey, { model: activeModel, expiresAt: Date.now() + MODEL_CACHE_TTL_MS });
+
+  const batchOutputs = new Array(batches.length);
+  batchOutputs[0] = normalizeMaterialSuggestions(firstRes.parsed, batches[0], storeItems);
+
+  if (batches.length > 1) {
+    let cursor = 1;
+    const workers = Array.from({ length: Math.min(2, batches.length - 1) }, async () => {
+      while (cursor < batches.length) {
+        const idx = cursor++;
+        const res = await callGroqMaterials({
+          pointsBatch: batches[idx],
+          catalogueSummary,
+          apiKey,
+          preferredModel: activeModel,
+          fetchImpl,
+        });
+        activeModel = res.model;
+        batchOutputs[idx] = normalizeMaterialSuggestions(res.parsed, batches[idx], storeItems);
+      }
+    });
+    await Promise.all(workers);
   }
 
   return {
     available: true,
-    model: DEFAULT_MODEL(),
+    model: activeModel,
     analyzedPoints: cleanPoints.length,
-    suggestions,
+    suggestions: batchOutputs.flat(),
   };
 }
 
