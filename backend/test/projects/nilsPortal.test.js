@@ -138,9 +138,68 @@ test('suggestRawMaterials falls back gracefully without GROQ_API_KEY and works w
         fetchImpl: mockFetch,
       });
       assert.equal(res.available, true);
+      assert.equal(res.model, 'openai/gpt-oss-20b');
       assert.equal(res.analyzedPoints, 1);
       assert.equal(res.suggestions[0].recommendedMode, 'MIXED');
       assert.equal(res.suggestions[0].materials[0].name, 'GI Earthing Strip 50x6mm');
+
+      // Verify automatic fallback when primary model returns HTTP 404 (deprecated / no access)
+      const triedModels = [];
+      const fallbackFetch = async (url, init) => {
+        if (String(url).endsWith('/models')) {
+          return {
+            ok: true,
+            async json() {
+              return {
+                data: [
+                  { id: 'whisper-large-v3', active: true },
+                  { id: 'custom/groq-live-chat-2026', active: true },
+                ],
+              };
+            },
+          };
+        }
+        const body = JSON.parse(init.body);
+        triedModels.push(body.model);
+        if (body.model !== 'custom/groq-live-chat-2026') {
+          return {
+            ok: false,
+            status: 404,
+            async text() {
+              return JSON.stringify({ error: { message: `The model \`${body.model}\` does not exist or you do not have access to it.`, type: 'invalid_request_error', code: 'model_not_found' } });
+            },
+          };
+        }
+        return {
+          ok: true,
+          async json() {
+            return {
+              choices: [{
+                message: {
+                  content: JSON.stringify({
+                    points: [{
+                      code: '1',
+                      recommendedMode: 'IN_HOUSE',
+                      modeReason: 'Discovered live Groq chat model',
+                      materials: [{ name: 'OPC 43 Cement', uom: 'BAG', quantity: 10, matchedSku: null, basis: 'Mix design' }],
+                    }],
+                  }),
+                },
+              }],
+            };
+          },
+        };
+      };
+      const discoveredRes = await suggestRawMaterials({
+        plant: PLANT,
+        points: [{ code: '1', description: 'PCC foundation', uom: 'CUM', quantity: 2 }],
+        fetchImpl: fallbackFetch,
+      });
+      assert.equal(discoveredRes.available, true);
+      assert.equal(discoveredRes.model, 'custom/groq-live-chat-2026');
+      assert.equal(discoveredRes.suggestions[0].materials[0].name, 'OPC 43 Cement');
+      assert.ok(triedModels.includes('openai/gpt-oss-20b'));
+      assert.ok(triedModels.includes('custom/groq-live-chat-2026'));
     } finally {
       mongoose.model = origModel;
     }
