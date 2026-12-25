@@ -203,7 +203,7 @@ const ALL_MODULES = [
     id: "equipment",
     nationalOnly: true,
     domains: ["sales", "production"],
-    label: "SS & Clean Room",
+    label: "Equipment",
     caption: "SS Furniture, Clean Room, MS Furniture & Panels",
     icon: Sparkles,
     hue: "teal",

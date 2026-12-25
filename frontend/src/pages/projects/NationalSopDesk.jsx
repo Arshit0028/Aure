@@ -307,7 +307,7 @@ export default function NationalSopDesk() {
       </div>
 
       {/* 6-Card Executive KPI Strip */}
-      <div className="np-kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(168px, 1fr))' }}>
+      <div className="np-kpi-grid">
         <div className="np-kpi-card">
           <div className="np-kpi-label"><ClipboardCheck size={14} /> Active Orders</div>
           <div className="np-kpi-value">{kpis.totalOrders ?? 0}</div>
@@ -323,11 +323,9 @@ export default function NationalSopDesk() {
           <div className="np-kpi-value">{kpis.inFabrication ?? 0}</div>
           <div className="np-kpi-sub">Cutting to packing floor</div>
         </div>
-        <div className="np-kpi-card" style={kpis.overduePurchaseFollowUp > 0 ? { borderColor: '#f59e0b', background: '#fffbeb' } : undefined}>
+        <div className={'np-kpi-card' + (kpis.overduePurchaseFollowUp > 0 ? ' is-warn' : '')}>
           <div className="np-kpi-label"><AlertTriangle size={14} /> 3-Day Purchase SLA</div>
-          <div className="np-kpi-value" style={kpis.overduePurchaseFollowUp > 0 ? { color: '#b45309' } : undefined}>
-            {kpis.overduePurchaseFollowUp ?? 0}
-          </div>
+          <div className="np-kpi-value">{kpis.overduePurchaseFollowUp ?? 0}</div>
           <div className="np-kpi-sub">{kpis.overduePurchaseFollowUp > 0 ? 'Overdue follow-ups' : 'All follow-ups on time'}</div>
         </div>
         <div className="np-kpi-card">
@@ -335,18 +333,16 @@ export default function NationalSopDesk() {
           <div className="np-kpi-value">{kpis.qcSignoffPending ?? 0}</div>
           <div className="np-kpi-sub">Marketing · Design · Client · Sup</div>
         </div>
-        <div className="np-kpi-card" style={kpis.dispatchReady > 0 ? { borderColor: '#10b981', background: '#ecfdf5' } : undefined}>
+        <div className={'np-kpi-card' + (kpis.dispatchReady > 0 ? ' is-success' : '')}>
           <div className="np-kpi-label"><Truck size={14} /> Dispatch Ready</div>
-          <div className="np-kpi-value" style={kpis.dispatchReady > 0 ? { color: '#047857' } : undefined}>
-            {kpis.dispatchReady ?? 0}
-          </div>
+          <div className="np-kpi-value">{kpis.dispatchReady ?? 0}</div>
           <div className="np-kpi-sub">Payments + 4-Way QC cleared</div>
         </div>
       </div>
 
       {listError && <div className="np-notice np-error"><AlertTriangle size={17} /><span>{listError}</span></div>}
       {toastMsg && (
-        <div className="np-notice" style={{ borderColor: '#10b981', background: '#ecfdf5', color: '#065f46' }}>
+        <div className="np-notice np-notice-success">
           <CheckCircle2 size={17} />
           <span>{toastMsg}</span>
         </div>
