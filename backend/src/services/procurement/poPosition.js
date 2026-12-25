@@ -108,7 +108,7 @@ export function computePosition({ po, gateEntries = [], grns = [], closures = []
   for (const g of gateEntries) {
     if (['TURNED_AWAY', 'CLOSED'].includes(g.gateStatus)) continue;
     for (const gl of g.lines || []) {
-      const l = find(gl.purchaseOrderLine);
+      const l = find(gl.purchaseOrderLine, gl.item);
       if (!l) continue;
       l.atGate += Math.max(0, Number(gl.documentQty || 0) - Number(gl.receivedQty || 0) - Number(gl.discrepancyQty || 0));
     }

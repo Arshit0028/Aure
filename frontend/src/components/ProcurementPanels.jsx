@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, AlertTriangle, CheckCircle2, ClipboardCheck, FileCheck2, PackageX, RotateCcw, Scale, XCircle } from "lucide-react";
 import { api } from "../api/client.js";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import ItemCell from "./ItemCell.jsx";
 import "../styles/procurement.css";
@@ -58,6 +58,7 @@ export function PoFulfilment({ poId, onChanged }) {
 }
 
 export function PoReceiptPosition({ poId, onChanged, position }) {
+  const navigate = useNavigate();
   const { can } = useAuth();
   const mayClose = can("purchase.approve") || can("admin.update");
   /* A buyer asks to cancel undelivered quantity; a purchase approver decides (or cancels directly). */
@@ -181,7 +182,7 @@ export function PoReceiptPosition({ poId, onChanged, position }) {
               </div>
             )}
             {p.receiptState !== "RECEIVED" && p.receiptState !== "SHORT_CLOSED" && (
-              <p className="p2p-muted">Record the vehicle at <Link to="/inventory/gate-entries">Gate entries</Link>. Create a <Link to="/inventory/grns">goods receipt</Link> from the entry, then post it after incoming QC accepts the goods.</p>
+              <p className="p2p-muted">Record the vehicle at <Link to={`/inventory/gate-entries?po=${encodeURIComponent(poId)}`}>Gate entries</Link>. Create a <Link to="/inventory/grns">goods receipt</Link> from the entry, then post it after incoming QC accepts the goods.</p>
             )}
           </>}
         </div>
@@ -190,6 +191,85 @@ export function PoReceiptPosition({ poId, onChanged, position }) {
           {" "}Ordered {inr(t.ordered)} = received {inr(t.accepted)} + pending {inr(t.pending)} + short-closed {inr(t.shortClosed)}
           {t.balanced ? "" : " — does not add up; more was received than ordered on some line."}
         </p>}
+
+        {/* Gate entries linked to this PO — open, partially received, or closed short with pending qty on PO. */}
+        {(p.gateEntries?.length > 0 || p.lines.some((l) => l.receivable > 0)) && (
+          <div className="p2p-box" style={{ marginTop: 10 }}>
+            <div className="p2p-row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: p.gateEntries?.length ? 6 : 0 }}>
+              <strong>Gate entries ({(p.gateEntries || []).length})</strong>
+              {can("inventory.create", "inventory.update", "inventory.post") && p.lines.some((l) => l.receivable > 0) && (
+                <Link className="btn btn--ghost btn--sm" to={`/inventory/gate-entries?po=${encodeURIComponent(poId)}`}>
+                  Log new gate entry
+                </Link>
+              )}
+            </div>
+            {(p.gateEntries || []).length > 0 ? (
+              <div className="p2p-scroll">
+                <table className="p2p-table">
+                  <thead>
+                    <tr>
+                      <th>Gate entry</th>
+                      <th>Date / Vehicle</th>
+                      <th>Status</th>
+                      <th className="r">Declared</th>
+                      <th className="r">Counted</th>
+                      <th className="r">Pending</th>
+                      <th>GRNs</th>
+                      <th className="r">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {p.gateEntries.map((g) => {
+                      const canReceive = can("inventory.create", "inventory.update", "inventory.post", "purchase.update");
+                      const openOnGate = ["OPEN", "RECEIVED"].includes(g.gateStatus) && Number(g.outstandingQty || 0) > 0;
+                      const canReopen = g.gateStatus === "CLOSED" && Number(g.reopenableQty || 0) > 0;
+                      return (
+                        <tr key={g._id}>
+                          <td className="p2p-mono">{g.number}</td>
+                          <td>{day(g.entryDate)}{g.vehicleNumber ? ` · ${g.vehicleNumber}` : ""}{g.supplierInvoiceNo ? ` · Inv ${g.supplierInvoiceNo}` : ""}</td>
+                          <td><span className={`p2p-chip ${g.gateStatus === "CLOSED" ? (canReopen ? "p2p-chip--warn" : "p2p-chip--ok") : "p2p-chip--warn"}`}>{String(g.gateStatus || "").toLowerCase().replace(/_/g, " ")}</span></td>
+                          <td className="r p2p-mono">{n(g.documentQty)}</td>
+                          <td className="r p2p-mono">{n(g.receivedQty)}</td>
+                          <td className="r p2p-mono">
+                            {openOnGate ? <strong>{n(g.outstandingQty)}</strong> : canReopen ? <span className="p2p-warn">{n(g.reopenableQty)} closed short</span> : "—"}
+                          </td>
+                          <td>
+                            {(g.grns || []).length
+                              ? g.grns.map((r) => <Link key={r._id} className="p2p-mono" style={{ display: "block" }} to={`/inventory/grns/${r._id}`}>{r.number} ({String(r.status || "").toLowerCase()})</Link>)
+                              : <span className="p2p-muted">—</span>}
+                          </td>
+                          <td className="r">
+                            {openOnGate && canReceive && (
+                              <Link className="btn btn--primary btn--sm" to={`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`}>
+                                Create GRN
+                              </Link>
+                            )}
+                            {canReopen && canReceive && (
+                              <button
+                                type="button"
+                                className="btn btn--primary btn--sm"
+                                disabled={busy}
+                                title={`Reopen ${n(g.reopenableQty)} unreceived quantity on ${g.number} for GRN`}
+                                onClick={() => act(async () => {
+                                  await api.post(`/procurement/gate-entries/${g._id}/reopen`, { reason: "Reopened partial balance for GRN receipt" });
+                                  navigate(`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`);
+                                }, `${g.number} reopened — opening GRN count screen`)}
+                              >
+                                <RotateCcw size={12} /> Reopen &amp; create GRN
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="p2p-muted" style={{ margin: "4px 0 0" }}>No gate entries logged yet for this purchase order.</p>
+            )}
+          </div>
+        )}
 
         {/* Money first: the header must equal its lines. */}
         {p.checks && !p.checks.totals.ok && (
@@ -229,7 +309,7 @@ export function PoReceiptPosition({ poId, onChanged, position }) {
                       )}
                     </>
                   ) : (
-                    <><Link className="p2p-mono" to="/inventory/gate-entries">{d.number}</Link> · at the gate ({String(d.status).toLowerCase()}) — receive it or turn it away</>
+                    <><Link className="p2p-mono" to={`/inventory/grns/from-gate?number=${encodeURIComponent(d.number)}`}>{d.number}</Link> · at the gate ({String(d.status).toLowerCase()}) — receive it or close short</>
                   )}
                 </li>
               ))}

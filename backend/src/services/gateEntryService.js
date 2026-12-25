@@ -97,7 +97,7 @@ export async function createGateEntry({ payload = {}, actor }) {
       .lean();
     if (!po) throw notFound("Purchase order not found");
 
-    if (!["APPROVED", "PARTIAL", "COMPLETED"].includes(po.status)) {
+    if (!["APPROVED", "RELEASED", "PARTIAL", "COMPLETED"].includes(po.status)) {
       throw conflict(
         `${po.number} is ${String(po.status).toLowerCase().replace(/_/g, " ")}. Material should not be accepted against an order that has not been approved — check with the buyer before letting the vehicle in.`,
       );
@@ -105,11 +105,6 @@ export async function createGateEntry({ payload = {}, actor }) {
     /* Services are completed on the PO by Purchase, not received at the gate. */
     if (po.poType === "SERVICE") {
       throw conflict(`${po.number} is a service PO — nothing is received at the gate for it. Purchase records the service completion on the PO.`);
-    }
-    if (po.receiptStatus === "RECEIVED") {
-      throw conflict(
-        `Everything on ${po.number} has already been received. This delivery is either a duplicate or against a different order.`,
-      );
     }
 
     supplier = asId(po.supplier);
@@ -127,12 +122,23 @@ export async function createGateEntry({ payload = {}, actor }) {
       ]),
     );
     let receivableByLine = null;
-    if (!hasExplicitLines) {
-      try {
-        const { positionOf } = await import("./procurement/poPosition.js");
-        const { position } = await positionOf(po._id);
-        receivableByLine = new Map((position?.lines || []).map((x) => [String(x._id), Number(x.receivable || 0)]));
-      } catch { receivableByLine = null; }
+    try {
+      const { positionOf } = await import("./procurement/poPosition.js");
+      const { position } = await positionOf(po._id);
+      receivableByLine = new Map((position?.lines || []).map((x) => [String(x._id), Number(x.receivable || 0)]));
+      if (position && !position.lines.some((x) => Number(x.receivable || 0) > 0)) {
+        throw conflict(
+          `Everything on ${po.number} has already been received or is at the gate. This delivery is either a duplicate or against a different order.`,
+        );
+      }
+    } catch (err) {
+      if (err?.status === 409) throw err;
+      if (po.receiptStatus === "RECEIVED") {
+        throw conflict(
+          `Everything on ${po.number} has already been received. This delivery is either a duplicate or against a different order.`,
+        );
+      }
+      receivableByLine = null;
     }
 
     lines = (po.lines || [])
@@ -470,22 +476,62 @@ export async function listGateEntries({
     .lean();
 
   const now = Date.now();
-  return rows.map((r) => ({
-    ...r,
-    /* How long the material has been on site without being taken into stock.
-       The number this register exists to surface. */
-    hoursOnSite: ["OPEN", "RECEIVED"].includes(r.gateStatus)
-      ? Math.round((now - new Date(r.entryDate).getTime()) / 36e5)
-      : null,
-    outstandingQty: round2(
+  const closedWithUnreceived = rows.filter(
+    (r) =>
+      r.gateStatus === "CLOSED" &&
+      r.purchaseOrder &&
+      (r.lines || []).some((l) => Number(l.documentQty || 0) - Number(l.receivedQty || 0) > 0.0005),
+  );
+  const posById = new Map();
+  if (closedWithUnreceived.length) {
+    try {
+      const poIds = [...new Set(closedWithUnreceived.map((r) => String(r.purchaseOrder)))];
+      const [{ computePosition, loadFactsMany, tolerancePct }, { computeGateReopenable }] = await Promise.all([
+        import("./procurement/poPosition.js"),
+        import("./procurement/receiving.js"),
+      ]);
+      const [pos, factsByPo] = await Promise.all([
+        PurchaseOrder.find({ _id: { $in: poIds } }).select("number status supplier lines").lean(),
+        loadFactsMany(poIds),
+      ]);
+      for (const po of pos) {
+        const facts = factsByPo.get(String(po._id));
+        posById.set(String(po._id), { position: computePosition({ po, ...facts, tolerance: tolerancePct() }), computeGateReopenable });
+      }
+    } catch { /* fallback to zero reopenable if procurement models unavailable */ }
+  }
+
+  return rows.map((r) => {
+    const outstandingQty = round2(
       (r.lines || []).reduce(
         (s, l) =>
           s +
-          Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)),
+          (r.gateStatus === "CLOSED"
+            ? 0
+            : Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0))),
         0,
       ),
-    ),
-  }));
+    );
+    const shortQty = round2(
+      (r.lines || []).reduce(
+        (s, l) => s + Math.max(0, Number(l.discrepancyQty || 0)),
+        0,
+      ),
+    );
+    const poInfo = r.gateStatus === "CLOSED" && r.purchaseOrder ? posById.get(String(r.purchaseOrder)) : null;
+    const reopenableQty = poInfo ? round2(poInfo.computeGateReopenable(r, poInfo.position).reopenableQty) : 0;
+    return {
+      ...r,
+      /* How long the material has been on site without being taken into stock.
+         The number this register exists to surface. */
+      hoursOnSite: ["OPEN", "RECEIVED"].includes(r.gateStatus)
+        ? Math.round((now - new Date(r.entryDate).getTime()) / 36e5)
+        : null,
+      outstandingQty,
+      shortQty,
+      reopenableQty,
+    };
+  });
 }
 
 export async function getGateEntry(id) {

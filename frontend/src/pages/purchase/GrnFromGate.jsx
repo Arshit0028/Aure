@@ -95,6 +95,19 @@ export default function GrnFromGate() {
     } catch (e) { setSaveErr(errText(e)); } finally { setBusy(false); }
   };
 
+  const reopenableLines = (gate?.lines || []).filter((l) => Number(l.reopenableQty || 0) > 0);
+  const canReopen = Boolean(gate && !open.length && Number(gate.reopenableQty || 0) > 0);
+
+  const reopenGate = async () => {
+    if (!gate?._id) return;
+    setBusy(true); setSaveErr(null);
+    try {
+      const { data } = await P2P.reopenGateEntry(gate._id, "Reopened partial balance for GRN receipt");
+      toast.success(`${gate.number} reopened (${fmtNum(data?.reopenedQty || gate.reopenableQty)} pending ready for GRN)`);
+      await lookup(gate.number);
+    } catch (e) { setSaveErr(errText(e)); } finally { setBusy(false); }
+  };
+
   return (
     <>
       <Link to="/inventory/grns" className="dsk-back muted"><ArrowLeft size={14} /> Goods receipts</Link>
@@ -128,7 +141,58 @@ export default function GrnFromGate() {
           </Panel>
 
           <Panel title="Count" padded={false}>
-            {!open.length && <EmptyState title="Nothing left to count" body={`Everything on ${gate.number} has been received.`} />}
+            {!open.length && canReopen && (
+              <div style={{ padding: 16 }}>
+                <div className="banner tone-warn" style={{ marginBottom: 12 }}>
+                  <strong>{gate.number} was closed after a partial receipt, but {fmtNum(gate.reopenableQty)} unit(s) are still pending on {gate.purchaseOrder?.number}.</strong>
+                  <div className="cr-small" style={{ marginTop: 4 }}>
+                    Reopen this gate entry to receive the pending quantity against {gate.number}, or log a new gate entry if the balance arrived on another vehicle.
+                  </div>
+                </div>
+                <div className="table-wrap" style={{ marginBottom: 12 }}>
+                  <table className="grid-table dsk-table">
+                    <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Marked short</th><th className="num">Pending on PO (reopenable)</th></tr></thead>
+                    <tbody>
+                      {reopenableLines.map((l) => (
+                        <tr key={idOf(l._id)}>
+                          <td><b className="mono-xs">{l.item?.sku}</b> {l.item?.name || l.description}</td>
+                          <td className="num">{fmtNum(l.documentQty)}</td>
+                          <td className="num">{fmtNum(l.receivedQty || 0)}</td>
+                          <td className="num">{fmtNum(l.closedUnreceived || l.discrepancyQty || 0)}</td>
+                          <td className="num"><strong>{fmtNum(l.reopenableQty)}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {saveErr && <div className="pc-inline-err" role="alert" style={{ marginBottom: 10 }}><CircleAlert size={15} /> {saveErr}</div>}
+                <div className="dsk-actions" style={{ justifyContent: "flex-end", gap: 8 }}>
+                  {gate.purchaseOrder?._id && (
+                    <Link className="btn" to={`/inventory/gate-entries?po=${encodeURIComponent(gate.purchaseOrder._id)}`}>
+                      Log new gate entry for {gate.purchaseOrder.number}
+                    </Link>
+                  )}
+                  <button className="btn btn-signal" disabled={busy} onClick={reopenGate}>
+                    {busy ? "Reopening…" : `Reopen ${fmtNum(gate.reopenableQty)} pending qty for GRN`}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!open.length && !canReopen && (
+              <div style={{ padding: 16 }}>
+                <EmptyState
+                  title="Nothing left to count on this gate entry"
+                  body={Number(gate.poReceivableTotal || 0) > 0
+                    ? `Everything declared on ${gate.number} has already been counted, and ${gate.purchaseOrder?.number || "the PO"} still has ${fmtNum(gate.poReceivableTotal)} receivable for the next delivery.`
+                    : `Everything on ${gate.number} has been received.`}
+                  action={Number(gate.poReceivableTotal || 0) > 0 && gate.purchaseOrder?._id ? (
+                    <Link className="btn btn-signal" to={`/inventory/gate-entries?po=${encodeURIComponent(gate.purchaseOrder._id)}`}>
+                      Log new gate entry for {gate.purchaseOrder.number}
+                    </Link>
+                  ) : null}
+                />
+              </div>
+            )}
             {open.length > 0 && (
               <div className="table-wrap"><table className="grid-table dsk-table">
                 <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Pending</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Rejection reason</th></tr></thead>
@@ -156,27 +220,29 @@ export default function GrnFromGate() {
                 })}</tbody>
               </table></div>
             )}
-            <div style={{ padding: "10px 14px" }}>
-              {open.length > 0 && hasPartial && (
-                <label style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "8px 10px", marginBottom: 10, borderRadius: 8, background: "var(--surface-2, #f8fafc)", border: "1px solid var(--line)", fontSize: 13, cursor: "pointer" }}>
-                  <input type="checkbox" checked={closeShort} onChange={(e) => setCloseShort(e.target.checked)} style={{ marginTop: 2 }} />
-                  <span>
-                    <strong>Vehicle delivered short — close remaining balance on {gate.number}</strong>
-                    <div className="muted cr-small">
-                      {closeShort
-                        ? "Uncounted quantity will be recorded as a short delivery on this vehicle and released back to the PO so a future truck / new gate entry can receive it."
-                        : "Leave unchecked to keep the remaining quantity open on this gate entry so you can create another GRN from it later."}
-                    </div>
-                  </span>
-                </label>
-              )}
-              {issues.length > 0 && <ul className="pc-issues">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
-              {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
-              <div className="dsk-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
-                <button className="btn btn-signal" style={{ minHeight: 44 }} disabled={busy || issues.length > 0 || !open.length} onClick={save}>{busy ? "Creating…" : "Create GRN"}</button>
+            {open.length > 0 && (
+              <div style={{ padding: "10px 14px" }}>
+                {hasPartial && (
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "8px 10px", marginBottom: 10, borderRadius: 8, background: "var(--surface-2, #f8fafc)", border: "1px solid var(--line)", fontSize: 13, cursor: "pointer" }}>
+                    <input type="checkbox" checked={closeShort} onChange={(e) => setCloseShort(e.target.checked)} style={{ marginTop: 2 }} />
+                    <span>
+                      <strong>Vehicle delivered short — close remaining balance on {gate.number}</strong>
+                      <div className="muted cr-small">
+                        {closeShort
+                          ? "Uncounted quantity will be recorded as a short delivery on this vehicle and released back to the PO so a future truck / new gate entry can receive it."
+                          : "Leave unchecked to keep the remaining quantity open on this gate entry so you can create another GRN from it later."}
+                      </div>
+                    </span>
+                  </label>
+                )}
+                {issues.length > 0 && <ul className="pc-issues">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
+                {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
+                <div className="dsk-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
+                  <button className="btn btn-signal" style={{ minHeight: 44 }} disabled={busy || issues.length > 0 || !open.length} onClick={save}>{busy ? "Creating…" : "Create GRN"}</button>
+                </div>
+                <p className="hint">Batch numbers are assigned automatically: each line&apos;s batch is the GRN number (GRN/2026/00008; a repeated item gets -2, -3). Partial counts keep the pending quantity open on the gate entry for the next GRN unless you tick &ldquo;Vehicle delivered short&rdquo;.</p>
               </div>
-              <p className="hint">Batch numbers are assigned automatically: each line&apos;s batch is the GRN number (GRN/2026/00008; a repeated item gets -2, -3). Partial counts keep the pending quantity open on the gate entry for the next GRN unless you tick &ldquo;Vehicle delivered short&rdquo;.</p>
-            </div>
+            )}
           </Panel>
         </motion.div>
       )}

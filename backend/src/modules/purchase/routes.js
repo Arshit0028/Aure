@@ -251,7 +251,7 @@ router.use('/grns', crudRouter({
     if (payload.purchaseOrder) {
       const po = await PurchaseOrder.findById(payload.purchaseOrder).lean();
       if (!po) throw badRequest('Purchase order not found');
-      if (po.status !== 'APPROVED' && po.status !== 'PARTIAL') throw conflict('Receive only against an approved purchase order');
+      if (!['APPROVED', 'RELEASED', 'PARTIAL'].includes(po.status)) throw conflict('Receive only against an approved purchase order');
       if (po.poType === 'SERVICE') throw conflict(`${po.number} is a service PO — record the service completion on the PO instead of a goods receipt.`);
       payload.supplier = po.supplier;
       payload.job = po.job;
