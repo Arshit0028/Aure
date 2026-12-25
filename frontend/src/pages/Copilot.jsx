@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Sparkles, TriangleAlert, FileSearch, Boxes, Wallet, UserSearch, Users, FileBarChart } from 'lucide-react';
+import { Send, Sparkles, TriangleAlert, FileSearch, Boxes, Wallet, UserSearch, Users, FileBarChart, CalendarClock, Database } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { get, post } from '../api/client.js';
-import { Banner, useToast, fmt } from '../components/ui.jsx';
+import { Banner, useToast } from '../components/ui.jsx';
 
 /* For admins and HR: people and reports. Everyone else sees the plant prompts. */
 const PEOPLE_PROMPTS = [
@@ -12,16 +12,34 @@ const PEOPLE_PROMPTS = [
   { icon: FileBarChart, text: 'Sales register this month — totals only.' },
 ];
 const LOOKUP_LABEL = {
-  person_activity: 'DPR', team_activity: 'Team activity', find_people: 'People', run_report: 'Report',
-  list_reports: 'Report list', find_document: 'Document', business_snapshot: 'Plant snapshot',
+  person_activity: 'DPR',
+  team_activity: 'Team activity',
+  find_people: 'People',
+  run_report: 'Report',
+  list_reports: 'Report list',
+  find_document: 'Document',
+  business_snapshot: 'Plant snapshot',
+  query_database: 'Database query',
+  po_payment_terms: 'PO payment terms',
+  party_ledger_summary: 'Party ledger',
+  inventory_lookup: 'Inventory stock',
+  database_overview: 'Database overview',
 };
 
 const PROMPTS = [
-  { icon: Boxes, text: 'Which items are below reorder level and who supplies them?' },
+  { icon: CalendarClock, text: 'Which POs have payment terms due or overdue right now, with exact amounts?' },
+  { icon: Wallet, text: 'Show our top unpaid vendor bills and total payables by supplier.' },
+  { icon: Database, text: 'Give me a live database overview of open POs, sales orders, projects, and pending bills.' },
+  { icon: Boxes, text: 'Which items are below reorder level in stock right now?' },
   { icon: TriangleAlert, text: 'What is putting my released work orders at risk this week?' },
-  { icon: Wallet, text: 'Summarise receivables older than 60 days.' },
-  { icon: FileSearch, text: 'Compare our open purchase orders by supplier value.' }
+  { icon: FileSearch, text: 'Compare our open purchase orders by supplier value.' },
 ];
+
+const PROVIDER_LABEL = {
+  anthropic: 'Claude',
+  groq: 'Groq AI',
+  openai: 'OpenAI',
+};
 
 export default function Copilot() {
   const [status, setStatus] = useState(null);
@@ -31,7 +49,7 @@ export default function Copilot() {
   const endRef = useRef();
   const toast = useToast();
   const { can } = useAuth();
-  const prompts = can('admin.read', 'hr.read') ? [...PEOPLE_PROMPTS, ...PROMPTS.slice(0, 2)] : PROMPTS;
+  const prompts = can('admin.read', 'hr.read') ? [...PEOPLE_PROMPTS, ...PROMPTS.slice(0, 3)] : PROMPTS;
 
   useEffect(() => { get('/ai/status').then((r) => setStatus(r.data)).catch(() => {}); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, busy]);
@@ -60,8 +78,12 @@ export default function Copilot() {
         <div>
           <h1>Copilot</h1>
           <p>
-            Answers are grounded in records you already have permission to see. It never writes to the database.
-            {status?.enabled && status.model && <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}> · {status.provider === 'anthropic' ? 'Claude' : 'OpenAI'} · {status.model}</span>}
+            Connected live to your ERP MongoDB database under your permissions and plant scope. Read-only — it never writes to the database.
+            {status?.enabled && status.model && (
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                {' '}· {PROVIDER_LABEL[status.provider] || status.provider} · {status.model}
+              </span>
+            )}
           </p>
         </div>
       </div>
@@ -69,9 +91,9 @@ export default function Copilot() {
       {status && !status.enabled && (
         <div style={{ marginBottom: 14 }}>
           <Banner tone="warn">
-            <strong>Offline mode.</strong> No <span className="mono">ANTHROPIC_API_KEY</span> is set on the server, so answers are assembled
-            from your live plant data by deterministic local summarisers rather than a language model. Set the key in the
-            server's environment to switch on Claude. People, DPR, report and document questions still answer from live data.
+            <strong>Offline mode.</strong> No <span className="mono">GROQ_API_KEY</span> (or <span className="mono">ANTHROPIC_API_KEY</span>) is set on the server, so answers are assembled
+            from your live plant database by local summarisers rather than a language model. Set <span className="mono">GROQ_API_KEY</span> in the
+            server&apos;s environment to switch on Groq AI Copilot. People, DPR, PO payment terms, report and document questions still answer from live data.
           </Banner>
         </div>
       )}
@@ -81,9 +103,9 @@ export default function Copilot() {
           {messages.length === 0 && (
             <div style={{ maxWidth: 620, margin: '30px auto', textAlign: 'center' }}>
               <Sparkles size={24} color="var(--accent)" />
-              <h3 style={{ margin: '10px 0 4px', fontSize: 16 }}>Ask about your plant</h3>
+              <h3 style={{ margin: '10px 0 4px', fontSize: 16 }}>Ask your live ERP database</h3>
               <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '0 0 18px' }}>
-                Stock, orders, work orders, reports, documents — and for admins and HR, what each person did (their DPR). It reads only what you are allowed to see.
+                Query Purchase Orders, PO payment terms, Vendor Bills, Supplier/Customer ledgers, Stock, Sales Orders, Work Orders, Projects, and DPRs directly from MongoDB.
               </p>
               <div style={{ display: 'grid', gap: 8 }}>
                 {prompts.map((p) => (

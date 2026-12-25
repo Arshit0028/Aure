@@ -30,7 +30,7 @@ router.get('/status', requirePermission('ai.read'), asyncHandler(async (req, res
   enabled: aiEnabled(),
   mode: aiEnabled() ? 'live' : 'offline',
   ...aiProvider(),
-  note: aiEnabled() ? null : 'Set ANTHROPIC_API_KEY on the server to enable model-backed answers. Endpoints still respond using ERP context.'
+  note: aiEnabled() ? null : 'Set GROQ_API_KEY (or ANTHROPIC_API_KEY) on the server to enable AI-backed database Copilot answers. Endpoints still respond using live ERP data.'
 })));
 
 import { buildContext } from '../../services/copilotTools.js';

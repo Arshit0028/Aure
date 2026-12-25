@@ -44,16 +44,28 @@ function buildAccountsEmailContent(bill) {
   const grnNums = (bill.grns || []).map((g) => g?.number).filter(Boolean);
   const priceVar = r2(bill.match?.priceVariance ?? (bill.lines || []).reduce((s, l) => s + Number(l.rateVariance || 0), 0));
   const hasVar = Math.abs(priceVar) > 0.005 || (bill.match?.issues || []).some((i) => i.code === 'PRICE');
-  const subject = `${hasVar ? 'Rate Variance · ' : ''}Accounts Review · ${bill.number}${bill.purchaseOrder?.number ? ` (${bill.purchaseOrder.number})` : ''}`;
+  const isPoTerm = bill.billingMode === 'PO_PAYMENT_TERM';
+  const pt = bill.paymentTerm || null;
+  const dueStr = bill.dueDate ? new Date(bill.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+  const poTermsText = pt?.termText || bill.purchaseOrder?.paymentTerms || (bill.purchaseOrder?.paymentTermDays != null ? `${bill.purchaseOrder.paymentTermDays} days` : '—');
+  const poReceipt = String(bill.purchaseOrder?.receiptStatus || '').replace(/_/g, ' ') || '—';
+  const subject = isPoTerm
+    ? `PO Payment Term Bill · ${bill.purchaseOrder?.number || bill.number} (${pt?.percentage ? `${pt.percentage}% · ` : ''}${fmtInr(bill.grandTotal)})`
+    : `${hasVar ? 'Rate Variance · ' : ''}Accounts Review · ${bill.number}${bill.purchaseOrder?.number ? ` (${bill.purchaseOrder.number})` : ''}`;
 
   const textLines = [
     `Vendor Bill: ${bill.number}`,
     `Supplier: ${bill.supplier?.name || '—'}`,
-    `Purchase Order: ${bill.purchaseOrder?.number || '—'}`,
+    `Purchase Order: ${bill.purchaseOrder?.number || '—'}${bill.purchaseOrder?.grandTotal != null ? ` (PO Value: ${fmtInr(bill.purchaseOrder.grandTotal)}, Receipt: ${poReceipt})` : ''}`,
+    ...(isPoTerm ? [
+      `PO Payment Terms: ${poTermsText}`,
+      `Payment Milestone: ${pt?.label || 'PO payment term'}${pt?.percentage ? ` (${pt.percentage}% of PO)` : ''}`,
+      `Due Date: ${dueStr}`,
+    ] : []),
     ...(grnNums.length ? [`GRN(s): ${grnNums.join(', ')}`] : []),
-    `Supplier Invoice: ${bill.supplierBillNo || '—'}`,
-    `Printed Invoice Total: ${bill.invoiceTotal != null ? fmtInr(bill.invoiceTotal) : 'Not supplied'}`,
-    `Computed Bill Total: ${fmtInr(bill.grandTotal)} (Taxable ${fmtInr(bill.subTotal)}, GST ${fmtInr(bill.taxTotal)})`,
+    `Supplier Invoice / Ref: ${bill.supplierBillNo || '—'}`,
+    `Calculated Bill Total: ${fmtInr(bill.grandTotal)} (Taxable ${fmtInr(bill.subTotal)}, GST ${fmtInr(bill.taxTotal)})`,
+    ...(bill.invoiceTotal != null && !isPoTerm ? [`Printed Invoice Total: ${fmtInr(bill.invoiceTotal)}`] : []),
     ...(Math.abs(priceVar) > 0.005 ? [`Rate Variance (Invoice vs PO): ${priceVar > 0 ? '+' : ''}${fmtInr(priceVar)}`] : []),
     ...(bill.match?.varianceReason ? [`Variance Note: ${bill.match.varianceReason}`] : []),
     `Match Status: ${bill.match?.status || 'NOT_CHECKED'}`,
@@ -65,7 +77,7 @@ function buildAccountsEmailContent(bill) {
       return `• ${l.description || l.item?.name || 'Item'} · Qty ${l.quantity} × ${fmtInr(l.rate)}${poRate} · GST ${l.taxRate || 0}% · Total ${fmtInr(l.lineTotal)}`;
     }),
     '',
-    'Review and accept this vendor bill in Finance → Vendor bills. This email does not automatically post the bill.',
+    'Open Finance → Vendor bills in the ERP to post, pay, and attach payment evidence (UTR / bank slip / invoice) for the Supplier Ledger.',
   ];
   const text = textLines.join('\n');
 
@@ -84,17 +96,21 @@ function buildAccountsEmailContent(bill) {
   }).join('');
 
   const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#0f172a;max-width:760px">
-    <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a">Vendor Bill Forwarded to Accounts · ${esc(bill.number)}</h2>
-    <p style="margin:0 0 14px;color:#475569">Store/Purchase has submitted a vendor bill against completed GRN receipt(s) for Finance review and acceptance.</p>
+    <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a">${isPoTerm ? 'PO Payment Term Vendor Bill' : 'Vendor Bill Forwarded to Accounts'} · ${esc(bill.number)}</h2>
+    <p style="margin:0 0 14px;color:#475569">${isPoTerm
+      ? `A vendor bill has been auto-calculated from Purchase Order ${esc(bill.purchaseOrder?.number || '')} based on its payment terms and forwarded to Finance for payment and evidence upload.`
+      : 'Purchase has forwarded a vendor bill for Finance review, acceptance, and payment.'}</p>
     <table role="presentation" cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%;margin-bottom:14px">
-      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;width:32%;color:#64748b">Supplier</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600">${esc(bill.supplier?.name || '—')}</td></tr>
-      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Purchase Order</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(bill.purchaseOrder?.number || '—')}</td></tr>
+      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;width:34%;color:#64748b">Supplier</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600">${esc(bill.supplier?.name || '—')}</td></tr>
+      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Purchase Order</td><td style="padding:6px 10px;border:1px solid #e2e8f0"><strong>${esc(bill.purchaseOrder?.number || '—')}</strong>${bill.purchaseOrder?.grandTotal != null ? ` · PO Total ${esc(fmtInr(bill.purchaseOrder.grandTotal))} · Receipt: ${esc(poReceipt)}` : ''}</td></tr>
+      ${isPoTerm ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#eff6ff;color:#1d4ed8;font-weight:600">PO Payment Terms</td><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#eff6ff;color:#1e3a8a;font-weight:600">${esc(poTermsText)}</td></tr>` : ''}
+      ${isPoTerm ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#eff6ff;color:#1d4ed8;font-weight:600">Payment Term Milestone</td><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#eff6ff;color:#1e3a8a;font-weight:700">${esc(pt?.label || 'PO payment term')}${pt?.percentage ? ` (${esc(pt.percentage)}% of PO)` : ''} · Due ${esc(dueStr)}</td></tr>` : ''}
       ${grnNums.length ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">GRN(s)</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(grnNums.join(', '))}</td></tr>` : ''}
-      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Supplier Invoice No.</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(bill.supplierBillNo || '—')}</td></tr>
-      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Computed Bill Total</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:700">${esc(fmtInr(bill.grandTotal))} <span style="font-weight:400;color:#64748b">(Taxable ${esc(fmtInr(bill.subTotal))} + GST ${esc(fmtInr(bill.taxTotal))})</span></td></tr>
-      ${bill.invoiceTotal != null ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Printed Invoice Total</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(fmtInr(bill.invoiceTotal))}</td></tr>` : ''}
+      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Supplier Invoice / Ref</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(bill.supplierBillNo || '—')}</td></tr>
+      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Calculated Payable Total</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:700">${esc(fmtInr(bill.grandTotal))} <span style="font-weight:400;color:#64748b">(Taxable ${esc(fmtInr(bill.subTotal))} + GST ${esc(fmtInr(bill.taxTotal))})</span></td></tr>
+      ${bill.invoiceTotal != null && !isPoTerm ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Printed Invoice Total</td><td style="padding:6px 10px;border:1px solid #e2e8f0">${esc(fmtInr(bill.invoiceTotal))}</td></tr>` : ''}
       ${Math.abs(priceVar) > 0.005 ? `<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#fef2f2;color:#991b1b;font-weight:600">Rate Variance (vs PO)</td><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#fef2f2;color:#991b1b;font-weight:700">${priceVar > 0 ? '+' : ''}${esc(fmtInr(priceVar))}${bill.match?.varianceReason ? ` — ${esc(bill.match.varianceReason)}` : ''}</td></tr>` : ''}
-      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">3-Way Match Status</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600">${esc(bill.match?.status || 'NOT_CHECKED')}</td></tr>
+      <tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b">Status</td><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600">${esc(bill.match?.status || 'NOT_CHECKED')}</td></tr>
     </table>
     ${(bill.match?.issues || []).length ? `<div style="margin:0 0 14px;padding:10px 12px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412"><strong>Exceptions / Variances to Review:</strong><ul style="margin:6px 0 0;padding-left:18px">${bill.match.issues.map((i) => `<li><strong>${esc(i.code)}</strong>: ${esc(i.message)}</li>`).join('')}</ul></div>` : ''}
     ${lineRowsHtml ? `<table role="presentation" cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%;margin-bottom:14px">
@@ -109,7 +125,7 @@ function buildAccountsEmailContent(bill) {
       </tr></thead>
       <tbody>${lineRowsHtml}</tbody>
     </table>` : ''}
-    <p style="margin:12px 0 0;color:#475569;font-size:13px">Open <strong>Finance → Vendor bills</strong> in the ERP to review, accept any rate variance, and post this bill.</p>
+    <p style="margin:12px 0 0;color:#475569;font-size:13px">Open <strong>Finance → Vendor bills</strong> in the ERP to post, pay, and attach payment evidence (UTR / bank slip / invoice) so the <strong>Supplier Ledger</strong> stays complete.</p>
   </div>`;
 
   return { subject, text, html: html || textToHtml(text) };
@@ -215,7 +231,7 @@ export async function handoffBill(id, actor, emailOrOpts = false) {
 
   const bill = await model().findById(id)
     .populate('supplier', 'name')
-    .populate('purchaseOrder', 'number')
+    .populate('purchaseOrder', 'number date grandTotal paymentTerms paymentTermDays receiptStatus status')
     .populate('grns', 'number')
     .populate('lines.item', 'sku name')
     .lean();
@@ -294,13 +310,21 @@ export async function handoffBill(id, actor, emailOrOpts = false) {
   return { ...info, mailStatus, ...(mailNote ? { mailNote } : {}) };
 }
 
-export function accountsInbox() {
-  return model().find({ accountsSentAt: { $ne: null }, status: { $in: eligible } })
-    .select('number supplierBillNo supplierBillDate date supplier purchaseOrder grns subTotal taxTotal grandTotal invoiceTotal match accountsSentAt accountsMailedAt createdBy status')
+export async function accountsInbox() {
+  const rows = await model().find({ accountsSentAt: { $ne: null }, status: { $in: eligible } })
+    .select('number supplierBillNo supplierBillDate date dueDate billingMode paymentTerm supplier purchaseOrder grns subTotal taxTotal grandTotal invoiceTotal match accountsSentAt accountsMailedAt createdBy status')
     .sort({ accountsSentAt: -1 }).limit(100)
     .populate('supplier', 'name')
-    .populate('purchaseOrder', 'number')
+    .populate('purchaseOrder', 'number paymentTerms paymentTermDays grandTotal receiptStatus')
     .populate('grns', 'number')
     .populate('createdBy', 'name')
     .lean();
+  if (!rows.length || !mongoose.models.FileAsset) return rows;
+  const counts = new Map();
+  const agg = await mongoose.models.FileAsset.aggregate([
+    { $match: { entityType: 'VendorBill', entityId: { $in: rows.map((r) => r._id) } } },
+    { $group: { _id: '$entityId', n: { $sum: 1 } } },
+  ]);
+  for (const a of agg) counts.set(String(a._id), a.n);
+  return rows.map((r) => ({ ...r, evidenceCount: counts.get(String(r._id)) || 0 }));
 }

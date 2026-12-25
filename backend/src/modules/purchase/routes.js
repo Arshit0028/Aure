@@ -380,7 +380,7 @@ function protectBillWorkflow(payload) {
     throw conflict('Use the bill workflow for matching and Accounts review.');
 }
 router.use('/bills', crudRouter({
-  access: { read: ['purchase.read', 'accounts.read', 'inventory.read'] },
+  access: { read: ['purchase.read', 'accounts.read'] },
   model: VendorBill, module: 'purchase', entityType: 'VendorBill',
   searchable: ['number', 'supplierBillNo'], filters: ['supplier', 'status', 'purchaseOrder'],
   populate: [{ path: 'supplier', select: 'code name gstin' }, { path: 'purchaseOrder', select: 'number' }],

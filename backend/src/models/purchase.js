@@ -499,6 +499,16 @@ export const VendorBill = model(
       index: true,
     },
     purchaseOrder: { type: Schema.Types.ObjectId, ref: "PurchaseOrder" },
+    billingMode: { type: String, enum: ["GRN_MATCH", "PO_PAYMENT_TERM"], default: "GRN_MATCH", index: true },
+    paymentTerm: {
+      milestoneIndex: Number,
+      label: String,
+      percentage: Number,
+      trigger: { type: String, enum: ["ADVANCE", "ON_RECEIPT", "CREDIT", "RETENTION", "CUSTOM"] },
+      termText: String,
+      termDays: Number,
+      poGrandTotal: Number,
+    },
     grn: { type: Schema.Types.ObjectId, ref: "Grn" },
     /** A bill can cover several receipts of one PO. */
     grns: [{ type: Schema.Types.ObjectId, ref: "Grn" }],

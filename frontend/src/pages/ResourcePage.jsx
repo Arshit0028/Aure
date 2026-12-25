@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { GroupTabs } from '../components/GroupTabs.jsx';
 import { get } from '../api/client.js';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Pencil, Plus } from 'lucide-react';
+import { Pencil, Plus, Paperclip } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
 import { post, patch, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
@@ -14,6 +14,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { RESOURCES } from '../config/resources.jsx';
 import UnitChangeDialog from '../components/UnitChangeDialog.jsx';
+import { PoPaymentTermsTracker } from '../components/purchase/PoPaymentTermsPanel.jsx';
 
 /** Renders any list screen described in config/resources.jsx. */
 /* `above`: an optional panel between the page header and the list (e.g. what is waiting to be done). */
@@ -112,6 +113,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
       />
 
       {above}
+      {resourceKey==="vendorBills" && can("accounts.read", "purchase.read") && <PoPaymentTermsTracker onCreated={reload} />}
       {resourceKey==="vendorBills" && can("accounts.read") && <AccountsInbox/>}
 
       {config.groupTabs && (
@@ -422,11 +424,11 @@ function AccountsInbox(){
           <thead>
             <tr>
               <th>Bill</th>
-              <th>PO</th>
+              <th>PO &amp; Payment term</th>
               <th>Supplier &amp; Invoice</th>
               <th className="right">Total</th>
               <th className="right">Rate variance</th>
-              <th>Match</th>
+              <th>Match &amp; Evidence</th>
               <th>Forwarded</th>
               <th className="right">Action</th>
             </tr>
@@ -435,10 +437,21 @@ function AccountsInbox(){
             {data.map(b=>{
               const pv=Number(b.match?.priceVariance||0);
               const matchLabel=({MATCHED:"Matched",EXCEPTION:"Variance / Hold",OVERRIDDEN:"Accepted",NOT_CHECKED:"Pending"})[b.match?.status]||"—";
+              const isPoTerm=b.billingMode==="PO_PAYMENT_TERM";
               return (
                 <tr key={b._id}>
-                  <td className="mono"><Link to={`/purchase/bills/${b._id}`}><strong>{b.number}</strong></Link></td>
-                  <td className="mono">{b.purchaseOrder?.number||"—"}</td>
+                  <td className="mono">
+                    <Link to={`/purchase/bills/${b._id}`}><strong>{b.number}</strong></Link>
+                    {b.dueDate&&<div className="muted" style={{fontSize:11}}>Due {fmtDate(b.dueDate)}</div>}
+                  </td>
+                  <td>
+                    <div className="mono">{b.purchaseOrder?.number||"—"}</div>
+                    {isPoTerm&&b.paymentTerm?.label&&(
+                      <div style={{fontSize:11,marginTop:2}}>
+                        <StatusPill value={b.paymentTerm.label} tone="info"/>
+                      </div>
+                    )}
+                  </td>
                   <td>
                     <div>{b.supplier?.name||"—"}</div>
                     <div className="muted" style={{fontSize:12}}>Inv {b.supplierBillNo||"—"}{b.match?.varianceReason?` · ${b.match.varianceReason}`:""}</div>
@@ -447,13 +460,18 @@ function AccountsInbox(){
                   <td className="right cell-num" style={{color:pv>0.005?"var(--alert,#dc2626)":pv<-0.005?"var(--ok,#16a34a)":undefined,fontWeight:Math.abs(pv)>0.005?600:undefined}}>
                     {Math.abs(pv)>0.005?`${pv>0?"+":""}${fmtMoney(pv)}`:"—"}
                   </td>
-                  <td><StatusPill value={matchLabel} tone={b.match?.status==="EXCEPTION"?"alert":b.match?.status==="MATCHED"||b.match?.status==="OVERRIDDEN"?"ok":"neutral"}/></td>
+                  <td>
+                    <StatusPill value={matchLabel} tone={b.match?.status==="EXCEPTION"?"alert":b.match?.status==="MATCHED"||b.match?.status==="OVERRIDDEN"?"ok":"neutral"}/>
+                    <div className="muted" style={{fontSize:11,marginTop:3,display:"inline-flex",alignItems:"center",gap:4}}>
+                      <Paperclip size={11}/> {b.evidenceCount?`${b.evidenceCount} file${b.evidenceCount===1?"":"s"}`:"Attach evidence"}
+                    </div>
+                  </td>
                   <td style={{fontSize:12}}>
                     <div>{fmtDate(b.accountsSentAt)}</div>
                     <div className="muted">{b.accountsMailedAt?"Emailed Accounts":"In ERP inbox"}</div>
                   </td>
                   <td className="right">
-                    <Link className="btn btn-sm btn-signal" to={`/purchase/bills/${b._id}`}>Review &amp; Accept</Link>
+                    <Link className="btn btn-sm btn-signal" to={`/purchase/bills/${b._id}`}>Review &amp; Pay</Link>
                   </td>
                 </tr>
               );
