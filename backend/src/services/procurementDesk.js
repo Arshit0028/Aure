@@ -117,10 +117,10 @@ export async function gateEntryForGrn(number) {
   };
 }
 
-export async function grnFromGateEntry({ gateEntryNumber, warehouse, lines, actor }) {
+export async function grnFromGateEntry({ gateEntryNumber, warehouse, lines, closeShort = false, actor }) {
   const gate = await gateEntryForGrn(gateEntryNumber);
   const receiving = await import('./procurement/receiving.js');
-  return receiving.receiveFromGateEntry({ id: gate._id, warehouse, lines, actor });
+  return receiving.receiveFromGateEntry({ id: gate._id, warehouse, lines, closeShort, actor });
 }
 
 /* -------------------------------------------------------------------------- *
@@ -154,6 +154,8 @@ async function assertNotDuplicate({ supplier, supplierBillNo, exceptId }) {
  * Builds a DRAFT vendor bill from GRN lines. lines: [{ grn, grnLine, quantity, rate? }]
  * — `rate` is the supplier invoice rate when it differs from the PO (it is then
  * an exception to clear). Tax is the PO line's snapshot, split as on the PO.
+ * When `sendToAccounts: true`, automatically forwards to Accounts inbox and triggers
+ * best-effort auto-email to the plant's Accounts mailbox (default accounts@nemrgroup.com).
  */
 export async function billFromReceipts(input) {
   const bill=await withTransaction(async session=>{
@@ -163,7 +165,13 @@ export async function billFromReceipts(input) {
     return buildDraft(request,source,session);
   });
   await recordAudit({action:'CREATE',module:'accounts',entityType:'VendorBill',entityId:bill._id,entityNumber:bill.number,actor:input.actor,
-    message:'Supplier invoice '+bill.supplierBillNo+' from posted receipts · '+bill.match.status});
+    message:'Supplier invoice '+bill.supplierBillNo+' from posted receipts · '+bill.match.status+(Math.abs(Number(bill.match?.priceVariance||0))>0.005?` · rate variance ₹${bill.match.priceVariance}`:'')});
+  if (input.sendToAccounts === true) {
+    const { handoffBill } = await import('./procurement/accountsHandoff.js');
+    const handoff = await handoffBill(bill._id, input.actor, { autoEmail: true });
+    const fresh = await M('VendorBill').findById(bill._id).lean();
+    return { ...(fresh || bill), handoff };
+  }
   return bill;
 }
 
@@ -178,7 +186,7 @@ export async function billableOrders(query=''){
     .populate('supplier','name').lean();
 }
 
-async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierBillDate, dueDate, invoiceTotal, freight = 0, otherCharges = 0, remarks, actor }, matchSource,session) {
+async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierBillDate, dueDate, invoiceTotal, freight = 0, otherCharges = 0, remarks, varianceReason, actor }, matchSource,session) {
   const po = await M('PurchaseOrder').findById(purchaseOrder).session(session).lean();
   if (!po) throw notFound('Purchase order not found.');
   if(['CANCELLED','REJECTED','PENDING_APPROVAL','DRAFT'].includes(po.status)) throw conflict('Choose an issued PO.');
@@ -205,9 +213,14 @@ async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierB
     if(matchSource) verifyAllocation(l,gl,pl);
     const billable = r3(Math.max(0, Number(gl.acceptedQty ?? gl.receivedQty ?? 0) - Number(gl.billedQty || 0)));
     if (Number(l.quantity) > billable + 0.0005) throw conflict(`${pl.description || 'A line'}: ${r3(l.quantity)} billed, but only ${billable} accepted and not yet billed on ${g.number}. A bill can never cover more than was received and accepted.`, { code: 'OVER_BILLED' });
+    const qty = r3(l.quantity);
+    const billRate = l.rate != null && l.rate !== '' ? Number(l.rate) : Number(pl.rate);
+    const discountPct = matchSource ? 0 : Number(pl.discountPct || 0);
+    const expectedRate = matchSource ? Number(pl.rate) * (1 - Number(pl.discountPct || 0) / 100) : Number(pl.rate);
+    const rateVariance = r2((billRate - expectedRate) * (1 - discountPct / 100) * qty);
     return {
-      item: gl.item, description: pl.description, quantity: r3(l.quantity), uom: pl.uom,
-      rate: l.rate != null && l.rate !== '' ? Number(l.rate) : Number(pl.rate), discountPct: matchSource ? 0 : Number(pl.discountPct || 0),
+      item: gl.item, description: pl.description, quantity: qty, uom: pl.uom,
+      rate: billRate, poRate: expectedRate, rateVariance, discountPct,
       taxRate: Number(pl.taxRate || 0), tax: pl.tax, hsnSac: pl.hsnSac, taxSource: pl.taxSource || 'LEGACY', itemTaxRate: pl.itemTaxRate,
       materialRequestLine: pl.materialRequestLine, remarks: `${g.number}${g.gateEntryNumber ? ` / ${g.gateEntryNumber}` : ''}`,
       _grn: g._id, _grnLine: gl._id, _poLine: pl._id,
@@ -223,6 +236,7 @@ async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierB
   }
   const sup = await M('Supplier').findById(po.supplier).select('paymentTermDays').session(session).lean();
   const billDate = supplierBillDate ? new Date(supplierBillDate) : new Date();
+  const cleanVarReason = varianceReason ? String(varianceReason).trim().slice(0, 500) : undefined;
   const doc = {
     plant:po.plant, number: await nextNumber('VendorBill',{plant:po.plant}), supplierBillNo: normBillNo(supplierBillNo), supplierBillDate: billDate,
     supplier: po.supplier, purchaseOrder: po._id, grn: grns[0]._id, grns: grns.map((g) => g._id), date: new Date(),
@@ -232,6 +246,7 @@ async function buildDraft({ purchaseOrder, lines = [], supplierBillNo, supplierB
     subTotal: totals.subTotal, discountTotal: totals.discountTotal, taxTotal: totals.taxTotal, roundOff: totals.roundOff, grandTotal: totals.grandTotal,
     freight, otherCharges, supplyType: po.supplyType, supplierStateCode: po.supplierStateCode, deliveryStateCode: po.deliveryStateCode,
     cgstTotal: totals.cgstTotal, sgstTotal: totals.sgstTotal, igstTotal: totals.igstTotal,
+    ...(cleanVarReason ? { match: { varianceReason: cleanVarReason } } : {}),
     outstanding: totals.grandTotal, amountPaid: 0, status: 'DRAFT', remarks, createdBy: actor?._id,
   };
   const [bill] = await M('VendorBill').create([doc],{session});
@@ -256,10 +271,11 @@ export async function matchBill(billId, session = null) {
   if (!bill) throw notFound('Vendor bill not found.');
   /* A posted (or cancelled) bill keeps the match it was posted on: its quantity is now claimed on
      the receipts, so checking it again would report the bill against itself. */
-  if (!OPEN_BILL.includes(bill.status)) return { status: bill.match?.status || 'NOT_CHECKED', issues: bill.match?.issues || [] };
+  if (!OPEN_BILL.includes(bill.status)) return { status: bill.match?.status || 'NOT_CHECKED', issues: bill.match?.issues || [], priceVariance: r2(bill.match?.priceVariance || 0) };
   const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1, invoiceTotal: 1 }, ...(session ? { session } : {}) });
   const links = raw?.grnLinks || [];
   const issues = [];
+  let priceVariance = 0;
   if (bill.purchaseOrder) {
     const po = await M('PurchaseOrder').findById(bill.purchaseOrder).session(session).lean();
     const grns = await M('Grn').find({ _id: { $in: links.map((l) => l.grn) } }).session(session).lean();
@@ -274,8 +290,10 @@ export async function matchBill(billId, session = null) {
       const pl = (po?.lines || []).find((x) => S(x._id) === S(link.poLine));
       if (pl) {
         const expected=bill.sourceMatch ? Number(pl.rate)*(1-Number(pl.discountPct||0)/100) : Number(pl.rate);
+        const lineVar = r2((Number(bl.rate) - expected) * (1 - Number(bl.discountPct || 0) / 100) * Number(bl.quantity || 0));
+        priceVariance = r2(priceVariance + lineVar);
         const diffPct=expected ? Math.abs(Number(bl.rate)-expected)/expected*100 : Number(bl.rate)===0 ? 0 : 100;
-        if (diffPct > PRICE_TOL_PCT() + 1e-9) issues.push({ code: 'PRICE', line: bl._id, message: `${bl.description || 'Line'}: invoice rate ${bl.rate} vs PO ${expected} (${diffPct.toFixed(2)}% off; tolerance ${PRICE_TOL_PCT()}%).` });
+        if (diffPct > PRICE_TOL_PCT() + 1e-9) issues.push({ code: 'PRICE', line: bl._id, message: `${bl.description || 'Line'}: invoice rate ₹${bl.rate} vs PO ₹${expected} (${diffPct.toFixed(2)}% off, variance ${lineVar >= 0 ? '+' : ''}₹${lineVar}; tolerance ${PRICE_TOL_PCT()}%).` });
         if (Number(bl.taxRate) !== Number(pl.taxRate)) issues.push({ code: 'TAX', line: bl._id, message: `${bl.description || 'Line'}: tax ${bl.taxRate}% vs PO ${pl.taxRate}%.` });
       }
     }
@@ -284,8 +302,135 @@ export async function matchBill(billId, session = null) {
     }
   }
   const status = bill.match?.status === 'OVERRIDDEN' && !issues.some(i=>['NO_RECEIPT','QTY','GRN_NOT_POSTED'].includes(i.code)) ? 'OVERRIDDEN' : issues.length ? 'EXCEPTION' : 'MATCHED';
-  await M('VendorBill').updateOne({ _id: bill._id }, { $set: { 'match.status': status, 'match.checkedAt': new Date(), 'match.issues': issues } }, session ? { session } : {});
-  return { status, issues };
+  await M('VendorBill').updateOne({ _id: bill._id }, { $set: { 'match.status': status, 'match.checkedAt': new Date(), 'match.issues': issues, 'match.priceVariance': priceVariance } }, session ? { session } : {});
+  return { status, issues, priceVariance };
+}
+
+/**
+ * Updates supplier invoice rates (rate variance) on an open DRAFT/unposted Vendor Bill
+ * without ever altering received GRN quantities. Recomputes GST and bill totals, records
+ * per-line and total rate variance, re-runs 3-way match (requiring Finance acceptance),
+ * and optionally forwards + auto-emails Accounts (accounts@nemrgroup.com).
+ */
+export async function updateBillRateVariance({ billId, lines = [], invoiceTotal, freight, otherCharges, varianceReason, sendToAccounts = false, actor }) {
+  if (!mongoose.isValidObjectId(S(billId))) throw notFound('Vendor bill not found.');
+  const updated = await withTransaction(async (session) => {
+    const bill = await M('VendorBill').findById(billId).session(session);
+    if (!bill) throw notFound('Vendor bill not found.');
+    if (!OPEN_BILL.includes(bill.status)) {
+      throw conflict(`${bill.number} is ${String(bill.status).toLowerCase()} — rate variance can only be updated before the bill is posted.`);
+    }
+    if (bill.sourceMatch) {
+      throw conflict(`${bill.number} was created from an invoice match — cancel this draft and amend the match instead.`);
+    }
+    const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1, invoiceTotal: 1 }, session });
+    const links = raw?.grnLinks || [];
+    const po = bill.purchaseOrder ? await M('PurchaseOrder').findById(bill.purchaseOrder).session(session).lean() : null;
+
+    const rateByLine = new Map();
+    for (const l of lines || []) {
+      const id = S(l.billLine || l._id);
+      if (!id) continue;
+      const r = Number(l.rate);
+      if (!Number.isFinite(r) || r < 0) throw badRequest('Every updated invoice rate must be zero or more.');
+      rateByLine.set(id, r);
+    }
+    if (!rateByLine.size && invoiceTotal === undefined && freight === undefined && otherCharges === undefined && varianceReason === undefined) {
+      throw badRequest('Update at least one invoice rate or variance detail.');
+    }
+
+    const changes = [];
+    for (const bl of bill.lines) {
+      const prevRate = Number(bl.rate || 0);
+      if (rateByLine.has(S(bl._id))) {
+        const nextRate = rateByLine.get(S(bl._id));
+        if (nextRate !== prevRate) changes.push(`${bl.description || 'Line'}: ₹${prevRate} → ₹${nextRate}`);
+        bl.rate = nextRate;
+      }
+      const link = links.find((k) => S(k.billLine) === S(bl._id));
+      const pl = link && po ? (po.lines || []).find((x) => S(x._id) === S(link.poLine)) : null;
+      const poRate = pl ? Number(pl.rate || 0) : (bl.poRate != null ? Number(bl.poRate) : prevRate);
+      bl.poRate = poRate;
+      bl.rateVariance = r2((Number(bl.rate) - poRate) * (1 - Number(bl.discountPct || 0) / 100) * Number(bl.quantity || 0));
+    }
+
+    const nextFreight = freight !== undefined && freight !== '' ? Number(freight) : Number(bill.freight || 0);
+    const nextOther = otherCharges !== undefined && otherCharges !== '' ? Number(otherCharges) : Number(bill.otherCharges || 0);
+    if (!Number.isFinite(nextFreight) || nextFreight < 0 || !Number.isFinite(nextOther)) {
+      throw badRequest('Freight must be zero or more and charges must be valid numbers.');
+    }
+    const totals = splitTotals(
+      bill.lines.map((l) => (typeof l.toObject === 'function' ? l.toObject() : l)),
+      bill.supplyType || po?.supplyType || null,
+      { freight: nextFreight, otherCharges: nextOther },
+    );
+    bill.lines.forEach((l, idx) => {
+      const c = totals.lines[idx];
+      if (!c) return;
+      l.taxableValue = c.taxableValue;
+      l.taxAmount = c.taxAmount;
+      l.cgstAmount = c.cgstAmount;
+      l.sgstAmount = c.sgstAmount;
+      l.igstAmount = c.igstAmount;
+      l.lineTotal = c.lineTotal;
+    });
+    bill.freight = nextFreight;
+    bill.otherCharges = nextOther;
+    bill.subTotal = totals.subTotal;
+    bill.discountTotal = totals.discountTotal;
+    bill.taxTotal = totals.taxTotal;
+    bill.cgstTotal = totals.cgstTotal;
+    bill.sgstTotal = totals.sgstTotal;
+    bill.igstTotal = totals.igstTotal;
+    bill.roundOff = totals.roundOff;
+    bill.grandTotal = totals.grandTotal;
+    bill.outstanding = r2(totals.grandTotal - Number(bill.amountPaid || 0));
+    if (invoiceTotal !== undefined) {
+      bill.invoiceTotal = invoiceTotal === '' || invoiceTotal === null ? null : Number(invoiceTotal);
+    }
+    /* Changing rates invalidates any earlier exception override so Finance re-accepts the new rate variance. */
+    if (!bill.match) bill.match = {};
+    if (bill.match.status === 'OVERRIDDEN') {
+      bill.match.status = 'NOT_CHECKED';
+      bill.match.overrideReason = undefined;
+      bill.match.overrideBy = undefined;
+      bill.match.overrideAt = undefined;
+      bill.match.acceptedValue = undefined;
+      bill.match.computedTotal = undefined;
+      bill.match.acceptedTotal = undefined;
+      bill.match.adjustment = undefined;
+    }
+    if (varianceReason !== undefined) {
+      bill.match.varianceReason = String(varianceReason || '').trim().slice(0, 500) || undefined;
+    }
+    await bill.save({ session });
+    if (invoiceTotal !== undefined) {
+      await M('VendorBill').collection.updateOne(
+        { _id: bill._id },
+        { $set: { invoiceTotal: invoiceTotal === '' || invoiceTotal === null ? null : Number(invoiceTotal) } },
+        { session },
+      );
+    }
+    const matched = await matchBill(bill._id, session);
+    await recordAudit({
+      action: 'UPDATE',
+      module: 'accounts',
+      entityType: 'VendorBill',
+      entityId: bill._id,
+      entityNumber: bill.number,
+      actor,
+      message: `Updated rate variance (${changes.join('; ') || 'totals/reason updated'}) · total variance ₹${matched.priceVariance}${bill.match?.varianceReason ? ` — ${bill.match.varianceReason}` : ''}`,
+    }, session);
+    return M('VendorBill').findById(bill._id).session(session).lean();
+  });
+
+  if (sendToAccounts === true) {
+    const { handoffBill } = await import('./procurement/accountsHandoff.js');
+    const handoff = await handoffBill(updated._id, actor, { autoEmail: true, allowResend: true });
+    const fresh = await M('VendorBill').findById(updated._id).lean();
+    return { ...(fresh || updated), handoff };
+  }
+  return updated;
 }
 
 
@@ -470,4 +615,4 @@ export async function supplier360(id) {
   };
 }
 
-export default { requestCancelRemaining, decideCancelRequest, cancelRequests, gateEntryForGrn, grnFromGateEntry, billableReceipts, billFromReceipts, matchBill, overrideMatch, cancelBill, claimBilledQty, validatePayment, applyPaymentAllocations, supplier360 };
+export default { requestCancelRemaining, decideCancelRequest, cancelRequests, gateEntryForGrn, grnFromGateEntry, billableReceipts, billFromReceipts, updateBillRateVariance, matchBill, overrideMatch, cancelBill, claimBilledQty, validatePayment, applyPaymentAllocations, supplier360 };

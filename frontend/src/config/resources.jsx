@@ -454,7 +454,7 @@ export const RESOURCES = {
     subtitle: "Supplier invoices booked against posted receipts. The PO–GRN–invoice match is checked when a bill is posted; a supplier's invoice number is booked once.",
     createPath: "/purchase/bills/new",
     createLabel: "Bill from receipts",
-    createPermissions: ["accounts.create", "purchase.create"],
+    createPermissions: ["accounts.create", "purchase.create", "inventory.create", "inventory.update", "inventory.post"],
     detailPath: (r) => `/purchase/bills/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
@@ -462,8 +462,19 @@ export const RESOURCES = {
       { key: "supplier.name", header: "Supplier" },
       { ...date("date"), header: "Date" },
       { ...money("grandTotal"), header: "Total" },
+      {
+        key: "match.priceVariance",
+        header: "Rate variance",
+        align: "right",
+        mono: true,
+        render: (r) => {
+          const v = Number(r.match?.priceVariance || 0);
+          if (Math.abs(v) <= 0.005) return "—";
+          return <span style={{ color: v > 0 ? "var(--alert, #dc2626)" : "var(--ok, #16a34a)", fontWeight: 600 }}>{v > 0 ? "+" : ""}₹{v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>;
+        },
+      },
       { ...money("outstanding"), header: "Outstanding" },
-      { key: "match.status", header: "Match", render: (r) => ({ MATCHED: "Matched", EXCEPTION: "Exception", OVERRIDDEN: "Accepted", NOT_CHECKED: "—" })[r.match?.status] || "—" },
+      { key: "match.status", header: "Match", render: (r) => ({ MATCHED: "Matched", EXCEPTION: "Variance / Hold", OVERRIDDEN: "Accepted", NOT_CHECKED: "—" })[r.match?.status] || "—" },
       status(),
     ],
     filters: [

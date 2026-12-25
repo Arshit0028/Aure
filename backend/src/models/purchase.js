@@ -21,6 +21,8 @@ const purchaseLine = new Schema(
     billedQty: { type: Number, default: 0 },
     uom: { type: Schema.Types.ObjectId, ref: "Uom" },
     rate: { type: Number, required: true, min: 0 },
+    poRate: Number,
+    rateVariance: { type: Number, default: 0 },
     discountPct: { type: Number, default: 0 },
     tax: { type: Schema.Types.ObjectId, ref: "Tax" },
     taxRate: { type: Number, default: 0 },
@@ -522,6 +524,8 @@ export const VendorBill = model(
       computedTotal: Number,
       acceptedTotal: Number,
       adjustment: Number,
+      priceVariance: { type: Number, default: 0 },
+      varianceReason: String,
     },
     /** The total printed on the supplier's invoice, as entered. */
     invoiceTotal: Number,

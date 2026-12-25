@@ -46,6 +46,9 @@ const gateEntryLine = new Schema(
     documentQty: { type: Number, required: true, min: 0 },
     /** Filled once a GRN is raised, so the register can show what is still open. */
     receivedQty: { type: Number, default: 0 },
+    /** Shortfall explicitly settled on this gate entry so pending qty returns to the PO. */
+    discrepancyQty: { type: Number, default: 0 },
+    excessQty: { type: Number, default: 0 },
     packages: Number,
     remarks: String,
   },

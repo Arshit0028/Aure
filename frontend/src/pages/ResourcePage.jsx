@@ -9,7 +9,7 @@ import { useResource } from '../api/hooks.js';
 import { post, patch, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
 import { DataTable } from '../components/DataTable.jsx';
-import { Drawer, Field, PageHeader, Select, TextArea, TextInput } from '../components/primitives.jsx';
+import { Drawer, Field, PageHeader, Select, StatusPill, TextArea, TextInput, fmtDate, fmtMoney } from '../components/primitives.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { RESOURCES } from '../config/resources.jsx';
@@ -404,17 +404,63 @@ function ItemCodeField({ field, value, group, onChange }) {
 
 
 function AccountsInbox(){
-  const [open,setOpen]=useState(false);
-  return <details className="card" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>Forwarded to Accounts · latest 100 open bills</summary>
-    {open && <ForwardedBills/>}
-  </details>;
-}
-
-function ForwardedBills(){
   const {data,error,loading}=useResource("/procurement/vendor-bills/inbox",undefined,{live:["VendorBill"]});
-  if(error)return <p role="alert">{error.message}</p>;
-  if(loading)return <p>Loading bills…</p>;
-  if(!data?.length)return <p>No open bills forwarded.</p>;
-  return data.map(b=><p key={b._id}><Link to={"/purchase/bills/"+b._id}>{b.number} · {b.supplier?.name} · {b.supplierBillNo}</Link> · {b.match?.status}</p>);
+  if(error)return <div className="card" style={{padding:14,marginBottom:14}}><p role="alert" style={{margin:0}}>{error.message}</p></div>;
+  if(loading)return null;
+  if(!data?.length)return null;
+  const varianceCount=data.filter(b=>b.match?.status==="EXCEPTION"||Math.abs(Number(b.match?.priceVariance||0))>0.005).length;
+  return (
+    <div className="card" style={{padding:16,marginBottom:16}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:10}}>
+        <div>
+          <strong style={{fontSize:14}}>Forwarded to Accounts · {data.length} open bill{data.length===1?"":"s"} awaiting Finance review</strong>
+          {varianceCount>0&&<div className="muted" style={{fontSize:12}}>{varianceCount} bill{varianceCount===1?"":"s"} with rate / match variance awaiting Finance acceptance.</div>}
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="grid-table">
+          <thead>
+            <tr>
+              <th>Bill</th>
+              <th>PO</th>
+              <th>Supplier &amp; Invoice</th>
+              <th className="right">Total</th>
+              <th className="right">Rate variance</th>
+              <th>Match</th>
+              <th>Forwarded</th>
+              <th className="right">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map(b=>{
+              const pv=Number(b.match?.priceVariance||0);
+              const matchLabel=({MATCHED:"Matched",EXCEPTION:"Variance / Hold",OVERRIDDEN:"Accepted",NOT_CHECKED:"Pending"})[b.match?.status]||"—";
+              return (
+                <tr key={b._id}>
+                  <td className="mono"><Link to={`/purchase/bills/${b._id}`}><strong>{b.number}</strong></Link></td>
+                  <td className="mono">{b.purchaseOrder?.number||"—"}</td>
+                  <td>
+                    <div>{b.supplier?.name||"—"}</div>
+                    <div className="muted" style={{fontSize:12}}>Inv {b.supplierBillNo||"—"}{b.match?.varianceReason?` · ${b.match.varianceReason}`:""}</div>
+                  </td>
+                  <td className="right cell-num">{fmtMoney(b.grandTotal)}</td>
+                  <td className="right cell-num" style={{color:pv>0.005?"var(--alert,#dc2626)":pv<-0.005?"var(--ok,#16a34a)":undefined,fontWeight:Math.abs(pv)>0.005?600:undefined}}>
+                    {Math.abs(pv)>0.005?`${pv>0?"+":""}${fmtMoney(pv)}`:"—"}
+                  </td>
+                  <td><StatusPill value={matchLabel} tone={b.match?.status==="EXCEPTION"?"alert":b.match?.status==="MATCHED"||b.match?.status==="OVERRIDDEN"?"ok":"neutral"}/></td>
+                  <td style={{fontSize:12}}>
+                    <div>{fmtDate(b.accountsSentAt)}</div>
+                    <div className="muted">{b.accountsMailedAt?"Emailed Accounts":"In ERP inbox"}</div>
+                  </td>
+                  <td className="right">
+                    <Link className="btn btn-sm btn-signal" to={`/purchase/bills/${b._id}`}>Review &amp; Accept</Link>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }

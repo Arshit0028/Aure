@@ -241,7 +241,7 @@ router.use('/grns', crudRouter({
   },
   searchable: ['number', 'supplierDcNumber'], filters: ['supplier', 'purchaseOrder', 'status', 'qcStatus'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'warehouse', select: 'code name' }],
-  detailPopulate: [{ path: 'lines.item', select: 'sku name isBatchTracked isSerialTracked' }],
+  detailPopulate: [{ path: 'purchaseOrder', select: 'number status receiptStatus' }, { path: 'lines.item', select: 'sku name isBatchTracked isSerialTracked' }],
   numberField: 'number',
   /* A posted GRN is on the stock ledger; correct it with a return or adjustment, not an edit. */
   beforeUpdate: async (doc) => {
@@ -380,10 +380,11 @@ function protectBillWorkflow(payload) {
     throw conflict('Use the bill workflow for matching and Accounts review.');
 }
 router.use('/bills', crudRouter({
-  access: {read:['purchase.read','accounts.read']},
+  access: { read: ['purchase.read', 'accounts.read', 'inventory.read'] },
   model: VendorBill, module: 'purchase', entityType: 'VendorBill',
   searchable: ['number', 'supplierBillNo'], filters: ['supplier', 'status', 'purchaseOrder'],
-  populate: [{ path: 'supplier', select: 'code name gstin' }],
+  populate: [{ path: 'supplier', select: 'code name gstin' }, { path: 'purchaseOrder', select: 'number' }],
+  detailPopulate: [{ path: 'grns', select: 'number date' }, { path: 'lines.item', select: 'sku name' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
     protectBillWorkflow(payload);
