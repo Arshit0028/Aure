@@ -10,6 +10,7 @@ const takeoff=new Schema({item:oid('Item'),sku:String,name:String,uom:String,pla
 const point=new Schema({
   code:{type:String,required:true}, description:{type:String,required:true},kind:{type:String,enum:['WORK','PRODUCT','MATERIAL']},
   scopePart:{type:String,enum:['CIVIL','SUPPLY','ERECTION','SITC','OM']},
+  annexure:String,
   executionMode:{type:String,enum:['IN_HOUSE','SUBCONTRACT','MIXED'],default:'IN_HOUSE'},
   subcontractBudget:{...cents(false),default:0},preferredVendor:{type:String,trim:true,maxlength:180},
   item:oid('Item'),sku:String,uom:String,hsnSac:String, quantity:positive,rate:{type:Number,required:true,min:0},amount:cents(),printedRate:{type:Number,min:0},rateBasis:{type:String,enum:['PRINTED_AMOUNT']},gst:{type:Number,min:0,max:100},tax:cents(false),

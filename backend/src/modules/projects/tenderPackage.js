@@ -157,7 +157,7 @@ export function combineTender(parts,sourceHash){
   const supplied=new Set();
   const partAnnexId=new Map();
   for(const [idx,p] of parts.entries()){
-    const byName=p.name.match(/annexure[\s._-]*([ivxl]+|\d+)\b/i)?.[1];
+    const byName=p.name.match(/(?<![A-Za-z0-9])annexure[\s._-]*([ivxl]+|\d+)(?![A-Za-z0-9])/i)?.[1];
     if(byName&&isValidAnnex(byName)){
       const id=annexId(byName);
       supplied.add(id);
@@ -248,9 +248,10 @@ export function combineTender(parts,sourceHash){
     schedules.push(r);
     out.tableCount+=r.tableCount||0;
     const ref=v=>multi&&v?id+'-'+v:v;
+    const annexTag=partAnnexId.has(i)?'Annexure-'+partAnnexId.get(i):'';
     const annexScopeHint=partAnnexId.has(i)?(annexScopeMap.get(partAnnexId.get(i))||''):'';
     const scopedRows=assignRowScopeParts(r.rows,{fileName:name,sheets:r.sheets,scheduleHint:r.metadata?.schedule||'',annexScopeHint});
-    out.rows.push(...scopedRows.map(row=>({...row,point:ref(row.point),parent:ref(row.parent),source:prefix+row.source})));
+    out.rows.push(...scopedRows.map(row=>({...row,point:ref(row.point),parent:ref(row.parent),...(annexTag&&!row.annexure?{annexure:annexTag}:{}),source:prefix+row.source})));
   }
   if(out.rows.length>MAX_POINTS)invalid('The combined BOQ exceeds '+MAX_POINTS+' lines. Split the tender into complete packages.');
   const sum=key=>schedules.length&&schedules.every(s=>/^\d+(\.\d{1,2})?$/.test(String(s[key]).replace(/,/g,'')))?

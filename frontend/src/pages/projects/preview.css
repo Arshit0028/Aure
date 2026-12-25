@@ -118,3 +118,16 @@
 [data-theme="dark"] .tp-scope-erection .tp-scope-badge {background:#14b8a626;color:#5eead4}
 [data-theme="dark"] .tp-scope-sitc .tp-scope-badge {background:#a78bfa26;color:#c4b5fd}
 [data-theme="dark"] .tp-scope-om .tp-scope-badge {background:#94a3b826;color:#cbd5e1}
+
+.tp-filter-bar {display:flex;flex-direction:column;gap:10px;padding:13px 15px;border-radius:16px;background:var(--np-surface-subtle,#fafbfd);border:1px solid var(--np-border,rgba(15,23,42,.1));margin:6px 0 12px}
+.tp-filter-row {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tp-filter-pills {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.tp-filter-pill {display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--np-border-strong,rgba(15,23,42,.16));background:var(--np-surface,#fff);color:var(--np-ink,inherit);font-size:12.5px;font-weight:580;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.tp-filter-pill:hover {border-color:var(--np-accent,#0071e3)}
+.tp-filter-pill.is-active {background:var(--np-accent,#0071e3);border-color:var(--np-accent,#0071e3);color:#fff}
+.tp-filter-pill small {opacity:.82;font-variant-numeric:tabular-nums;font-weight:500}
+.tp-filter-search {padding:7px 11px;border-radius:10px;border:1px solid var(--np-border-strong,rgba(15,23,42,.16));background:var(--np-surface,#fff);color:var(--np-ink,inherit);font-size:13px;min-width:210px;flex:0 1 260px}
+.tp-filter-summary {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:8px;border-top:1px solid var(--np-border,rgba(15,23,42,.09));font-size:12.5px;color:var(--np-muted,#6e6e73);font-variant-numeric:tabular-nums}
+.tp-filter-summary b {color:var(--np-ink,inherit);font-weight:650}
+.tp-annex-badge {display:inline-flex;width:fit-content;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:620;background:rgba(15,23,42,.07);color:var(--np-ink,inherit)}
+[data-theme="dark"] .tp-annex-badge {background:rgba(255,255,255,.12)}

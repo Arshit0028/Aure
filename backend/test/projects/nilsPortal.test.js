@@ -38,14 +38,15 @@ function fakeChain(result) {
   return chain;
 }
 
-test('policy.normalizeRows preserves valid executionMode values and leaves omitted mode undefined', () => {
+test('policy.normalizeRows preserves valid executionMode and annexure values and leaves omitted fields undefined', () => {
   const rows = normalizeRows([
-    { point: '1.1', description: 'Civil excavation work', kind: 'WORK', uom: 'CUM', quantity: '10', rate: '250', executionMode: 'IN_HOUSE' },
-    { point: '1.2', description: 'Supply and testing of 11kV VCB panel', kind: 'PRODUCT', uom: 'NOS', quantity: '2', rate: '125000', executionMode: 'SUBCONTRACT' },
+    { point: '1.1', description: 'Civil excavation work', kind: 'WORK', uom: 'CUM', quantity: '10', rate: '250', executionMode: 'IN_HOUSE', annexure: 'Annexure-IV' },
+    { point: '1.2', description: 'Supply and testing of 11kV VCB panel', kind: 'PRODUCT', uom: 'NOS', quantity: '2', rate: '125000', executionMode: 'SUBCONTRACT', annexure: 'Annexure-I' },
     { point: '1.3', description: 'Cable laying and termination', kind: 'WORK', uom: 'MTR', quantity: '150', rate: '95', executionMode: 'MIXED' },
     { point: '1.4', description: 'Default mode work', kind: 'WORK', uom: 'NOS', quantity: '5', rate: '100' },
   ]);
   assert.deepEqual(rows.map(r => r.executionMode), ['IN_HOUSE', 'SUBCONTRACT', 'MIXED', undefined]);
+  assert.deepEqual(rows.map(r => r.annexure), ['Annexure-IV', 'Annexure-I', undefined, undefined]);
   assert.throws(() => normalizeRows([
     { point: '1.5', description: 'Bad mode', kind: 'WORK', uom: 'NOS', quantity: '1', rate: '10', executionMode: 'OUTSOURCE_X' },
   ]), /execution mode/i);
@@ -445,15 +446,16 @@ test('HPSEBL Thana Supply + Erection Awards + Annexure-IV reconcile to exact ₹
   assert.equal(combined.awardTaxBasis, 'INCL_GST');
   assert.equal(combined.awardParts.length, 5);
   assert.equal(combined.rows.length, 2);
-  // Annexure-IV rows inherit CIVIL from the Award summary mapping automatically!
+  // Annexure-IV rows inherit CIVIL and Annexure-IV tag automatically!
   assert.ok(combined.rows.every(r => r.scopePart === 'CIVIL'));
+  assert.ok(combined.rows.every(r => r.annexure === 'Annexure-IV'));
   assert.deepEqual(combined.scopeSummary.map(s => s.part), ['CIVIL', 'SUPPLY', 'SITC', 'OM']);
   assert.equal(combined.scopeSummary.find(s => s.part === 'SUPPLY').awardPaise, 19629262606);
   assert.equal(combined.scopeSummary.find(s => s.part === 'CIVIL').awardPaise, 4874408594);
   assert.equal(combined.scopeSummary.find(s => s.part === 'SITC').awardPaise, 974828405);
   assert.equal(combined.scopeSummary.find(s => s.part === 'OM').awardPaise, 237362895);
 
-  // Plain non-EPC tender MUST NOT get forced Civil/Supply/Erection/SITC scope parts ("not for all project")
+  // Plain non-EPC tender MUST NOT get forced Civil/Supply/Erection/SITC scope parts or annexure tags ("not for all project")
   const plainSheets = [{
     name: 'Sheet1',
     page: 1,
@@ -470,6 +472,7 @@ test('HPSEBL Thana Supply + Erection Awards + Annexure-IV reconcile to exact ₹
   ], 'plain-hash');
   assert.equal(plain.scopeSummary, undefined);
   assert.ok(plain.rows.every(r => r.scopePart === undefined));
+  assert.ok(plain.rows.every(r => r.annexure === undefined));
 });
 
 test('assistTender preserves separate awardTotalsBySource across multi-Award PDFs instead of wiping to null', async () => {
