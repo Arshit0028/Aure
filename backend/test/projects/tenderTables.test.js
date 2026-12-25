@@ -246,3 +246,32 @@ test('National Projects BOQ accepts up to MAX_POINTS (1000) lines and rejects ab
   assert.equal(normalizeRows(ok600.rows).length,600);
   assert.throws(()=>prepareTender([{name:'BOQ',rows:[hdr,...makeRows(MAX_POINTS+1)]}]),/More than 1000 possible BOQ\/material lines/);
 });
+
+test('clean section headings with blank or placeholder pricing never emit error rows and prefix child items',async()=>{
+  const { unit } = await import('../../src/modules/projects/policy.js');
+  const hdr=['Sl.No.','Description','Unit','Qty','Rate','Amount'];
+  const d=prepareTender([{name:'Civil BOQ',rows:[
+    hdr,
+    ['A','CIVIL WORKS','','','',''],
+    ['1','EARTHWORK','-','-','-','-'],
+    ['1.1','Excavation in hard soil','Sq.m.','10','100','1000'],
+    ['','STRUCTURAL STEEL WORK','','','',''],
+    ['2','Fabrication and erection of steel truss','M.T.','2','50000','100000'],
+    ['3','Testing & commissioning complete job (lump sum)','','1','25000','25000'],
+  ]}]);
+  assert.equal(d.rows.length,3);
+  assert.equal(d.coverage[0].uncertainSections,0);
+  assert.ok(d.rows.every(r=>r.issues.length===0));
+  assert.equal(d.rows[0].point,'1.1');
+  assert.match(d.rows[0].description,/EARTHWORK/);
+  assert.equal(d.rows[0].uom,'SQM');
+  assert.equal(d.rows[1].uom,'MT');
+  assert.equal(d.rows[2].uom,'JOB');
+  assert.equal(unit('Sq.m.'),'SQM');
+  assert.equal(unit('Cu.M'),'CUM');
+  assert.equal(unit('Rmt'),'MTR');
+  assert.equal(unit('L.S.'),'JOB');
+  assert.equal(unit('Nos.'),'NOS');
+  assert.equal(unit('Per Sq. Ft.'),'SQFT');
+});
+

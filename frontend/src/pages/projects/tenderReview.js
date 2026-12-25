@@ -65,6 +65,10 @@ export function coveragePlan(inspection, rows, reasons, reconciled) {
     if (!reason && same && page.role === 'AWARD' && !page.tableDetected &&
         !page.count && !page.uncertainSections && source?.role === 'AWARD' && !source.lines) {
       item.proposed = 'Award reference page. No additional priced BOQ lines on this page.';
+    } else if (!reason && same && reconciled && !page.tableDetected && !page.count &&
+        !page.uncertainSections && page.role === 'SCHEDULE' && source?.lines > 0 &&
+        printed(source?.subtotal) && totals.get(page.sourceId) === cents(source.subtotal)) {
+      item.proposed = 'Non-BOQ cover or terms page. Schedule subtotal reconciles completely with the extracted BOQ pages.';
     } else if (!reason && same && reconciled && page.count > 0 && page.tableDetected &&
         page.role === 'SCHEDULE' && printed(source?.subtotal) &&
         totals.get(page.sourceId) === cents(source.subtotal) &&
@@ -105,3 +109,62 @@ export function matchedScans(inspection, rows) {
   }
   return total === cents(inspection.declaredTotal) ? matched : [];
 }
+
+/** Extracts an unambiguous heading-prefixed sub-item point (e.g. 14(c) under heading 44 -> 44(c)). */
+export function suggestedSubItemPoint(row) {
+  const hint = String(row?.referenceHint || '');
+  const pt = String(row?.point || '').trim();
+  const sub = pt.match(/^((?:S\d+-)?)(\d+)(\([a-z]\))$/i);
+  if (!sub) return '';
+  const headingMatch = hint.match(/under heading (\d+)/i);
+  if (headingMatch && headingMatch[1] !== sub[2]) return sub[1] + headingMatch[1] + sub[3];
+  const adjMatch = hint.match(/Adjacent points are (?:S\d+-)?(\d+)\([a-z]\) and/i);
+  if (adjMatch && adjMatch[1] !== sub[2]) return sub[1] + adjMatch[1] + sub[3];
+  return '';
+}
+
+/** Reconciles a row's unit rate so quantity × rate equals the printed PDF amount to the exact paisa. */
+export function reconcileRowToPrintedAmount(row) {
+  if (!row || row.parent) return row;
+  const q = numeric(row.quantity), a = numeric(row.amount);
+  if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(a) || a < 0) return row;
+  const paise = cents(row.amount);
+  let rateStr = '';
+  for (const digits of [2, 4, 6, 8, 10, 12]) {
+    const candidate = Number((a / q).toFixed(digits));
+    if (linePaise(q, candidate) === paise) {
+      rateStr = String(candidate);
+      break;
+    }
+  }
+  if (!rateStr) return row;
+  return { ...row, rate: rateStr, rateBasis: undefined, roundedRate: undefined };
+}
+
+/** Reconciles a row's amount to exact quantity × printed rate. */
+export function reconcileRowToQtyTimesRate(row) {
+  if (!row || row.parent) return row;
+  const q = numeric(row.quantity), r = numeric(row.rate);
+  if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(r) || r < 0) return row;
+  const paise = linePaise(q, r);
+  if (!Number.isSafeInteger(paise)) return row;
+  return { ...row, amount: (paise / 100).toFixed(2), rateBasis: undefined, roundedRate: undefined };
+}
+
+/** Applies suggested heading prefixes (without collisions) and confirms all pending sub-item reference checks. */
+export function applySubItemFixes(rows, applyPrefixes = true) {
+  const used = new Set(rows.map(r => `${String(r.parent || '').trim().toUpperCase()}|${String(r.point || '').trim().toUpperCase()}`));
+  return rows.map(r => {
+    if (!r.referenceCheck || r.pointVerified) return r;
+    if (applyPrefixes) {
+      const nextPt = suggestedSubItemPoint(r);
+      const nextKey = `${String(r.parent || '').trim().toUpperCase()}|${nextPt.toUpperCase()}`;
+      if (nextPt && !used.has(nextKey)) {
+        used.add(nextKey);
+        return { ...r, point: nextPt, pointVerified: true };
+      }
+    }
+    return { ...r, pointVerified: true };
+  });
+}
+

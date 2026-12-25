@@ -232,5 +232,47 @@ test('resolvePointAnnexure and buildAnnexureSummary group multi-annexure BOQ poi
   assert.equal(a4.actualCostPaise, 9000000);
 });
 
+test('1-click review helpers suggest heading prefixes without collisions, reconcile exact paise rates, and auto-propose reconciled terms pages', async () => {
+  const {
+    suggestedSubItemPoint,
+    applySubItemFixes,
+    reconcileRowToPrintedAmount,
+    reconcileRowToQtyTimesRate,
+  } = await import('../src/pages/projects/tenderReview.js');
+
+  assert.equal(suggestedSubItemPoint({ point: '14(c)', referenceHint: 'Scan read 14(c) under heading 44' }), '44(c)');
+  assert.equal(suggestedSubItemPoint({ point: 'S1-7(b)', referenceHint: 'Adjacent points are S1-47(a) and S1-47(c)' }), 'S1-47(b)');
+  assert.equal(suggestedSubItemPoint({ point: '44(c)', referenceHint: 'Scan read 44(c) under heading 44' }), '');
+
+  const fixed = applySubItemFixes([
+    { point: '44(c)', description: 'Existing 44(c)', referenceCheck: false },
+    { point: '14(c)', description: 'Duplicate target', referenceCheck: true, referenceHint: 'Scan read 14(c) under heading 44' },
+    { point: '17(a)', description: 'Fixable sub-item', referenceCheck: true, referenceHint: 'Scan read 17(a) under heading 47' },
+  ], true);
+  // Existing 44(c) prevents collision; 14(c) stays 14(c) and is marked verified, while 17(a) cleanly becomes 47(a)
+  assert.equal(fixed[1].point, '14(c)');
+  assert.equal(fixed[1].pointVerified, true);
+  assert.equal(fixed[2].point, '47(a)');
+  assert.equal(fixed[2].pointVerified, true);
+
+  const matchedAmt = reconcileRowToPrintedAmount({ quantity: '1000', rate: '70.73', amount: '70733.95' });
+  assert.equal(matchedAmt.rate, '70.73395');
+  assert.equal(linePaise(Number(matchedAmt.quantity), Number(matchedAmt.rate)), 7073395);
+
+  const matchedQty = reconcileRowToQtyTimesRate({ quantity: '1000', rate: '70.73', amount: '70733.95' });
+  assert.equal(matchedQty.amount, '70730.00');
+
+  // Reconciled SCHEDULE terms page with no table auto-proposes confirmation
+  const p1 = { name: 'PDF page 1', sourceId: 'S1', role: 'SCHEDULE', tableDetected: true, extracted: 1, uncertainSections: 0 };
+  const pTerms = { name: 'PDF page 14', sourceId: 'S1', role: 'SCHEDULE', tableDetected: false, extracted: 0, uncertainSections: 0 };
+  const insp = { coverage: [p1, pTerms], sources: [{ id: 'S1', role: 'SCHEDULE', lines: 1, subtotal: '1000.00' }] };
+  const rows = [{ source: 'PDF page 1 / row 1', amount: '1000.00' }];
+  const plan = coveragePlan(insp, rows, {}, true);
+  assert.equal(plan.ready, true);
+  assert.equal(plan.manual.length, 0);
+  assert.equal(plan.groups.length, 1);
+});
+
+
 
 

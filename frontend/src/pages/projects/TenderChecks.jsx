@@ -57,11 +57,13 @@ export function TenderChoice({ selection, onSelect, onCancel, busy }) {
   </section>;
 }
 
-export function CoverageSummary({ plan, openFiles, viewSource }) {
+export function CoverageSummary({ plan, openFiles, viewSource, onConfirmManual }) {
   const awards = plan.groups.filter(c => c.role === 'AWARD');
-  const schedules = plan.groups.filter(c => c.role === 'SCHEDULE');
+  const terms = plan.groups.filter(c => c.role === 'SCHEDULE' && !c.tableDetected);
+  const schedules = plan.groups.filter(c => c.role === 'SCHEDULE' && c.tableDetected && c.sectionEvidence?.length > 0);
   return <>
     {awards.length > 0 && <p>{awards.length} {awards.length===1?'award page is listed as a reference':'award pages are listed as references'}. Check that they contain no additional priced work.</p>}
+    {terms.length > 0 && <p>{terms.length} non-BOQ cover/terms {terms.length===1?'page was':'pages were'} reconciled cleanly against the printed schedule subtotal.</p>}
     {schedules.length > 0 && <details className="tp-check-pages">
       <summary>Check headings and column layouts on {schedules.length} schedule page(s)</summary>
       {schedules.map(page => <section key={page.name}>
@@ -71,10 +73,13 @@ export function CoverageSummary({ plan, openFiles, viewSource }) {
       </section>)}
     </details>}
     {plan.manual.length > 0 && <div className="tp-rounding">
-      <div><strong>{plan.manual.length} source page(s) need an explanation</strong>
+      <div><strong>{plan.manual.length} source page(s) need confirmation</strong>
         <p>{plan.manual.slice(0, 3).map(c => c.name).join(', ')}{plan.manual.length > 3 && '…'}</p>
       </div>
-      <button type="button" className="np-btn np-btn-secondary" onClick={openFiles}>Review source coverage</button>
+      <div className="np-row">
+        {onConfirmManual && <button type="button" className="np-btn np-btn-primary" onClick={() => onConfirmManual(plan.manual)}>Confirm all {plan.manual.length} checked pages</button>}
+        <button type="button" className="np-btn np-btn-secondary" onClick={openFiles}>Review source coverage</button>
+      </div>
     </div>}
     {plan.unlinked > 0 && <p role="alert">{plan.unlinked} line(s) need a source page and row. Check Line details in the BOQ.</p>}
     {!plan.coverage.length && <p role="alert">No pages could be inspected. Re-read the documents before creating a project.</p>}
