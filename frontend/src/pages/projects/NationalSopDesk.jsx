@@ -7,7 +7,6 @@ import {
 } from 'lucide-react';
 import { get, post, put } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import NationalNav from './NationalNav.jsx';
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
 const errMsg = e => e?.response?.data?.error?.message || e?.message || 'Unable to update National SOP.';
@@ -41,6 +40,31 @@ export default function NationalSopDesk() {
   const { user, can } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get('order') || '';
+  const rawTab = searchParams.get('tab');
+  const tab = rawTab === 'prod' || rawTab === 'supervisor' ? rawTab : 'pre';
+
+  const setTab = useCallback(
+    nextTab => {
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        if (nextTab === 'pre') next.delete('tab');
+        else next.set('tab', nextTab);
+        return next;
+      }, { replace: true });
+    },
+    [setSearchParams],
+  );
+
+  const selectOrder = useCallback(
+    orderId => {
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        next.set('order', orderId);
+        return next;
+      });
+    },
+    [setSearchParams],
+  );
 
   const canEdit = useMemo(
     () =>
@@ -62,7 +86,6 @@ export default function NationalSopDesk() {
   const [detailError, setDetailError] = useState('');
   const [savingKey, setSavingKey] = useState('');
   const [toastMsg, setToastMsg] = useState('');
-  const [tab, setTab] = useState('pre');
 
   // Local editable drafts for the selected order
   const [refDrafts, setRefDrafts] = useState({});
@@ -102,7 +125,11 @@ export default function NationalSopDesk() {
       setOverview(res.data);
       const firstId = res.data?.rows?.[0]?.salesOrderId || '';
       if (!selectedId && firstId) {
-        setSearchParams({ order: firstId }, { replace: true });
+        setSearchParams(prev => {
+          const next = new URLSearchParams(prev);
+          next.set('order', firstId);
+          return next;
+        }, { replace: true });
       }
     } catch (e) {
       setListError(errMsg(e));
@@ -255,8 +282,6 @@ export default function NationalSopDesk() {
 
   return (
     <>
-      <NationalNav active="sop" />
-
       <div className="np-head">
         <div>
           <div className="np-kicker">National Group of Companies · Official Manufacturing SOP</div>
@@ -386,7 +411,7 @@ export default function NationalSopDesk() {
                     <tr
                       key={r.salesOrderId}
                       className={active ? 'np-sop-row-active' : 'np-sop-row'}
-                      onClick={() => setSearchParams({ order: r.salesOrderId })}
+                      onClick={() => selectOrder(r.salesOrderId)}
                       style={{ cursor: 'pointer' }}
                     >
                       <td>

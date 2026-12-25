@@ -197,8 +197,13 @@ const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"))
 const OrderPackageList = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageList })));
 const OrderPackageDetail = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageDetail })));
 const OrderFolder = lazyPage(() => import("./pages/engineering/OrderFolder.jsx").then((m) => ({ default: m.OrderFolder })));
-/* HT / LT panel orders (round 114). */
+/* National Enterprises decoupled modules (each loads its own small chunk). */
 const NationalProjects = lazyPage(() => import("./pages/projects/ProjectWorkspace.jsx"));
+const NationalPageGate = lazyPage(() => import("./pages/projects/NationalPageGate.jsx"));
+const NationalHubPage = lazyPage(() => import("./pages/projects/NationalHub.jsx"));
+const EquipmentDeskPage = lazyPage(() => import("./pages/projects/EquipmentDesk.jsx"));
+const NationalSopPage = lazyPage(() => import("./pages/projects/NationalSopDesk.jsx"));
+const NationalTrailPage = lazyPage(() => import("./pages/projects/AutomationTrail.jsx"));
 const CivilOrderFromBoq = lazyPage(() => import("./pages/sales/CivilOrderFromBoq.jsx"));
 const PanelOrderFromBoq = lazyPage(() => import("./pages/sales/PanelOrderFromBoq.jsx"));
 const OrderPanels = lazyPage(() => import("./pages/o2c/OrderPanels.jsx"));
@@ -412,6 +417,11 @@ function AppRoutes() {
  * when the pointer reaches its link (see usePrefetchOnIntent) instead of all 143 screens being
  * downloaded and run after sign-in.
  */
+function RedirectWithQuery({ to }) {
+  const { search } = useLocation();
+  return <Navigate to={`${to}${search || ""}`} replace />;
+}
+
 let ROUTE_TREE = null;
 function routes() {
   if (!ROUTE_TREE) ROUTE_TREE = routeTree();
@@ -494,12 +504,18 @@ function routeTree() {
         <Route path="profile" element={<MyProfile />} />
         <Route path="notifications" element={<Notifications />} />
 
-        {/* ---------------------------- Sales v2 ---------------------------- */}
+        {/* ------------------ National decoupled modules ------------------ */}
+        <Route path="national/hub" element={<NationalPageGate area="National Hub"><NationalHubPage /></NationalPageGate>} />
+        <Route path="national/trail" element={<NationalPageGate area="Handovers & Trail"><NationalTrailPage /></NationalPageGate>} />
+        <Route path="equipment" element={<NationalPageGate area="SS & Clean Room"><EquipmentDeskPage /></NationalPageGate>} />
+        <Route path="sop" element={<NationalPageGate area="Manufacturing SOP & Floor"><NationalSopPage /></NationalPageGate>} />
+
+        {/* ------------------- National Tender Projects ------------------- */}
         <Route path="projects" element={<NationalProjects />} />
-        <Route path="projects/hub" element={<NationalProjects mode="hub" />} />
-        <Route path="projects/equipment" element={<NationalProjects mode="equipment" />} />
-        <Route path="projects/sop" element={<NationalProjects mode="sop" />} />
-        <Route path="projects/trail" element={<NationalProjects mode="trail" />} />
+        <Route path="projects/hub" element={<RedirectWithQuery to="/national/hub" />} />
+        <Route path="projects/equipment" element={<RedirectWithQuery to="/equipment" />} />
+        <Route path="projects/sop" element={<RedirectWithQuery to="/sop" />} />
+        <Route path="projects/trail" element={<RedirectWithQuery to="/national/trail" />} />
         <Route path="projects/new" element={<NationalProjects mode="new" />} />
         <Route path="projects/:id" element={<NationalProjects mode="detail" />} />
         <Route path="sales" element={<SalesDashboard />} />

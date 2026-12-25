@@ -162,6 +162,7 @@ export async function emitProjectHandover({
   toUsers = [],
   ccUsers = [],
   dedupeKey,
+  linkPath = '',
   sendAutoEmail = true,
 }) {
   try {
@@ -173,7 +174,7 @@ export async function emitProjectHandover({
     const seen = new Set();
     const uniqueUsers = allUsers.filter(u => u?._id && !seen.has(String(u._id)) && seen.add(String(u._id)));
 
-    const link = `/projects/${project._id}`;
+    const link = linkPath || `/projects/${project._id}`;
     let emailResult = { sent: false, reason: 'SKIPPED' };
     if (sendAutoEmail && uniqueUsers.length) {
       const toEmails = (resolved.to || []).map(u => u.email).filter(isEmail);

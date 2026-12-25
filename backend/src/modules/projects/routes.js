@@ -34,8 +34,8 @@ const tx=fn=>withTransaction(fn).catch(e=>{if(e?.code===11000)throw conflict('A 
 r.use(authenticate);
 r.use(asyncHandler(async(req,res,next)=>{req.nationalPlant=await requireNationalPlant();next();}));
 r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nationalPlant._id,req.query,req.user))));
-r.get('/portal-summary',read,asyncHandler(async(req,res)=>ok(res,await getNationalPortalSummary({plant:req.nationalPlant._id,actor:req.user}))));
-r.get('/trail',read,asyncHandler(async(req,res)=>{
+r.get('/portal-summary',requirePermission('projects.read','sales.read','production.read'),asyncHandler(async(req,res)=>ok(res,await getNationalPortalSummary({plant:req.nationalPlant._id,actor:req.user}))));
+r.get('/trail',requirePermission('projects.read','projects.update','admin.read'),asyncHandler(async(req,res)=>{
   if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
   ok(res,await getNationalTrail({plant:req.nationalPlant._id,actor:req.user,moduleFilter:String(req.query.module||''),limit:req.query.limit}));
 }));

@@ -6,7 +6,6 @@ import {
 } from 'lucide-react';
 import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import NationalNav from './NationalNav.jsx';
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
 const err = e => e?.response?.data?.error?.message || e?.message || 'Request failed.';
@@ -124,8 +123,6 @@ export default function EquipmentDesk() {
 
   return (
     <>
-      <NationalNav active="equipment" />
-
       <div className="np-head">
         <div>
           <div className="np-kicker">National Enterprises · Manufacturing Division</div>
@@ -237,9 +234,9 @@ export default function EquipmentDesk() {
               <p>{orders.length} active order{orders.length === 1 ? '' : 's'} tracked across Sales, BOM, Production, Quality, Documents, Dispatch, and Accounts.</p>
             </div>
             <div className="np-row" style={{ gap: 8 }}>
-              <Link to="/projects/sop" className="np-btn np-btn-primary np-btn-sm">SOP &amp; Supervisor Tracker <ArrowUpRight size={13} /></Link>
+              <Link to="/sop" className="np-btn np-btn-primary np-btn-sm">SOP &amp; Supervisor Tracker <ArrowUpRight size={13} /></Link>
               <Link to="/o2c" className="np-btn np-btn-secondary np-btn-sm">SO Control Tower <ArrowUpRight size={13} /></Link>
-              <Link to="/production/work-orders" className="np-btn np-btn-secondary np-btn-sm">Daily Work Desk <ArrowUpRight size={13} /></Link>
+              <Link to="/workflow" className="np-btn np-btn-secondary np-btn-sm">Plant Flow Queue <ArrowUpRight size={13} /></Link>
             </div>
           </div>
 
@@ -268,7 +265,7 @@ export default function EquipmentDesk() {
                           <Link to={`/sales/orders/${o._id}`} style={{ fontWeight: 650, color: 'var(--np-accent)', textDecoration: 'none' }}>
                             {o.number}
                           </Link>
-                          <Link to={`/projects/sop?order=${o._id}`} className="np-chip" style={{ textDecoration: 'none', padding: '2px 8px', fontSize: 11 }}>
+                          <Link to={`/sop?order=${o._id}`} className="np-chip" style={{ textDecoration: 'none', padding: '2px 8px', fontSize: 11 }}>
                             SOP 16+12
                           </Link>
                         </div>
