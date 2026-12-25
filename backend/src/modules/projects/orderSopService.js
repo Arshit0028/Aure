@@ -62,7 +62,7 @@ async function ensureOrderSop(plant, order, actor = null) {
   return sop;
 }
 
-function sendSopHandover({ plant, order, actor, type, kicker, title, body, facts = [], nextStep, toPermissions = [], toUsers = [], priority = 'NORMAL' }) {
+function sendSopHandover({ plant, order, actor, type, kicker, title, body, facts = [], nextStep, toPermissions = [], toUsers = [], priority = 'NORMAL', linkPath }) {
   emitProjectHandoverAsync({
     plant,
     project: { _id: order._id, number: order.number, name: `${order.number} · ${order.customer?.name || 'Order'}`, clientName: order.customer?.name || '' },
@@ -81,7 +81,7 @@ function sendSopHandover({ plant, order, actor, type, kicker, title, body, facts
     toPermissions,
     toUsers,
     priority,
-    linkPath: `/sop?order=${order._id}`,
+    linkPath: linkPath || `/sop/release?order=${order._id}`,
     dedupeKey: `SOP:${order._id}:${type}:${Date.now()}`,
   });
 }
@@ -385,8 +385,9 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       type: 'SOP_MARKETING_SIGNED', kicker: 'Accounts PI Handover',
       title: `Marketing signed ${order.number} — Create PI & verify advance`,
       body: `Marketing completed sign-off on ${order.number} (${order.customer?.name || ''}). Accounts can now generate the Proforma Invoice (PI) and verify advance payment.`,
-      nextStep: 'Open Finance › Proforma invoices (PI) to create and attach PI with this order.',
+      nextStep: 'Open Stage 1 (Order Release & BOM) to record PI attachment and advance verification.',
       toPermissions: ['accounts.read'],
+      linkPath: `/sop/release?order=${order._id}`,
     });
   } else if (newlyDone('P07')) {
     sendSopHandover({
@@ -394,8 +395,9 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       type: 'SOP_ACCOUNTS_APPROVED', kicker: 'Plant Head Sign-Off',
       title: `Accounts verified advance on ${order.number} — Awaiting Plant Head sign`,
       body: `Advance payment and commercial terms are approved by Accounts on ${order.number}.`,
-      nextStep: 'Management / Plant Head sign-off (Step 08) unlocks BOM creation and production.',
+      nextStep: 'Management / Plant Head sign-off in Stage 1 unlocks BOM creation and Store check.',
       toPermissions: ['projects.approve', 'admin.read'],
+      linkPath: `/sop/release?order=${order._id}`,
     });
   } else if (newlyDone('P08')) {
     sendSopHandover({
@@ -403,8 +405,19 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       type: 'SOP_MANAGEMENT_APPROVED', kicker: 'Design & BOM Handover',
       title: `Management approved ${order.number} — Create BOM & Drawings`,
       body: `Plant Head approved ${order.number} for engineering and manufacturing.`,
-      nextStep: 'Designer & Fabrication Head should finalize BOM (Step 09–10) and hand over to Store.',
+      nextStep: 'Designer & Fabrication Head should finalize BOM and hand over to Stage 2 (Material & 3-Day SLA).',
       toPermissions: ['design.read', 'production.read'],
+      linkPath: `/sop/release?order=${order._id}`,
+    });
+  } else if (newlyDone('P10')) {
+    sendSopHandover({
+      plant: plantOid, order, actor,
+      type: 'SOP_BOM_RELEASED', kicker: 'Store Material Check Handover',
+      title: `BOM signed off on ${order.number} — Check raw materials in Store`,
+      body: `Stage 1 (Commercial, Advance & BOM) is complete for ${order.number}. Store can verify BOM stock availability now.`,
+      nextStep: 'Open Stage 2 (Material & 3-Day SLA) to issue stock or trigger shortage Purchase SLA.',
+      toPermissions: ['inventory.read', 'production.read'],
+      linkPath: `/sop/materials?order=${order._id}`,
     });
   } else if (prevAvailability !== 'SHORTAGE' && afterObj.materialAvailability === 'SHORTAGE') {
     const dueStr = afterObj.purchaseFollowUpDueAt ? new Date(afterObj.purchaseFollowUpDueAt).toISOString().slice(0, 10) : '3 days';
@@ -414,9 +427,10 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       title: `Material shortage raised on ${order.number} — Purchase 3-day follow-up due ${dueStr}`,
       body: `Store flagged material shortage on ${order.number}. Indent & Requisition triggered with a mandatory 3-day Purchase follow-up deadline (${dueStr}).`,
       facts: [['Follow-up Due Date', dueStr], ['Supervisor', afterObj.supervisorName || 'Assigned Supervisor']],
-      nextStep: 'Purchase team must confirm vendor order / delivery within 3 days; Store & Production monitor SLA.',
+      nextStep: 'Purchase team must confirm vendor order / delivery within 3 days on Stage 2 (Material & 3-Day SLA).',
       toPermissions: ['purchase.read', 'inventory.read', 'production.read'],
       priority: 'HIGH',
+      linkPath: `/sop/materials?order=${order._id}`,
     });
   } else if (!beforeMetrics.qcAllSigned && afterMetrics.qcAllSigned) {
     sendSopHandover({
@@ -424,8 +438,9 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       type: 'SOP_QC_4WAY_COMPLETE', kicker: 'Final Payment Clearance',
       title: `4-Stakeholder QC passed on ${order.number} — Verify balance payment`,
       body: `Marketing, Designer, Customer, and Supervisor have all signed QC inspection on ${order.number}.`,
-      nextStep: 'Accounts should confirm against-PI balance payment to mark the order DISPATCH READY.',
+      nextStep: 'Accounts should confirm against-PI balance payment on Stage 4 to mark the order DISPATCH READY.',
       toPermissions: ['accounts.read', 'dispatch.read'],
+      linkPath: `/sop/qc-dispatch?order=${order._id}`,
     });
   } else if (!beforeMetrics.dispatchReady && afterMetrics.dispatchReady) {
     sendSopHandover({
@@ -434,9 +449,10 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       title: `${order.number} is DISPATCH READY (Payments & 4-Way QC verified)`,
       body: `Advance payment, against-PI payment, 4-stakeholder QC, and Packing List (${afterObj.dispatchGate?.packingListNo || 'ready'}) are all verified for ${order.number}.`,
       facts: [['Packing List', afterObj.dispatchGate?.packingListNo || 'Prepared'], ['Packages', String(afterObj.dispatchGate?.packageCount || 0)]],
-      nextStep: 'Open Dispatch › Dispatch desk to schedule vehicle and raise delivery challan / tax invoice.',
+      nextStep: 'Open Stage 4 clearance or Dispatch Desk to schedule vehicle and raise delivery challan / tax invoice.',
       toPermissions: ['dispatch.read', 'sales.read'],
       priority: 'HIGH',
+      linkPath: `/sop/qc-dispatch?order=${order._id}`,
     });
   }
 
@@ -483,6 +499,7 @@ export async function addSheetWastageReceipt({ plant, salesOrderId, body, actor 
     facts: [['Store Receipt No.', entry.storeReceiptNo], ['Waste Qty', `${entry.wasteQty} ${entry.uom}`]],
     nextStep: 'Store team verifies physical scrap / reusable offcut receipt in stock records.',
     toPermissions: ['inventory.read'],
+    linkPath: `/sop/fabrication?order=${order._id}`,
   });
 
   const obj = sop.toObject();

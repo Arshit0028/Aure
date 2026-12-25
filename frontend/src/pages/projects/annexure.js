@@ -100,6 +100,57 @@ export function nextPointCode(rows, prefix = '') {
   return prefix + n;
 }
 
+export const SCOPE_PART_LABELS = Object.freeze({
+  CIVIL: 'Civil Works',
+  SUPPLY: 'Supply',
+  ERECTION: 'Erection / Installation',
+  SITC: 'Testing & Commissioning (SITC)',
+  OM: 'O&M / Maintenance',
+});
+
+const SCOPE_PART_SUFFIX = Object.freeze({
+  CIVIL: 'CIV',
+  SUPPLY: 'SUP',
+  ERECTION: 'ERC',
+  SITC: 'SITC',
+  OM: 'OM',
+});
+
+const SCOPE_ORDER = ['CIVIL', 'SUPPLY', 'ERECTION', 'SITC', 'OM'];
+
+export function summarizeProjectScopeParts(points = [], awardBreakdown = []) {
+  const byPart = new Map();
+  const ensure = part => {
+    if (!byPart.has(part)) {
+      byPart.set(part, {
+        part,
+        label: SCOPE_PART_LABELS[part] || part,
+        boqCount: 0,
+        boqBasicPaise: 0,
+        boqTaxPaise: 0,
+        awardPaise: 0,
+        annexures: [],
+      });
+    }
+    return byPart.get(part);
+  };
+  for (const pt of points || []) {
+    if (!pt?.scopePart || !SCOPE_ORDER.includes(pt.scopePart)) continue;
+    const b = ensure(pt.scopePart);
+    b.boqCount += 1;
+    b.boqBasicPaise += Number.isSafeInteger(pt.amount) ? pt.amount : Math.round(Number(String(pt.amount || 0).replace(/,/g, '')) * 100);
+    if (Number.isSafeInteger(pt.tax)) b.boqTaxPaise += pt.tax;
+  }
+  for (const item of awardBreakdown || []) {
+    if (!item?.scopePart || !SCOPE_ORDER.includes(item.scopePart)) continue;
+    const b = ensure(item.scopePart);
+    b.awardPaise += Number.isSafeInteger(item.amount) ? item.amount : Math.round(Number(String(item.amount || 0).replace(/,/g, '')) * 100);
+    if (item.annexure && !b.annexures.includes(item.annexure)) b.annexures.push(item.annexure);
+  }
+  if (!byPart.size) return null;
+  return SCOPE_ORDER.filter(k => byPart.has(k)).map(k => byPart.get(k));
+}
+
 export function renumberDuplicatePoints(rows) {
   const used = new Set();
   const seen = new Set();
@@ -114,14 +165,23 @@ export function renumberDuplicatePoints(rows) {
       seen.add(baseKey);
       return r;
     }
-    let suffix = 2;
-    let candidate = pt + '-' + suffix;
-    while (
-      used.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)])) ||
-      seen.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]))
-    ) {
-      suffix++;
+    const scopeSuffix = r.scopePart && SCOPE_PART_SUFFIX[r.scopePart] ? SCOPE_PART_SUFFIX[r.scopePart] : '';
+    let candidate = '';
+    if (scopeSuffix) {
+      const scoped = pt + '-' + scopeSuffix;
+      const scopedKey = JSON.stringify([normPointKey(r.parent), normPointKey(scoped)]);
+      if (!used.has(scopedKey) && !seen.has(scopedKey)) candidate = scoped;
+    }
+    if (!candidate) {
+      let suffix = 2;
       candidate = pt + '-' + suffix;
+      while (
+        used.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)])) ||
+        seen.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]))
+      ) {
+        suffix++;
+        candidate = pt + '-' + suffix;
+      }
     }
     const nextKey = JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]);
     seen.add(nextKey);
@@ -132,6 +192,74 @@ export function renumberDuplicatePoints(rows) {
       issues: (r.issues || []).filter(msg => !/Duplicate point reference/i.test(msg)),
     };
   });
+}
+
+/**
+ * Automatically preserves genuine repeated tender line numbers (without data loss) while
+ * leaving OCR-damaged scan ambiguities (`otherPoint` / `referenceCheck`) visible for verification.
+ */
+export function autoResolveDuplicatePoints(rows) {
+  if (!Array.isArray(rows) || rows.length < 2) return { rows, fixed: 0 };
+  const groups = new Map();
+  for (const r of rows) {
+    const pt = String(r.point ?? '').trim();
+    if (!pt) continue;
+    const key = JSON.stringify([normPointKey(r.parent), normPointKey(pt)]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const safeDupKeys = new Set();
+  for (const [key, list] of groups.entries()) {
+    if (list.length < 2) continue;
+    if (list.some(r => r.otherPoint || r.referenceCheck)) continue;
+    safeDupKeys.add(key);
+  }
+  if (!safeDupKeys.size) return { rows, fixed: 0 };
+
+  const used = new Set(rows.map(r => JSON.stringify([normPointKey(r.parent), normPointKey(r.point)])));
+  const seen = new Set();
+  let fixed = 0;
+  const next = rows.map(r => {
+    const pt = String(r.point ?? '').trim();
+    if (!pt) return r;
+    const baseKey = JSON.stringify([normPointKey(r.parent), normPointKey(pt)]);
+    if (!safeDupKeys.has(baseKey)) return r;
+    if (!seen.has(baseKey)) {
+      seen.add(baseKey);
+      return {
+        ...r,
+        issues: (r.issues || []).filter(msg => !/Duplicate point reference/i.test(msg)),
+      };
+    }
+    const scopeSuffix = r.scopePart && SCOPE_PART_SUFFIX[r.scopePart] ? SCOPE_PART_SUFFIX[r.scopePart] : '';
+    let candidate = '';
+    if (scopeSuffix) {
+      const scoped = pt + '-' + scopeSuffix;
+      const scopedKey = JSON.stringify([normPointKey(r.parent), normPointKey(scoped)]);
+      if (!used.has(scopedKey) && !seen.has(scopedKey)) candidate = scoped;
+    }
+    if (!candidate) {
+      let suffix = 2;
+      candidate = pt + '-' + suffix;
+      while (
+        used.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)])) ||
+        seen.has(JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]))
+      ) {
+        suffix++;
+        candidate = pt + '-' + suffix;
+      }
+    }
+    const nextKey = JSON.stringify([normPointKey(r.parent), normPointKey(candidate)]);
+    seen.add(nextKey);
+    used.add(nextKey);
+    fixed++;
+    return {
+      ...r,
+      point: candidate,
+      issues: (r.issues || []).filter(msg => !/Duplicate point reference/i.test(msg)),
+    };
+  });
+  return { rows: next, fixed };
 }
 
 export function duplicateRowAt(rows, index) {

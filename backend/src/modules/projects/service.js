@@ -117,11 +117,18 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(body.awardBreakdown.length>20)throw badRequest('At most 20 award breakdown entries.');
     awardBreakdown=body.awardBreakdown
       .filter(item=>item&&item.amount!==undefined&&item.amount!==null&&String(item.amount).trim()!=='')
-      .map((item,idx)=>({
-        label:text(item.label||item.name||('Award '+(idx+1)),'Award breakdown label',200),
-        source:text(item.source||item.name||'','Award breakdown source',200,false),
-        amount:paise(item.amount,'Award breakdown amount',true)
-      }));
+      .map((item,idx)=>{
+        const rawPart=String(item.scopePart||'').trim().toUpperCase();
+        const scopePart=['CIVIL','SUPPLY','ERECTION','SITC','OM'].includes(rawPart)?rawPart:undefined;
+        const annexure=text(item.annexure||'','Award annexure',40,false)||undefined;
+        return {
+          label:text(item.label||item.name||('Award '+(idx+1)),'Award breakdown label',200),
+          source:text(item.source||item.name||'','Award breakdown source',200,false),
+          ...(scopePart?{scopePart}:{}),
+          ...(annexure?{annexure}:{}),
+          amount:paise(item.amount,'Award breakdown amount',true)
+        };
+      });
     if(!awardBreakdown.length)awardBreakdown=undefined;
   }
   if(await Project.exists({plant:plant._id,contractKey}).session(session))throw conflict('A project already exists for this contract and schedule.');
@@ -138,7 +145,7 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(new Set(related.map(m=>m.id)).size!==related.length)throw badRequest('Repeated material identity under point '+r.point+'. Consolidate quantities explicitly.');
     const materials=related.map(m=>({item:m.id,sku:m.sku,name:m.description,uom:m.uom,planned:m.quantity,source:m.source}));
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
-    return {code:r.point,description:r.description,kind:r.kind,executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
+    return {code:r.point,description:r.description,kind:r.kind,...(r.scopePart?{scopePart:r.scopePart}:{}),executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
   const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){

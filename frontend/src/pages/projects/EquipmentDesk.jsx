@@ -265,8 +265,8 @@ export default function EquipmentDesk() {
                           <Link to={`/sales/orders/${o._id}`} style={{ fontWeight: 650, color: 'var(--np-accent)', textDecoration: 'none' }}>
                             {o.number}
                           </Link>
-                          <Link to={`/sop?order=${o._id}`} className="np-chip" style={{ textDecoration: 'none', padding: '2px 8px', fontSize: 11 }}>
-                            SOP 16+12
+                          <Link to={`/sop/release?order=${o._id}`} className="np-chip" style={{ textDecoration: 'none', padding: '2px 8px', fontSize: 11 }}>
+                            Stage Trail
                           </Link>
                         </div>
                         <p style={{ margin: '2px 0' }}>{o.customerName}{o.customerPoNumber ? ` · PO ${o.customerPoNumber}` : ''}</p>

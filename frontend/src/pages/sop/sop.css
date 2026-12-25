@@ -1,0 +1,495 @@
+/* Connected Stage-Gate SOP styles for National Enterprises (strictly scoped to .np-workspace). */
+
+.nsop-trail-card {
+  background: var(--np-surface);
+  border: 1px solid var(--np-border);
+  border-radius: 20px;
+  padding: 18px 20px;
+  box-shadow: var(--np-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.nsop-order-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.nsop-order-bar-left {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex: 1 1 420px;
+}
+
+.nsop-order-bar-left .np-field {
+  min-width: 185px;
+  flex: 1 1 200px;
+}
+
+.nsop-order-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--np-muted);
+}
+
+.nsop-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  position: relative;
+}
+
+@media (max-width: 960px) {
+  .nsop-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .nsop-stepper {
+    grid-template-columns: 1fr;
+  }
+}
+
+.nsop-step-node {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 15px;
+  border: 1.5px solid var(--np-border);
+  background: var(--np-surface-subtle);
+  text-decoration: none;
+  color: var(--np-ink);
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.nsop-step-node:hover {
+  border-color: var(--np-accent);
+  background: var(--np-surface);
+  transform: translateY(-1px);
+}
+
+.nsop-step-node.is-current {
+  border-color: var(--np-accent);
+  background: var(--np-surface);
+  box-shadow: 0 0 0 3px var(--np-accent-soft);
+}
+
+.nsop-step-node.is-done {
+  border-color: rgba(20, 122, 71, 0.34);
+  background: var(--np-green-bg);
+}
+
+.nsop-step-node.is-overdue {
+  border-color: rgba(194, 46, 46, 0.4);
+  background: var(--np-red-bg);
+}
+
+.nsop-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nsop-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--np-surface-soft);
+  color: var(--np-muted);
+  flex-shrink: 0;
+}
+
+.nsop-step-node.is-current .nsop-step-num {
+  background: var(--np-accent);
+  color: #ffffff;
+}
+
+.nsop-step-node.is-done .nsop-step-num {
+  background: var(--np-green);
+  color: #ffffff;
+}
+
+.nsop-step-node.is-overdue .nsop-step-num {
+  background: var(--np-red);
+  color: #ffffff;
+}
+
+.nsop-step-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.nsop-step-sub {
+  font-size: 12px;
+  color: var(--np-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nsop-mini-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.09);
+  overflow: hidden;
+}
+
+[data-theme="dark"] .nsop-mini-bar {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.nsop-mini-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--np-accent);
+  transition: width 0.25s ease;
+}
+
+.nsop-step-node.is-done .nsop-mini-bar > span {
+  background: var(--np-green);
+}
+
+.nsop-step-node.is-overdue .nsop-mini-bar > span {
+  background: var(--np-red);
+}
+
+/* Next Action Spotlight & Stage Handover Banners */
+.nsop-spotlight {
+  border-radius: 20px;
+  padding: 20px 22px;
+  border: 1.5px solid rgba(0, 113, 227, 0.26);
+  background: linear-gradient(135deg, rgba(0, 113, 227, 0.08), rgba(0, 113, 227, 0.015) 60%), var(--np-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nsop-spotlight.is-complete {
+  border-color: rgba(20, 122, 71, 0.35);
+  background: linear-gradient(135deg, var(--np-green-bg), var(--np-surface) 72%);
+}
+
+.nsop-spotlight.is-warn {
+  border-color: rgba(194, 46, 46, 0.38);
+  background: linear-gradient(135deg, var(--np-red-bg), var(--np-surface) 72%);
+}
+
+.nsop-spotlight-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.nsop-spotlight-head h2 {
+  margin: 4px 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.nsop-spotlight-head p {
+  margin: 0;
+  color: var(--np-muted);
+  font-size: 13.5px;
+  max-width: 68ch;
+}
+
+/* Gate / Stage Grid & Cards */
+.nsop-gate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 16px;
+}
+
+.nsop-gate-card {
+  background: var(--np-surface);
+  border: 1px solid var(--np-border);
+  border-radius: 18px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--np-shadow);
+}
+
+.nsop-gate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nsop-gate-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+
+.nsop-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.nsop-check-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--np-border);
+  background: var(--np-surface-subtle);
+}
+
+.nsop-check-item.is-done {
+  background: var(--np-green-bg);
+  border-color: rgba(20, 122, 71, 0.24);
+}
+
+.nsop-check-item.is-next {
+  background: var(--np-surface);
+  border-color: var(--np-accent);
+  box-shadow: 0 0 0 2px var(--np-accent-soft);
+}
+
+.nsop-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nsop-check-body strong {
+  font-size: 13.5px;
+  font-weight: 620;
+}
+
+.nsop-check-body small {
+  font-size: 12px;
+  color: var(--np-muted);
+  line-height: 1.4;
+}
+
+/* Decision Branch Cards (Material Availability vs Shortage 3-Day SLA) */
+.nsop-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.nsop-branch-btn {
+  text-align: left;
+  padding: 18px;
+  border-radius: 18px;
+  border: 1.5px solid var(--np-border);
+  background: var(--np-surface);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--np-ink);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.nsop-branch-btn:hover:not(:disabled) {
+  border-color: var(--np-accent);
+  transform: translateY(-1px);
+}
+
+.nsop-branch-btn.is-selected-ok {
+  border-color: var(--np-green);
+  background: var(--np-green-bg);
+  box-shadow: 0 0 0 3px rgba(20, 122, 71, 0.14);
+}
+
+.nsop-branch-btn.is-selected-short {
+  border-color: var(--np-amber);
+  background: var(--np-amber-bg);
+  box-shadow: 0 0 0 3px rgba(154, 91, 8, 0.14);
+}
+
+.nsop-branch-btn strong {
+  font-size: 15px;
+  font-weight: 680;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nsop-branch-btn p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--np-muted);
+  line-height: 1.45;
+}
+
+/* Pipeline Order Cards */
+.nsop-pipeline-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.nsop-order-card {
+  background: var(--np-surface);
+  border: 1px solid var(--np-border);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: var(--np-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nsop-order-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nsop-order-card-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+
+.nsop-order-card-head p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--np-muted);
+}
+
+.nsop-trail-dots {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.nsop-trail-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: var(--np-surface-soft);
+  font-size: 11px;
+  color: var(--np-muted);
+  text-decoration: none;
+  border: 1px solid transparent;
+}
+
+.nsop-trail-pill strong {
+  font-size: 11.5px;
+  color: var(--np-ink);
+  font-weight: 640;
+}
+
+.nsop-trail-pill.is-done {
+  background: var(--np-green-bg);
+  color: var(--np-green);
+}
+
+.nsop-trail-pill.is-done strong {
+  color: var(--np-green);
+}
+
+.nsop-trail-pill.is-active {
+  background: var(--np-accent-soft);
+  border-color: rgba(0, 113, 227, 0.35);
+  color: var(--np-accent);
+}
+
+.nsop-trail-pill.is-active strong {
+  color: var(--np-accent);
+}
+
+.nsop-trail-pill.is-overdue {
+  background: var(--np-red-bg);
+  color: var(--np-red);
+}
+
+/* 4-Stakeholder QC Cards */
+.nsop-qc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 14px;
+}
+
+.nsop-qc-card {
+  background: var(--np-surface);
+  border: 1.5px solid var(--np-border);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nsop-qc-card.is-signed {
+  border-color: rgba(20, 122, 71, 0.36);
+  background: var(--np-green-bg);
+}
+
+/* Inline form rows */
+.nsop-inline-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.nsop-footer-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+
+.nsop-ppe-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--np-surface-soft);
+  border: 1px solid var(--np-border);
+}
+
+.nsop-ppe-grid label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+}

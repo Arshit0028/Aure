@@ -64,9 +64,11 @@ export function normalizeRows(input) {
     const hsnSac=text(r.hsnSac||'',label+' HSN/SAC',30,false);
     const rawMode=r.executionMode?identity(r.executionMode):'';
     if(rawMode&&!['IN_HOUSE','SUBCONTRACT','MIXED'].includes(rawMode)) invalid(label+': choose in-house, subcontract or mixed execution mode.');
+    const rawPart=r.scopePart?identity(r.scopePart):'';
+    if(rawPart&&!['CIVIL','SUPPLY','ERECTION','SITC','OM'].includes(rawPart)) invalid(label+': invalid scope part.');
     const gst=!parent&&r.gst!==undefined&&r.gst!==null&&String(r.gst).trim()!==''?number(String(r.gst).replace(/%$/,'').trim(),label+' GST rate',{zero:true,decimals:4,max:100}):null;
     const tax=gst===null?null:Math.round(amount*gst/100);
-    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,...(hsnSac?{hsnSac}:{}),...(rawMode?{executionMode:rawMode}:{}),...(rateBasis?{printedRate,rateBasis}:{}),sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
+    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,...(hsnSac?{hsnSac}:{}),...(rawMode?{executionMode:rawMode}:{}),...(rawPart?{scopePart:rawPart}:{}),...(rateBasis?{printedRate,rateBasis}:{}),sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
   });
   const points=new Set(rows.filter(r=>!r.parent).map(r=>identity(r.point)));
   if(!points.size) invalid('No priced BOQ points.');

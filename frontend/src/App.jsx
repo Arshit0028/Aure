@@ -202,7 +202,12 @@ const NationalProjects = lazyPage(() => import("./pages/projects/ProjectWorkspac
 const NationalPageGate = lazyPage(() => import("./pages/projects/NationalPageGate.jsx"));
 const NationalHubPage = lazyPage(() => import("./pages/projects/NationalHub.jsx"));
 const EquipmentDeskPage = lazyPage(() => import("./pages/projects/EquipmentDesk.jsx"));
-const NationalSopPage = lazyPage(() => import("./pages/projects/NationalSopDesk.jsx"));
+const SopPipelinePage = lazyPage(() => import("./pages/sop/SopPipelinePage.jsx"));
+const SopReleasePage = lazyPage(() => import("./pages/sop/SopReleasePage.jsx"));
+const SopMaterialsPage = lazyPage(() => import("./pages/sop/SopMaterialsPage.jsx"));
+const SopFabricationPage = lazyPage(() => import("./pages/sop/SopFabricationPage.jsx"));
+const SopQcDispatchPage = lazyPage(() => import("./pages/sop/SopQcDispatchPage.jsx"));
+const SopSupervisorPage = lazyPage(() => import("./pages/sop/SopSupervisorPage.jsx"));
 const NationalTrailPage = lazyPage(() => import("./pages/projects/AutomationTrail.jsx"));
 const CivilOrderFromBoq = lazyPage(() => import("./pages/sales/CivilOrderFromBoq.jsx"));
 const PanelOrderFromBoq = lazyPage(() => import("./pages/sales/PanelOrderFromBoq.jsx"));
@@ -507,8 +512,13 @@ function routeTree() {
         {/* ------------------ National decoupled modules ------------------ */}
         <Route path="national/hub" element={<NationalPageGate area="National Hub"><NationalHubPage /></NationalPageGate>} />
         <Route path="national/trail" element={<NationalPageGate area="Handovers & Trail"><NationalTrailPage /></NationalPageGate>} />
-        <Route path="equipment" element={<NationalPageGate area="SS & Clean Room"><EquipmentDeskPage /></NationalPageGate>} />
-        <Route path="sop" element={<NationalPageGate area="Manufacturing SOP & Floor"><NationalSopPage /></NationalPageGate>} />
+        <Route path="equipment" element={<NationalPageGate area="Equipment"><EquipmentDeskPage /></NationalPageGate>} />
+        <Route path="sop" element={<NationalPageGate area="SOP & Floor"><SopPipelinePage /></NationalPageGate>} />
+        <Route path="sop/release" element={<NationalPageGate area="Order Release & BOM"><SopReleasePage /></NationalPageGate>} />
+        <Route path="sop/materials" element={<NationalPageGate area="Material Readiness & 3-Day SLA"><SopMaterialsPage /></NationalPageGate>} />
+        <Route path="sop/fabrication" element={<NationalPageGate area="Shopfloor Fabrication & Waste"><SopFabricationPage /></NationalPageGate>} />
+        <Route path="sop/qc-dispatch" element={<NationalPageGate area="4-Way QC & Dispatch"><SopQcDispatchPage /></NationalPageGate>} />
+        <Route path="sop/supervisor" element={<NationalPageGate area="Supervisor DPR & Safety PPE"><SopSupervisorPage /></NationalPageGate>} />
 
         {/* ------------------- National Tender Projects ------------------- */}
         <Route path="projects" element={<NationalProjects />} />

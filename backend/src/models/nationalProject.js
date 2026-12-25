@@ -9,6 +9,7 @@ const positive={type:Number,required:true,min:0.000001,max:1e12};
 const takeoff=new Schema({item:oid('Item'),sku:String,name:String,uom:String,planned:positive,issued:{type:Number,default:0},approvedLimit:{type:Number,default:0},source:String},{_id:false});
 const point=new Schema({
   code:{type:String,required:true}, description:{type:String,required:true},kind:{type:String,enum:['WORK','PRODUCT','MATERIAL']},
+  scopePart:{type:String,enum:['CIVIL','SUPPLY','ERECTION','SITC','OM']},
   executionMode:{type:String,enum:['IN_HOUSE','SUBCONTRACT','MIXED'],default:'IN_HOUSE'},
   subcontractBudget:{...cents(false),default:0},preferredVendor:{type:String,trim:true,maxlength:180},
   item:oid('Item'),sku:String,uom:String,hsnSac:String, quantity:positive,rate:{type:Number,required:true,min:0},amount:cents(),printedRate:{type:Number,min:0},rateBasis:{type:String,enum:['PRINTED_AMOUNT']},gst:{type:Number,min:0,max:100},tax:cents(false),
@@ -16,7 +17,7 @@ const point=new Schema({
   executedLimit:{type:Number,default:0},materialCost:{...cents(false),default:0},expenses:{...cents(false),default:0},
   materials:{type:[takeoff],default:[]}
 });
-const awardItem=new Schema({label:{type:String,required:true},source:String,amount:cents()},{_id:false});
+const awardItem=new Schema({label:{type:String,required:true},source:String,scopePart:{type:String,enum:['CIVIL','SUPPLY','ERECTION','SITC','OM']},annexure:String,amount:cents()},{_id:false});
 const projectSchema=makeSchema({
   plant:oid('Plant'),number:{type:String,required:true},contractKey:{type:String,required:true},name:{type:String,required:true},
   clientName:{type:String,required:true},tenderNo:String,awardNo:String,poNo:String,schedule:String,site:String,awardDate:Date,completionDate:Date,

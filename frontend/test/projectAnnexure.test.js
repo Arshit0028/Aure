@@ -159,3 +159,35 @@ test('duplicate point auto-numbering and row duplication keep all lines with col
   assert.equal(nextPointCode([{ point: 'S1-9' }, { point: 'S1-10' }]), 'S1-11');
 });
 
+test('autoResolveDuplicatePoints preserves repeating tender lines with scope suffixes while leaving OCR otherPoint scans for review', async () => {
+  const { autoResolveDuplicatePoints, summarizeProjectScopeParts } = await import('../src/pages/projects/annexure.js');
+  const rows = [
+    { point: '1', description: 'Cable Tray Supply', scopePart: 'SUPPLY', amount: 100000, issues: ['Duplicate point reference.'] },
+    { point: '1', description: 'Cable Tray Erection', scopePart: 'ERECTION', amount: 25000, issues: ['Duplicate point reference.'] },
+    { point: '11', description: 'OCR damaged line', otherPoint: '17', amount: 5000, issues: ['Duplicate point reference.'] },
+    { point: '11', description: 'Legitimate line 11', amount: 6000, issues: ['Duplicate point reference.'] },
+  ];
+  const { rows: out, fixed } = autoResolveDuplicatePoints(rows);
+  assert.equal(fixed, 1);
+  assert.equal(out[0].point, '1');
+  assert.equal(out[1].point, '1-ERC');
+  assert.equal(out[1].issues.length, 0);
+  // OCR damaged pair with otherPoint stays untouched so user verifies against PDF
+  assert.equal(out[2].point, '11');
+  assert.equal(out[3].point, '11');
+
+  // Conditional scope summary: returns null for plain non-EPC projects, and groups EPC parts cleanly when present
+  assert.equal(summarizeProjectScopeParts([{ code: '1', amount: 10000 }], []), null);
+  const summary = summarizeProjectScopeParts(
+    [{ code: '1', scopePart: 'CIVIL', amount: 4874408594 }],
+    [
+      { label: 'Brought out Items (Annexure-I)', scopePart: 'SUPPLY', annexure: 'Annexure-I', amount: 19515771998 },
+      { label: 'Erection/Testing/Commissioning (Annexure-III)', scopePart: 'SITC', annexure: 'Annexure-III', amount: 974828405 },
+    ]
+  );
+  assert.deepEqual(summary.map(s => s.part), ['CIVIL', 'SUPPLY', 'SITC']);
+  assert.equal(summary[0].boqBasicPaise, 4874408594);
+  assert.equal(summary[1].awardPaise, 19515771998);
+});
+
+
