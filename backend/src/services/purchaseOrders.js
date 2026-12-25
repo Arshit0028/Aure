@@ -4,7 +4,7 @@ import {choosePurchaseUnit} from './purchaseUnitPolicy.js';
 import { withTransaction } from '../config/db.js';
 import { recordAudit } from './audit.js';
 import { nextNumber } from './numberSeries.js';
-import { resolvePurchaseTax } from './purchaseTax.js';
+import { resolvePurchaseTax, splitTotals } from './purchaseTax.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { assertMapped } from './supplierItems.js';
 import { withLock } from './locks.js';
@@ -479,6 +479,163 @@ export async function reclaimLineFromRequisitions(po, line, qty, session) {
   return r3(qty - left);
 }
 
-export default { openRequisitionLines, createPurchaseOrder, refreshRequisition, releaseLineToRequisitions, reclaimLineFromRequisitions, assertServiceLines, serviceTarget, serviceTargets, serviceTerms };
+/**
+ * Appends one or more items to a Purchase Order while it is strictly in DRAFT state.
+ * Preserves existing lines (and any requisition allocations on them), validates supplier
+ * mapping, service/National constraints, Item Master UOM and tax, and recomputes header totals.
+ */
+export async function addDraftPurchaseOrderLines({ id, lines = [], manualReason, actor } = {}) {
+  if (!mongoose.isValidObjectId(S(id))) throw notFound('Purchase order not found.');
+  return withLock(`po:draft-lines:${S(id)}`, () => addDraftPurchaseOrderLinesUnlocked({ id, lines, manualReason, actor }), {
+    busyMessage: 'This draft purchase order is being updated — wait a moment and reload.',
+  });
+}
+
+async function addDraftPurchaseOrderLinesUnlocked({ id, lines = [], manualReason, actor }) {
+  if (!Array.isArray(lines) || !lines.length) throw badRequest('Add at least one item line.');
+  if (lines.length > 200) throw badRequest('Add up to 200 lines at a time.');
+
+  const poPreview = await M('PurchaseOrder').findById(id).lean();
+  if (!poPreview) throw notFound('Purchase order not found.');
+  if (poPreview.status !== 'DRAFT') {
+    throw conflict(`${poPreview.number} is ${String(poPreview.status).toLowerCase().replace(/_/g, ' ')} — items can only be added while a purchase order is in Draft state.`);
+  }
+  const sup = await M('Supplier').findById(poPreview.supplier).select('code name gstin stateCode isActive').lean();
+  if (!sup) throw notFound('Supplier not found.');
+  if (sup.isActive === false) throw conflict(`${sup.name} is inactive.`);
+
+  const service = String(poPreview.poType || 'MATERIAL').toUpperCase() === 'SERVICE';
+  const existingItemIds = new Set((poPreview.lines || []).map((l) => S(l.item)));
+  const incomingSeen = new Set();
+  for (const l of lines) {
+    if (!mongoose.isValidObjectId(S(l?.item))) throw badRequest('Every line needs an item from the Item Master.');
+    const itemId = S(l.item);
+    if (incomingSeen.has(itemId)) throw badRequest('An item appears twice in the lines being added.');
+    if (existingItemIds.has(itemId)) throw badRequest('That item is already on this draft purchase order.');
+    incomingSeen.add(itemId);
+  }
+
+  await assertMapped(lines.map((l) => ({ item: l.item, supplier: sup._id })));
+  if (service) await assertServiceLines(lines);
+
+  const itemIds = lines.map((l) => oid(l.item));
+  const materials = await M('Item').find({ _id: { $in: itemIds } }).select('sku name uom catalogueNo type plant isActive').lean();
+  const matOf = new Map(materials.map((m) => [S(m._id), m]));
+
+  const builtNew = lines.map((l) => {
+    const mat = matOf.get(S(l.item));
+    if (!mat) throw badRequest('One of the selected items does not exist in the Item Master.');
+    const quantity = r3(l.quantity);
+    if (!(quantity > 0)) throw badRequest(`${mat.sku || mat.name}: quantity must be greater than zero.`);
+    const rate = Number(l.rate);
+    if (!Number.isFinite(rate) || !(rate > 0)) throw badRequest(`${mat.sku || mat.name}: rate must be greater than zero.`);
+    const discountPct = Math.min(100, Math.max(0, Number(l.discountPct || 0)));
+    if (!Number.isFinite(discountPct)) throw badRequest(`${mat.sku || mat.name}: invalid discount percentage.`);
+    const selectedUnit = choosePurchaseUnit(mat.uom || null, []);
+    if (!selectedUnit.ok) throw badRequest(`${mat.sku || mat.name}: ${selectedUnit.reason}`, { code: 'UOM_MISMATCH' });
+    if (!mongoose.isValidObjectId(selectedUnit.unit)) throw badRequest(`${mat.sku || mat.name}: set a valid unit in the Item Master before adding it.`, { code: 'UOM_REQUIRED' });
+    return {
+      item: mat._id,
+      description: String(l.description || mat.name || '').trim().slice(0, 500) || mat.name,
+      catalogueNo: String(l.catalogueNo ?? mat.catalogueNo ?? '').trim().slice(0, 120) || undefined,
+      ...(l.lotHeading ? { lotHeading: String(l.lotHeading).trim().slice(0, 160) } : {}),
+      quantity,
+      rate,
+      discountPct,
+      taxOverride: l.taxOverride,
+      uom: selectedUnit.unit,
+      warehouse: poPreview.warehouse || undefined,
+      remarks: l.remarks ? String(l.remarks).trim().slice(0, 300) : undefined,
+      allocations: [],
+    };
+  });
+
+  return withTransaction(async (session) => {
+    const po = await M('PurchaseOrder').findById(id).session(session);
+    if (!po) throw notFound('Purchase order not found.');
+    if (po.status !== 'DRAFT') {
+      throw conflict(`${po.number} is ${String(po.status).toLowerCase().replace(/_/g, ' ')} — items can only be added while a purchase order is in Draft state.`);
+    }
+    const freshExisting = new Set((po.lines || []).map((l) => S(l.item)));
+    for (const l of builtNew) {
+      if (freshExisting.has(S(l.item))) throw conflict('One of those items was just added to this draft PO. Reload and check.');
+    }
+
+    if (po.nationalProject) {
+      const national = await requireNationalPlant();
+      const project = await M('NationalProject').findOne({ _id: po.nationalProject, plant: national._id }).select('status').session(session).lean();
+      if (!project) throw notFound('Linked project not found in the working plant.');
+      if (project.status === 'CLOSED') throw conflict('Closed project cannot be modified.');
+      const owned = await M('Item').countDocuments({
+        _id: { $in: itemIds }, plant: national._id, isActive: { $ne: false },
+        type: service ? 'SERVICE' : { $in: ['RAW', 'CONSUMABLE', 'SPARE', 'FG', 'WIP', 'ASSET'] },
+      }).session(session);
+      if (owned !== itemIds.length) throw badRequest('Every project purchase item must belong to the National catalogue and match the material/service PO type.');
+    }
+
+    const unitIds = [...new Set(builtNew.map((l) => String(l.uom)))];
+    const units = await M('Uom').find({ _id: { $in: unitIds } }).select('code').session(session).lean();
+    if (units.length !== unitIds.length || units.some((u) => !String(u.code || '').trim())) {
+      throw badRequest('One or more units are missing from the Unit Master.', { code: 'UOM_REQUIRED' });
+    }
+
+    const taxNew = await resolvePurchaseTax({
+      lines: builtNew,
+      supplier: sup,
+      plant: po.plant,
+      warehouse: po.warehouse,
+      actor,
+      freight: Number(po.freight || 0),
+      otherCharges: Number(po.otherCharges || 0),
+    });
+
+    const supplyType = po.supplyType || taxNew.supplyType || null;
+    const cleanedNew = taxNew.lines.map(({ taxOverride, ...l }) => l); // eslint-disable-line no-unused-vars
+    for (const nl of cleanedNew) po.lines.push(nl);
+
+    const combined = splitTotals(
+      po.lines.map((l) => (typeof l.toObject === 'function' ? l.toObject() : l)),
+      supplyType,
+      { freight: Number(po.freight || 0), otherCharges: Number(po.otherCharges || 0) },
+    );
+    po.lines.forEach((l, idx) => {
+      const c = combined.lines[idx];
+      if (!c) return;
+      l.taxableValue = c.taxableValue;
+      l.taxAmount = c.taxAmount;
+      l.cgstAmount = c.cgstAmount;
+      l.sgstAmount = c.sgstAmount;
+      l.igstAmount = c.igstAmount;
+      l.lineTotal = c.lineTotal;
+    });
+    po.subTotal = combined.subTotal;
+    po.discountTotal = combined.discountTotal;
+    po.taxTotal = combined.taxTotal;
+    po.cgstTotal = combined.cgstTotal;
+    po.sgstTotal = combined.sgstTotal;
+    po.igstTotal = combined.igstTotal;
+    po.roundOff = combined.roundOff;
+    po.grandTotal = combined.grandTotal;
+    if (!po.supplyType && taxNew.supplyType) po.supplyType = taxNew.supplyType;
+    if (!po.supplierStateCode && taxNew.supplierStateCode) po.supplierStateCode = taxNew.supplierStateCode;
+    if (!po.deliveryStateCode && taxNew.deliveryStateCode) po.deliveryStateCode = taxNew.deliveryStateCode;
+    if (manualReason && !po.manualReason) po.manualReason = String(manualReason).trim().slice(0, 300);
+
+    await po.save({ session });
+    await recordAudit({
+      action: 'UPDATE',
+      module: 'purchase',
+      entityType: 'PurchaseOrder',
+      entityId: po._id,
+      entityNumber: po.number,
+      actor,
+      message: `Added ${cleanedNew.length} item line(s) to draft PO (${cleanedNew.map((l) => `${l.description || 'Item'} × ${l.quantity}`).join(', ')}) — new grand total ₹${po.grandTotal}`,
+    }, session);
+    return po.toObject();
+  });
+}
+
+export default { openRequisitionLines, createPurchaseOrder, addDraftPurchaseOrderLines, refreshRequisition, releaseLineToRequisitions, reclaimLineFromRequisitions, assertServiceLines, serviceTarget, serviceTargets, serviceTerms };
+
 
 

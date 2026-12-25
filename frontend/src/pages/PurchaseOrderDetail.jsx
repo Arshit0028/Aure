@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { Send, PackagePlus, Download, ExternalLink, Mail, Wrench } from "lucide-react";
+import { Send, PackagePlus, Download, ExternalLink, Mail, Wrench, Plus } from "lucide-react";
 import EmailComposer from "../components/EmailComposer.jsx";
 import { api } from "../api/client.js";
 import { useResource } from "../api/hooks.js";
@@ -25,6 +25,7 @@ import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoFulfilment } from "../components/ProcurementPanels.jsx";
 import OrderCopy from "../components/purchase/OrderCopy.jsx";
+import AddDraftPoLinesModal from "../components/purchase/AddDraftPoLinesModal.jsx";
 import ChangePoTerms, { SavedPoTerms } from "../components/purchase/ChangePoTerms.jsx";
 import PoTermsRevision from "../components/purchase/PoTermsRevision.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
@@ -58,6 +59,7 @@ export default function PurchaseOrderDetail() {
   const [busy, setBusy] = useState(false);
   const [copyOrder,setCopyOrder] = useState(null);
   const [termsOrder, setTermsOrder] = useState(null);
+  const [addingLines, setAddingLines] = useState(false);
   const [printing, setPrinting] = useState(false);
   /* Hooks stay above the loading return below. */
   const [mail, setMail] = useState(null);
@@ -153,6 +155,17 @@ export default function PurchaseOrderDetail() {
 
   return (
     <>
+      {addingLines && po.status === "DRAFT" && (
+        <AddDraftPoLinesModal
+          po={po}
+          onClose={() => setAddingLines(false)}
+          onSaved={async (count) => {
+            await reload({ fresh: true });
+            setAddingLines(false);
+            toast.success(`Added ${count} item${count === 1 ? "" : "s"} to draft ${po.number}`);
+          }}
+        />
+      )}
       {copyOrder?._id === po._id && <OrderCopy po={copyOrder} close={()=>setCopyOrder(null)}
         saved={async()=>{await reload({fresh:true});setCopyOrder(null);toast.success("Updated this PO only. Check the draft PDF.");}} />}
       {termsOrder?._id === po._id && <ChangePoTerms po={termsOrder}
@@ -180,6 +193,11 @@ export default function PurchaseOrderDetail() {
         actions={
           <>
             <StatusPill value={po.status} />
+            {po.status === "DRAFT" && can("purchase.create", "purchase.update") && (
+              <button className="btn" disabled={busy || printing} onClick={() => setAddingLines(true)}>
+                <Plus size={14} /> Add items
+              </button>
+            )}
             {!isApproved && !po.revision && ["DRAFT","PENDING_APPROVAL"].includes(po.status) &&
               can("purchase.create", "purchase.update") && (
                 <>
@@ -250,7 +268,15 @@ export default function PurchaseOrderDetail() {
       <div className="grid po-detail-grid">
         <div className="stack">
           {po.nationalProject&&<Panel title="National project"><Link to={`/projects/${po.nationalProject}`}>{po.projectNumber||"Open project"}</Link>{po.projectPointCode&&<p>BOQ point {po.projectPointCode}</p>}</Panel>}
-          <Panel title={"Order lines · " + (po.lines?.length || 0)} padded={false}>
+          <Panel
+            title={"Order lines · " + (po.lines?.length || 0)}
+            actions={po.status === "DRAFT" && can("purchase.create", "purchase.update") ? (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAddingLines(true)}>
+                <Plus size={13} /> Add items
+              </button>
+            ) : undefined}
+            padded={false}
+          >
             {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
             {po.lines?.some(l=>l.uomDisplay&&l.uomDisplay.source!=="ORDER")&&<div role="alert" className="s-nudge s-nudge--warn" style={{margin:10}}>Some historical order units are missing or unresolved. An asterisk (*) means the current Item Master unit, not a verified historical PO unit. Confirm the original unit before sharing the PDF.</div>}
             <div className="table-wrap po-order-lines">

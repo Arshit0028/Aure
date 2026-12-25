@@ -33,13 +33,14 @@ export default function GrnFromGate() {
   const [warehouses, setWarehouses] = useState([]);
   const [warehouse, setWarehouse] = useState("");
   const [rows, setRows] = useState({}); // gateLineId → { counted, rejected, reason, batchNo }
+  const [closeShort, setCloseShort] = useState(false);
   const [saveErr, setSaveErr] = useState(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { get("/masters/warehouses", undefined, { silent: true }).then((r) => setWarehouses(r.data || [])).catch(() => {}); }, []);
   const lookup = async (n = number) => {
     if (!n.trim()) return;
-    setLooking(true); setLookErr(null); setGate(null); setSaveErr(null);
+    setLooking(true); setLookErr(null); setGate(null); setSaveErr(null); setCloseShort(false);
     try {
       const { data } = await P2P.gateLookup(n.trim());
       setGate(data);
@@ -59,30 +60,46 @@ export default function GrnFromGate() {
     if (!l.inspectionRequired && rej > 0 && String(r.reason || "").trim().length < 3) issues.push(`${l.item?.sku}: say why ${rej} is rejected.`);
   }
   const counted = open.filter((l) => Number(rows[idOf(l._id)]?.counted) > 0);
-  if (gate && !counted.length) issues.push("Enter the counted quantity for at least one line.");
+  const hasPartial = open.some((l) => {
+    const c = Number(rows[idOf(l._id)]?.counted || 0);
+    return c < Number(l.toCount || 0) - 0.0005;
+  });
+  if (gate && !counted.length && !closeShort) issues.push("Enter the counted quantity for at least one line.");
   if (gate && !warehouse) issues.push("Choose the store the material goes into.");
 
   const save = async () => {
     setBusy(true); setSaveErr(null);
     try {
-      const { data } = await P2P.grnFromGate({
-        gateEntryNumber: gate.number, warehouse,
-        lines: open.map((l) => {
+      const sendLines = open
+        .filter((l) => closeShort || Number(rows[idOf(l._id)]?.counted) > 0)
+        .map((l) => {
           const r = rows[idOf(l._id)] || {};
-          return { gateEntryLine: l._id, countedQty: r3(r.counted || 0), rejectedQty: l.inspectionRequired ? 0 : r3(r.rejected || 0), rejectionReason: r.reason || undefined };
-        }),
+          return {
+            gateEntryLine: l._id,
+            countedQty: r3(r.counted || 0),
+            rejectedQty: l.inspectionRequired ? 0 : r3(r.rejected || 0),
+            rejectionReason: r.reason || undefined,
+            closeShort,
+          };
+        });
+      const { data, meta } = await P2P.grnFromGate({
+        gateEntryNumber: gate.number,
+        warehouse,
+        closeShort,
+        lines: sendLines,
       });
       const grn = data?.grn || data;
-      toast.success(`${grn.number} created from ${gate.number}${grn.qcStatus === "PENDING" ? " — waiting on quality inspection" : ""}`);
-      navigate(`/inventory/grns/${grn._id}`);
+      toast.success(meta?.message || (grn?._id ? `${grn.number} created from ${gate.number}${grn.qcStatus === "PENDING" ? " — waiting on quality inspection" : ""}` : `${gate.number} updated`));
+      if (grn?._id) navigate(`/inventory/grns/${grn._id}`);
+      else navigate("/inventory/gate-entries");
     } catch (e) { setSaveErr(errText(e)); } finally { setBusy(false); }
   };
 
   return (
     <>
       <Link to="/inventory/grns" className="dsk-back muted"><ArrowLeft size={14} /> Goods receipts</Link>
-      <PageHeader eyebrow="Purchase" title="Goods receipt from gate entry"
-        subtitle="The store records the arrival at the gate. Purchase creates the GRN from the gate entry number; only accepted quantity reaches stock, when the GRN is posted." />
+      <PageHeader eyebrow="Store · Purchase" title="Goods receipt from gate entry"
+        subtitle="Record the counted quantity from the gate entry. Partial receipts keep the remaining balance open on the gate entry for subsequent GRNs, or close short to release pending quantity back to the PO for a future truck." />
 
       <Panel>
         <form className="queue-bar" style={{ padding: 0 }} onSubmit={(e) => { e.preventDefault(); lookup(); }}>
@@ -114,7 +131,7 @@ export default function GrnFromGate() {
             {!open.length && <EmptyState title="Nothing left to count" body={`Everything on ${gate.number} has been received.`} />}
             {open.length > 0 && (
               <div className="table-wrap"><table className="grid-table dsk-table">
-                <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Rejection reason</th></tr></thead>
+                <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Pending</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Rejection reason</th></tr></thead>
                 <tbody>{open.map((l) => {
                   const id = idOf(l._id); const r = rows[id] || {};
                   const set = (k, v) => setRows((x) => ({ ...x, [id]: { ...x[id], [k]: v } }));
@@ -125,6 +142,7 @@ export default function GrnFromGate() {
                         {l.inspectionRequired && <div><span className="pc-tag pc-tag--warn"><ShieldCheck size={11} /> goes to quality inspection</span></div>}</td>
                       <td data-label="On documents" className="num">{fmtNum(l.documentQty)}</td>
                       <td data-label="Already received" className="num">{fmtNum(l.receivedQty || 0)}</td>
+                      <td data-label="Pending" className="num"><strong>{fmtNum(l.toCount)}</strong></td>
                       <td data-label="Counted now" className="num"><input className="input pc-num" type="number" min="0" step="any" inputMode="decimal" value={r.counted ?? ""} onChange={(e) => set("counted", e.target.value)} aria-label={`Counted ${l.item?.sku}`} /></td>
                       <td data-label="Rejected" className="num">
                         {l.inspectionRequired ? <span className="muted cr-small">at QC</span>
@@ -139,12 +157,25 @@ export default function GrnFromGate() {
               </table></div>
             )}
             <div style={{ padding: "10px 14px" }}>
+              {open.length > 0 && hasPartial && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "8px 10px", marginBottom: 10, borderRadius: 8, background: "var(--surface-2, #f8fafc)", border: "1px solid var(--line)", fontSize: 13, cursor: "pointer" }}>
+                  <input type="checkbox" checked={closeShort} onChange={(e) => setCloseShort(e.target.checked)} style={{ marginTop: 2 }} />
+                  <span>
+                    <strong>Vehicle delivered short — close remaining balance on {gate.number}</strong>
+                    <div className="muted cr-small">
+                      {closeShort
+                        ? "Uncounted quantity will be recorded as a short delivery on this vehicle and released back to the PO so a future truck / new gate entry can receive it."
+                        : "Leave unchecked to keep the remaining quantity open on this gate entry so you can create another GRN from it later."}
+                    </div>
+                  </span>
+                </label>
+              )}
               {issues.length > 0 && <ul className="pc-issues">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
               {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
               <div className="dsk-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
                 <button className="btn btn-signal" style={{ minHeight: 44 }} disabled={busy || issues.length > 0 || !open.length} onClick={save}>{busy ? "Creating…" : "Create GRN"}</button>
               </div>
-              <p className="hint">Batch numbers are assigned automatically: each line's batch is the GRN number (GRN/2026/00008; a repeated item gets -2, -3). Issues then draw from the oldest batch first (FIFO). Short now? Count what is here; the rest stays open on the gate entry. Cancelling undelivered quantity is done on the purchase order.</p>
+              <p className="hint">Batch numbers are assigned automatically: each line&apos;s batch is the GRN number (GRN/2026/00008; a repeated item gets -2, -3). Partial counts keep the pending quantity open on the gate entry for the next GRN unless you tick &ldquo;Vehicle delivered short&rdquo;.</p>
             </div>
           </Panel>
         </motion.div>

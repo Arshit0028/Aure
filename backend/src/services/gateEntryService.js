@@ -115,24 +115,36 @@ export async function createGateEntry({ payload = {}, actor }) {
     supplier = asId(po.supplier);
     partyName = po.supplier?.name;
 
-    /* Default to the outstanding quantity but let the gate override it — what
-       the invoice says is the point of the record, and it frequently differs
-       from what was ordered. */
+    /* Default to the receivable quantity when the caller omits lines (security quick entry),
+       but when lines are explicitly provided (e.g. a partial vehicle bringing only some PO
+       items), NEVER pull in omitted PO lines — otherwise those omitted lines get falsely
+       reserved "at gate" and disappear from subsequent gate entries. */
+    const hasExplicitLines = Array.isArray(payload.lines) && payload.lines.length > 0;
     const declared = new Map(
       (payload.lines || []).map((l) => [
         String(l.purchaseOrderLine || l.item),
         l,
       ]),
     );
+    let receivableByLine = null;
+    if (!hasExplicitLines) {
+      try {
+        const { positionOf } = await import("./procurement/poPosition.js");
+        const { position } = await positionOf(po._id);
+        receivableByLine = new Map((position?.lines || []).map((x) => [String(x._id), Number(x.receivable || 0)]));
+      } catch { receivableByLine = null; }
+    }
 
     lines = (po.lines || [])
       .map((l) => {
         /* Quantity cancelled on the line (supplier refused) is not expected at the gate. */
-        const outstanding = round2(
+        const fallbackOutstanding = round2(
           Number(l.quantity || 0) - Number(l.receivedQty || 0) - Number(l.cancelledQty || 0),
         );
+        const outstanding = receivableByLine ? round2(receivableByLine.get(String(l._id)) ?? fallbackOutstanding) : fallbackOutstanding;
         const input =
           declared.get(String(l._id)) || declared.get(String(asId(l.item)));
+        if (hasExplicitLines && !input) return null;
         const documentQty = input
           ? round2(Number(input.documentQty ?? input.quantity ?? outstanding))
           : outstanding;
@@ -147,7 +159,7 @@ export async function createGateEntry({ payload = {}, actor }) {
           remarks: input?.remarks,
         };
       })
-      .filter((l) => l.documentQty > 0);
+      .filter((l) => l && l.documentQty > 0);
 
     if (!lines.length)
       throw badRequest("Nothing on this order is still outstanding.");
@@ -469,7 +481,7 @@ export async function listGateEntries({
       (r.lines || []).reduce(
         (s, l) =>
           s +
-          Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0)),
+          Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)),
         0,
       ),
     ),

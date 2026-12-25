@@ -71,6 +71,7 @@ export default function GateEntryList() {
   const [creating, setCreating] = useState(false);
   const [receiving, setReceiving] = useState(null);
   const [turningAway, setTurningAway] = useState(null);
+  const [closingShort, setClosingShort] = useState(null);
   const [reason, setReason] = useState("");
   const [recvQty, setRecvQty] = useState({});
   const [busy, setBusy] = useState(false);
@@ -99,7 +100,7 @@ export default function GateEntryList() {
     search: search || undefined,
     limit: 100,
   });
-  const { data: openOrders } = useResource(
+  const { data: openOrders, reload: reloadOpenOrders } = useResource(
     "/store/gate-entries/open-orders",
     { limit: 100 },
     { skip: !creating },
@@ -129,6 +130,10 @@ export default function GateEntryList() {
     (p) => p._id === form.purchaseOrder,
   );
 
+  useEffect(() => {
+    if (creating) reloadOpenOrders({ fresh: true });
+  }, [creating]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* Pre-fill the declared quantities from the order's outstanding lines the
      moment an order is picked — the gate is copying an invoice, not composing
      a document, and an empty grid invites them to skip it. */
@@ -141,7 +146,7 @@ export default function GateEntryList() {
         selectedPo.lines.map((l) => [l._id, String(l.outstandingQty)]),
       ),
     }));
-  }, [form.purchaseOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [form.purchaseOrder, selectedPo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fn, message) => {
     setBusy(true);
@@ -249,6 +254,20 @@ export default function GateEntryList() {
       setTurningAway(null);
       setReason("");
       toast.success("Vehicle turned away");
+    });
+
+  const doCloseShort = () =>
+    run(async () => {
+      const { data } = await post(
+        `/procurement/gate-entries/${closingShort._id}/close-short`,
+        { reason },
+        { silent: true },
+      );
+      setClosingShort(null);
+      setReason("");
+      toast.success(
+        `${data?.number || closingShort.number} closed short — pending qty (${fmtNum(data?.releasedQty || 0)}) returned to PO for future gate entry`,
+      );
     });
 
   return (
@@ -410,12 +429,26 @@ export default function GateEntryList() {
                           {["OPEN", "RECEIVED"].includes(g.gateStatus) &&
                             g.outstandingQty > 0 &&
                             (mayReceive ? (
-                              <Link
-                                className="btn btn-sm btn-signal"
-                                to={`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`}
-                              >
-                                <PackageCheck size={12} /> Create GRN
-                              </Link>
+                              <>
+                                <Link
+                                  className="btn btn-sm btn-signal"
+                                  to={`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`}
+                                >
+                                  <PackageCheck size={12} /> Create GRN
+                                </Link>
+                                {g.gateStatus === "RECEIVED" && (
+                                  <button
+                                    className="btn btn-sm btn-ghost"
+                                    title="Vehicle delivered short — close this gate entry and release pending qty back to the PO for a future truck"
+                                    onClick={() => {
+                                      setClosingShort(g);
+                                      setReason("");
+                                    }}
+                                  >
+                                    Close short
+                                  </button>
+                                )}
+                              </>
                             ) : (
                               <span className="s-chip s-chip--sm s-chip--warn" title="The store creates the GRN from this gate entry">
                                 waiting for the store's GRN
@@ -745,6 +778,41 @@ export default function GateEntryList() {
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Two of six crates damaged in transit; seal broken."
+          />
+        </Field>
+      </Modal>
+
+      {/* ----------------------------- Close short ---------------------------- */}
+      <Modal
+        open={Boolean(closingShort)}
+        onClose={() => setClosingShort(null)}
+        title={`Close short — ${closingShort?.number || ""}`}
+        footer={
+          <>
+            <button className="btn" onClick={() => setClosingShort(null)}>
+              Keep open
+            </button>
+            <button
+              className="btn btn-signal"
+              disabled={busy}
+              onClick={doCloseShort}
+            >
+              Close gate entry &amp; release to PO
+            </button>
+          </>
+        }
+      >
+        <p className="hint" style={{ marginTop: 0 }}>
+          This closes <strong>{closingShort?.number}</strong> and returns the remaining{" "}
+          <strong>{fmtNum(closingShort?.outstandingQty || 0)}</strong> uncounted quantity back to PO{" "}
+          <strong>{closingShort?.purchaseOrderNumber || ""}</strong> so a future vehicle / new gate entry can receive it.
+        </p>
+        <Field label="Reason (optional)">
+          <TextArea
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Balance quantity to arrive on next truck."
           />
         </Field>
       </Modal>

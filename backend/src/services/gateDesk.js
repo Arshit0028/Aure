@@ -75,9 +75,9 @@ export async function inward({ view = 'ONSITE', search } = {}) {
 }
 
 export async function openOrders(search) {
-  const svc = await ge();
-  const rows = await desk(() => svc.openPurchaseOrders({ search, limit: 30 }));
-  return rows.map((p) => ({ _id: p._id, number: p.number, supplier: p.supplier?.name || p.supplierName || null, lines: (p.lines || []).map((l) => ({ _id: l._id, item: l.item?.name || l.description || '', pending: l.pending ?? l.pendingQty ?? null, uom: l.uom?.code || '' })) }));
+  const { openOrdersForGate } = await import('./procurement/receiving.js');
+  const rows = await desk(() => openOrdersForGate({ search, limit: 30 }));
+  return rows.map((p) => ({ _id: p._id, number: p.number, supplier: p.supplier?.name || p.supplierName || null, lines: (p.lines || []).map((l) => ({ _id: l._id, item: l.item?.name || l.description || '', pending: l.outstandingQty ?? l.pendingQty ?? l.pending ?? null, uom: l.uom?.code || '' })) }));
 }
 
 export async function vehicleIn({ body = {}, actor }) {

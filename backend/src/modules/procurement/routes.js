@@ -45,16 +45,19 @@ const P = {
   qcRead: ['quality.read', 'inventory.read'],
   qcDecide: ['quality.approve', 'quality.update'],
   returned: ['inventory.update', 'inventory.create', 'quality.update'],
-  matchRead: ['accounts.read', 'purchase.read'],
+  matchRead: ['accounts.read', 'purchase.read', 'inventory.read'],
   matchWrite: ['accounts.create', 'accounts.update', 'purchase.create'],
   matchApprove: ['accounts.approve', 'purchase.approve', 'admin.update'],
   matchCancel: ['accounts.update', 'accounts.approve', 'admin.update'],
   matchBook: ['accounts.create', 'accounts.update'],
   poRead: ['purchase.read', 'accounts.read'],
   poCreate: ['purchase.create'],
+  poDraftEdit: ['purchase.create', 'purchase.update'],
   cancelRequest: ['purchase.cancel', 'purchase.update', 'purchase.approve'],
   cancelDecide: ['purchase.approve', 'admin.update'],
-  billCreate: ['accounts.create', 'purchase.create'],
+  /* Store (after GRN completion), Purchase, and Accounts may raise draft vendor bills from receipts,
+     record rate variance, and forward to Accounts for Finance acceptance & posting. */
+  billCreate: ['accounts.create', 'purchase.create', 'inventory.create', 'inventory.update', 'inventory.post'],
   billOverride: ['accounts.approve', 'admin.update'],
   supplierRead: ['purchase.read', 'accounts.read'],
   supplierMap: ['purchase.update', 'purchase.approve', 'inventory.update'],
@@ -105,8 +108,11 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.post('/purchase-orders/:id/reopen', can('close'), json, run(async (req, res) => res.json(envelope(await receiving.reopenLine({ poId: req.params.id, lineId: req.body?.line, qty: req.body?.qty, reason: req.body?.reason, actor: req.user })))));
 
   r.post('/gate-entries/:id/receive', can('receive'), json, run(async (req, res) => {
-    const out = await receiving.receiveFromGateEntry({ id: req.params.id, warehouse: req.body?.warehouse, lines: req.body?.lines, actor: req.user });
+    const out = await receiving.receiveFromGateEntry({ id: req.params.id, warehouse: req.body?.warehouse, lines: req.body?.lines, closeShort: req.body?.closeShort === true, actor: req.user });
     res.status(201).json(envelope(out.grn, { qcRequired: out.qcRequired, message: out.message, gateEntry: out.gateEntry }));
+  }));
+  r.post('/gate-entries/:id/close-short', can('receive'), json, run(async (req, res) => {
+    res.json(envelope(await receiving.closeGateEntryShort({ id: req.params.id, reason: req.body?.reason, actor: req.user })));
   }));
 
   r.get('/inspections/queue', can('qcRead'), run(async (req, res) => res.json(envelope(await receiving.inspectionQueue()))));
@@ -136,6 +142,8 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
     res.json(envelope(await resolvePurchaseTax({ lines: (req.body?.lines || []).map((l) => ({ ...l, quantity: Number(l.quantity) || 0, rate: Number(l.rate) || 0 })), supplier: req.body?.supplier, warehouse: req.body?.warehouse, actor: req.user, freight: req.body?.freight })));
   }));
   r.post('/purchase-orders', can('poCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), dryRun: false, actor: req.user })))));
+  /* Append items to a PO while it is strictly in DRAFT state. */
+  r.post('/purchase-orders/:id/lines', can('poDraftEdit'), json, run(async (req, res) => res.json(envelope(await (await po()).addDraftPurchaseOrderLines({ id: req.params.id, lines: req.body?.lines, manualReason: req.body?.manualReason, actor: req.user })))));
   /* Round 111: the order as it would be created — the Review & Confirm screen. Saves nothing, takes no number. */
   r.post('/purchase-orders/preview', can('poCreate'), json, run(async (req, res) => res.json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), requestKey: undefined, dryRun: true, actor: req.user })))));
 
@@ -146,7 +154,7 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
 
   /* ---- GRN by Purchase, from the gate entry number ---- */
   r.get('/gate-entries/lookup', can('gateRead'), run(async (req, res) => res.json(envelope(await (await desk()).gateEntryForGrn(req.query.number)))));
-  r.post('/grns/from-gate-entry', can('receive'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).grnFromGateEntry({ gateEntryNumber: req.body?.gateEntryNumber, warehouse: req.body?.warehouse, lines: req.body?.lines, actor: req.user })))));
+  r.post('/grns/from-gate-entry', can('receive'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).grnFromGateEntry({ gateEntryNumber: req.body?.gateEntryNumber, warehouse: req.body?.warehouse, lines: req.body?.lines, closeShort: req.body?.closeShort === true, actor: req.user })))));
 
   /* ---- Vendor bills from posted GRNs, PO–GRN–invoice matched ---- */
   const handoff=()=>import('../../services/procurement/accountsHandoff.js');
@@ -157,10 +165,11 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.get('/vendor-bills/:id/accounts',can('billCreate'),run(async(req,res)=>
     res.json(envelope(await (await handoff()).handoffInfo(req.params.id)))));
   r.post('/vendor-bills/:id/accounts',can('billCreate'),json,run(async(req,res)=>
-    res.json(envelope(await (await handoff()).handoffBill(req.params.id,req.user,req.body?.email===true)))));
+    res.json(envelope(await (await handoff()).handoffBill(req.params.id,req.user,{email:req.body?.email===true,autoEmail:req.body?.autoEmail===true,allowResend:req.body?.allowResend===true})))));
 
   r.get('/purchase-orders/:id/billable', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).billableReceipts(req.params.id)))));
   r.post('/vendor-bills/from-receipts', can('billCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).billFromReceipts({ ...(req.body || {}), actor: req.user })))));
+  r.post('/vendor-bills/:id/rate-variance', can('billCreate'), json, run(async (req, res) => res.json(envelope(await (await desk()).updateBillRateVariance({ billId: req.params.id, ...(req.body || {}), actor: req.user })))));
   r.post('/vendor-bills/:id/match', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).matchBill(req.params.id)))));
   r.post('/vendor-bills/:id/override-match', can('billOverride'), json, run(async (req, res) => res.json(envelope(await (await desk()).overrideMatch({ billId: req.params.id, reason: req.body?.reason, accept: req.body?.accept, actor: req.user })))));
 
