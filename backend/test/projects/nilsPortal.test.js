@@ -8,6 +8,8 @@ import { projectNotificationCondition } from '../../src/services/notifications/r
 import { explicitCatalogueFloor } from '../../src/tenancy/shopfloorPolicy.js';
 import { createEquipmentProduct } from '../../src/modules/projects/portalSummary.js';
 import { prepareTender } from '../../src/modules/projects/tenderTables.js';
+import { combineTender } from '../../src/modules/projects/tenderPackage.js';
+import { assistTender } from '../../src/modules/projects/tenderAssistant.js';
 import {
   PRE_PRODUCTION_STEPS,
   PRODUCTION_STEPS,
@@ -385,4 +387,134 @@ test('NationalOrderSop computeSopMetrics enforces 16+12 steps, 3-day Purchase SL
   assert.equal(ready.qcAllSigned, true);
   assert.equal(ready.dispatchReady, true);
 });
+
+test('HPSEBL Thana Supply + Erection Awards + Annexure-IV reconcile to exact ₹25,71,58,625.00 with conditional Civil/Supply/SITC/O&M parts, while plain non-EPC tenders omit scopeSummary', () => {
+  const supplySheets = [{
+    name: 'PDF page 1',
+    page: 1,
+    rawText: [
+      'HIMACHAL PRADESH STATE ELECTRICITY BOARD LIMITED',
+      'Sub: Construction of 33/11kV Sub-Station at Thana (SSD-584/2026)',
+      'Your quoted rates amounting to Rs. 19,62,92,626/- (Say Rs. 19,62,92,626/-) inclusive of all taxes and duties.',
+      'SCHEDULE OF QUANTITY AND PRICES (SUPPLY PORTION)',
+      'Total Supply Portion 19,62,92,626.06',
+    ].join('\n'),
+    rows: [
+      ['S.No', 'Description', 'Schedule', 'Amount (Rs.)', 'Annexure'],
+      ['1', 'Brought out Items', 'E', '19,51,57,719.98', 'Annexure-I'],
+      ['2', 'Mandatory Spares', 'H', '11,34,906.08', 'Annexure-II'],
+      ['3', 'Total Supply Portion', '', '19,62,92,626.06', ''],
+    ],
+  }];
+  const erectionSheets = [{
+    name: 'PDF page 1',
+    page: 1,
+    rawText: [
+      'HIMACHAL PRADESH STATE ELECTRICITY BOARD LIMITED',
+      'Your quoted rates amounting to Rs. 6,08,65,999/- (Say Rs. 6,08,65,999/-) including GST @ 18%.',
+      'SCHEDULE OF QUANTITY AND PRICES (ERECTION PORTION)',
+      'Total Erection Portion (1+2+3) 6,08,65,998.94',
+    ].join('\n'),
+    rows: [
+      ['S.No', 'Description', 'Schedule', 'Amount (Rs.)', 'Annexure'],
+      ['1', 'Erection/Testing/Commissioning', 'F', '97,48,284.05', 'Annexure-III'],
+      ['2', 'Civil Works', 'CIVIL', '4,87,44,085.94', 'Annexure-IV'],
+      ['3', 'Operation & Maintenance of Sub-Station', 'D', '23,73,628.95', 'Annexure-V'],
+      ['4', 'Total Erection Portion (1+2+3)', '', '6,08,65,998.94', ''],
+    ],
+  }];
+  const annex4Sheets = [{
+    name: 'PDF page 1',
+    page: 1,
+    rawText: 'Annexure-IV\nPrice Schedule',
+    rows: [
+      ['S.No', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+      ['1', 'Excavation in ordinary soil', 'CUM', '100', '200.00', '20000.00'],
+      ['2', 'Concrete M25 foundation', 'CUM', '50', '5000.00', '250000.00'],
+      ['', 'Sub Total', '', '', '', '270000.00'],
+    ],
+  }];
+
+  const combined = combineTender([
+    { name: 'Award---Thana---SSD-584_Supply.pdf', role: 'AWARD', result: { ...prepareTender(supplySheets), sheets: supplySheets } },
+    { name: 'Award---Thana---SSD-584_Erection.pdf', role: 'AWARD', result: { ...prepareTender(erectionSheets), sheets: erectionSheets } },
+    { name: 'Annexure-IV.pdf', role: 'SCHEDULE', result: { ...prepareTender(annex4Sheets), sheets: annex4Sheets } },
+  ], 'hpsebl-thana-hash');
+
+  assert.equal(combined.awardBreakdown.combined, '257158625.00');
+  assert.equal(combined.awardTaxBasis, 'INCL_GST');
+  assert.equal(combined.awardParts.length, 5);
+  assert.equal(combined.rows.length, 2);
+  // Annexure-IV rows inherit CIVIL from the Award summary mapping automatically!
+  assert.ok(combined.rows.every(r => r.scopePart === 'CIVIL'));
+  assert.deepEqual(combined.scopeSummary.map(s => s.part), ['CIVIL', 'SUPPLY', 'SITC', 'OM']);
+  assert.equal(combined.scopeSummary.find(s => s.part === 'SUPPLY').awardPaise, 19629262606);
+  assert.equal(combined.scopeSummary.find(s => s.part === 'CIVIL').awardPaise, 4874408594);
+  assert.equal(combined.scopeSummary.find(s => s.part === 'SITC').awardPaise, 974828405);
+  assert.equal(combined.scopeSummary.find(s => s.part === 'OM').awardPaise, 237362895);
+
+  // Plain non-EPC tender MUST NOT get forced Civil/Supply/Erection/SITC scope parts ("not for all project")
+  const plainSheets = [{
+    name: 'Sheet1',
+    page: 1,
+    rawText: 'Annual Office Stationery Rate Contract',
+    rows: [
+      ['S.No', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+      ['1', 'A4 Copier Paper 75 GSM', 'PKT', '50', '300', '15000.00'],
+      ['2', 'Blue Gel Pen', 'NOS', '100', '10', '1000.00'],
+      ['', 'Subtotal', '', '', '', '16000.00'],
+    ],
+  }];
+  const plain = combineTender([
+    { name: 'Stationery.xlsx', role: 'SCHEDULE', result: { ...prepareTender(plainSheets), sheets: plainSheets } },
+  ], 'plain-hash');
+  assert.equal(plain.scopeSummary, undefined);
+  assert.ok(plain.rows.every(r => r.scopePart === undefined));
+});
+
+test('assistTender preserves separate awardTotalsBySource across multi-Award PDFs instead of wiping to null', async () => {
+  const parts = [
+    {
+      name: 'Award-Supply.pdf',
+      role: 'AWARD',
+      result: {
+        rows: [], tableCount: 0,
+        sheets: [{ name: 'PDF page 1', page: 1, rows: [], rawText: 'Total Supply Portion Rs. 19,62,92,626.06\nQuoted rates amounting to Rs. 19,62,92,626/-' }],
+      },
+    },
+    {
+      name: 'Award-Erection.pdf',
+      role: 'AWARD',
+      result: {
+        rows: [], tableCount: 0,
+        sheets: [{ name: 'PDF page 1', page: 1, rows: [], rawText: 'Total Erection Portion (1+2+3) Rs. 6,08,65,998.94\nSay Rs. 6,08,65,999/-' }],
+      },
+    },
+  ];
+  const out = await assistTender(parts, {
+    key: 'test-key',
+    request: async () => Response.json({
+      choices: [{
+        finish_reason: 'stop',
+        message: {
+          content: JSON.stringify({
+            fields: [
+              { field: 'awardTotal', page: 'S1p1', quote: '19,62,92,626/-' },
+              { field: 'awardTotal', page: 'S1p1', quote: '19,62,92,626.06' },
+              { field: 'awardTotal', page: 'S2p1', quote: '6,08,65,999/-' },
+              { field: 'awardTotal', page: 'S2p1', quote: '6,08,65,998.94' },
+            ],
+            layouts: [],
+          }),
+        },
+      }],
+    }),
+  });
+  assert.equal(out.status, 'complete');
+  assert.deepEqual(
+    out.awardTotalsBySource.map(x => [x.sourceId, x.normalized]),
+    [['S1', '196292626.06'], ['S2', '60865998.94']]
+  );
+});
+
 

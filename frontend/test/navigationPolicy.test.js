@@ -47,3 +47,66 @@ test('query-aware navMatch highlights only the matching tab item and builds accu
   assert.deepEqual(activeCrumbs(sopModule,'/sop','?tab=supervisor'),['SOP & Floor','Supervisor DPR & Safety PPE']);
 });
 
+test('separate sequential SOP stage-gate routes highlight uniquely and advance cleanly stage by stage', async () => {
+  const { computeStageTrail, RELEASE_CODES, FABRICATION_CODES } = await import('../src/pages/sop/stageTrail.js');
+  const stageMod = {
+    id: 'sop',
+    label: 'SOP & Floor',
+    sections: [
+      {
+        label: 'Stage pipeline',
+        items: [
+          { to: '/sop', label: 'Order pipeline', end: true },
+          { to: '/sop/release', label: '1. Release & BOM' },
+          { to: '/sop/materials', label: '2. Material & 3-day SLA' },
+          { to: '/sop/fabrication', label: '3. Fabrication & waste' },
+          { to: '/sop/qc-dispatch', label: '4. 4-Way QC & dispatch' },
+        ],
+      },
+      {
+        label: 'Daily supervision',
+        items: [{ to: '/sop/supervisor', label: 'Supervisor DPR & PPE' }],
+      },
+    ],
+  };
+  const all = stageMod.sections.flatMap(s => s.items);
+  assert.equal(isNavItemActive(all[0], '/sop', '', all), true);
+  assert.equal(isNavItemActive(all[0], '/sop/release', '?order=99', all), false);
+  assert.equal(isNavItemActive(all[1], '/sop/release', '?order=99', all), true);
+  assert.equal(isNavItemActive(all[2], '/sop/materials', '?order=99', all), true);
+  assert.equal(isNavItemActive(all[3], '/sop/fabrication', '?order=99', all), true);
+  assert.equal(isNavItemActive(all[4], '/sop/qc-dispatch', '?order=99', all), true);
+  assert.equal(isNavItemActive(all[5], '/sop/supervisor', '?order=99', all), true);
+  assert.deepEqual(activeCrumbs(stageMod, '/sop/materials', '?order=99'), ['SOP & Floor', '2. Material & 3-day SLA']);
+
+  // Stage 1 -> Stage 2 -> Stage 3 -> Stage 4 -> Dispatch Ready progression
+  const s1 = computeStageTrail({ preSteps: [{ code: 'P01', done: true }], prodSteps: [], materialAvailability: 'UNCHECKED' }, {});
+  assert.equal(s1.activeKey, 'release');
+  assert.equal(s1.ctaPath, '/sop/release');
+
+  const releaseDone = RELEASE_CODES.map(code => ({ code, done: true }));
+  const s2 = computeStageTrail({ preSteps: releaseDone, prodSteps: [], materialAvailability: 'SHORTAGE' }, { followUpOverdue: true });
+  assert.equal(s2.activeKey, 'materials');
+  assert.equal(s2.stages[1].overdue, true);
+  assert.equal(s2.ctaPath, '/sop/materials');
+
+  const matDone = [...releaseDone, { code: 'P11', done: true }, { code: 'P12', done: true }];
+  const s3 = computeStageTrail({ preSteps: matDone, prodSteps: [{ code: 'F01', status: 'DONE' }], materialAvailability: 'AVAILABLE' }, {});
+  assert.equal(s3.activeKey, 'fabrication');
+  assert.equal(s3.ctaPath, '/sop/fabrication');
+
+  const fabDone = FABRICATION_CODES.map(code => ({ code, status: 'DONE' }));
+  const s4 = computeStageTrail({ preSteps: matDone, prodSteps: fabDone, materialAvailability: 'AVAILABLE', dispatchGate: {} }, { qcCount: 2, dispatchReady: false });
+  assert.equal(s4.activeKey, 'qc');
+  assert.equal(s4.ctaPath, '/sop/qc-dispatch');
+  assert.equal(s4.allComplete, false);
+
+  const done = computeStageTrail(
+    { preSteps: matDone, prodSteps: [...fabDone, { code: 'F10', status: 'DONE' }, { code: 'F11', status: 'DONE' }, { code: 'F12', status: 'DONE' }], materialAvailability: 'AVAILABLE', dispatchGate: { advancePaymentVerified: true, againstPiPaymentVerified: true } },
+    { qcCount: 4, qcAllSigned: true, dispatchReady: true }
+  );
+  assert.equal(done.allComplete, true);
+  assert.equal(done.stages.every(s => s.done), true);
+});
+
+

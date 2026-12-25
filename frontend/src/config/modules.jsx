@@ -209,7 +209,7 @@ const ALL_MODULES = [
     hue: "teal",
     home: "/equipment",
     match: p => p === "/equipment" || p.startsWith("/equipment/"),
-    uses: ["/sales/orders/new", "/sales/products", "/production/boms", "/production/work-orders"],
+    uses: ["/sales/orders/new", "/sales/products"],
     visibleWith: ["projects.read", "sales.read", "production.read"],
     sections: [
       {
@@ -220,13 +220,6 @@ const ALL_MODULES = [
           { to: "/sales/products", label: "Product catalogue", icon: Boxes, perm: ["sales.read", "production.read"] },
         ],
       },
-      {
-        label: "Engineering & floor",
-        items: [
-          { to: "/production/boms", label: "Bills of material (BOM)", icon: Layers, perm: ["production.read", "design.read"] },
-          { to: "/production/work-orders", label: "Daily work desk", icon: Gauge, perm: "production.read" },
-        ],
-      },
     ],
   },
   {
@@ -234,28 +227,27 @@ const ALL_MODULES = [
     nationalOnly: true,
     domains: ["production", "quality"],
     label: "SOP & Floor",
-    caption: "16+12 SOP, 3-day SLA, 4-Way QC & Supervisor DPR",
+    caption: "Order-to-dispatch stage trail & DPR",
     icon: ClipboardCheck,
     hue: "emerald",
     home: "/sop",
     match: p => p === "/sop" || p.startsWith("/sop/"),
-    uses: ["/sales/proforma", "/sales/receipts", "/inventory/shortages", "/dispatch/desk"],
     visibleWith: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"],
     sections: [
       {
-        label: "Manufacturing SOP",
+        label: "Stage pipeline",
         items: [
-          { to: "/sop", label: "16-Step Material & PI Flow", icon: ClipboardCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"], end: true },
-          { to: "/sop?tab=prod", label: "12-Step Fabrication & 4-Way QC", icon: ShieldCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
-          { to: "/sop?tab=supervisor", label: "Supervisor DPR & Safety PPE", icon: UserCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop", label: "Order pipeline", icon: LayoutGrid, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"], end: true },
+          { to: "/sop/release", label: "1. Release & BOM", icon: FileCheck2, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/materials", label: "2. Material & 3-day SLA", icon: PackageCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/fabrication", label: "3. Fabrication & waste", icon: Wrench, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/qc-dispatch", label: "4. 4-Way QC & dispatch", icon: ShieldCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
         ],
       },
       {
-        label: "Linked desks",
+        label: "Daily supervision",
         items: [
-          { to: "/sales/proforma", label: "Proforma invoices (PI)", icon: Receipt, perm: ["sales.read", "accounts.read"] },
-          { to: "/inventory/shortages", label: "Store shortages & indents", icon: TriangleAlert, perm: ["inventory.read", "production.read"] },
-          { to: "/dispatch/desk", label: "Dispatch desk", icon: Truck, perm: "dispatch.read" },
+          { to: "/sop/supervisor", label: "Supervisor DPR & PPE", icon: UserCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
         ],
       },
     ],
@@ -770,7 +762,6 @@ const ALL_MODULES = [
       {
         label: "Shop floor",
         items: [
-          { to: "/sop", label: "SOP & Fabrication Tracker", icon: ClipboardCheck, perm: ["production.read", "projects.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"], nationalOnly: true },
           { to: "/dashboards/production", label: "Production overview", icon: ChartNoAxesColumn, perm: "production.read" },
           {
             /* One entry, three views (?view=list|board|incoming): the floor queue by shop floor, the

@@ -51,7 +51,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
   </div>;
 }
 
-export default function ProjectPreview({inspection,header,awardValue='',awardTaxBasis='UNSPECIFIED',rows,blocked,pendingRounding,openFiles,edit,review,showSource,busy}){
+export default function ProjectPreview({inspection,header,awardValue='',awardTaxBasis='UNSPECIFIED',rows,blocked,pendingRounding,autoRenumbered=0,openFiles,edit,review,showSource,busy}){
   const sources=inspection.sources||[];
   const scanned=inspection.coverage?.filter(page=>page.ocr).length||0;
   const inferred=inspection.coverage?.reduce((n,page)=>n+(page.learned?.length||0),0)||0;
@@ -59,6 +59,8 @@ export default function ProjectPreview({inspection,header,awardValue='',awardTax
   const missing=inspection.missingAnnexures||[];
   const total=inspection.awardTotal;
   const breakdown=inspection.awardBreakdown;
+  const awardParts=inspection.awardParts||[];
+  const scopeSummary=inspection.scopeSummary||[];
   const printed=inspection.declaredTotal;
   const parseNum=v=>{const s=String(v??'').replace(/,/g,'').trim();return s!==''&&Number.isFinite(Number(s))?Number(s):NaN;};
   const awardNum=parseNum(awardValue||breakdown?.combined||total);
@@ -95,6 +97,32 @@ export default function ProjectPreview({inspection,header,awardValue='',awardTax
       </div>}
       <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
+    {scopeSummary.length>0&&<div className="tp-scope-panel" aria-label="Detected contract scope breakdown">
+      <div className="tp-scope-head">
+        <strong>Detected contract scope parts</strong>
+        <small>Auto-traced from this tender&apos;s documents only</small>
+      </div>
+      <div className="tp-scope-grid">
+        {scopeSummary.map(s=><div key={s.part} className={'tp-scope-card tp-scope-'+s.part.toLowerCase()}>
+          <span className="tp-scope-badge">{s.label}</span>
+          {s.awardPaise>0&&<strong>{format.format(s.awardPaise/100)}</strong>}
+          {s.boqCount>0&&<div className="tp-scope-sub">
+            {s.awardPaise>0?'BOQ attached: ':''}<b>{format.format(s.boqBasicPaise/100)}</b> · {s.boqCount} {s.boqCount===1?'line':'lines'}
+          </div>}
+          {!s.boqCount&&s.awardPaise>0&&<div className="tp-scope-sub">Awarded schedule · BOQ not attached yet</div>}
+          {s.annexures?.length>0&&<small>{s.annexures.join(', ')}</small>}
+        </div>)}
+      </div>
+      {awardParts.length>1&&<div className="tp-award-parts">
+        {awardParts.map((ap,i)=><span key={i} className="tp-award-chip">{ap.label}: <b>{format.format(Number(ap.amount))}</b></span>)}
+      </div>}
+    </div>}
+    {autoRenumbered>0&&<div className="tp-scan-summary" role="status">
+      <Info size={18} aria-hidden="true"/>
+      <div><strong>Preserved {autoRenumbered} repeated tender {autoRenumbered===1?'line':'lines'} with unique point codes</strong>
+        <p>Government and multi-section tenders often reuse serial numbers across sections. All {rows.length} BOQ lines were kept without data loss.</p>
+      </div>
+    </div>}
     <AssistantResult assistant={inspection.assistant}/>
     {Number.isFinite(unattachedScope)&&<div className="tp-note" role="status"><Info size={19}/><div><strong>Award / PO value includes additional annexure scope ({format.format(unattachedScope)})</strong>
       <p>Full Award / PO value ({format.format(awardNum)}, {basisLabel}) will be saved on the project alongside the attached BOQ schedule ({format.format(comparableBoq)}).</p></div></div>}

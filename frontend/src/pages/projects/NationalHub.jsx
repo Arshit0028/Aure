@@ -66,7 +66,7 @@ export default function NationalHub() {
             </Link>
           )}
           <Link to="/sop" className="np-btn np-btn-secondary">
-            <CheckCircle2 size={15} /> 16+12 SOP &amp; Supervisor
+            <CheckCircle2 size={15} /> Order-to-Dispatch Trail
           </Link>
           {can('purchase.create') && (
             <Link to="/purchase/service-orders/new" className="np-btn np-btn-secondary">

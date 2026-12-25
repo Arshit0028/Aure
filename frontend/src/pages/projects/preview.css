@@ -93,3 +93,28 @@
 .tp-decision-actions label {flex:1 1 360px}
 .tp-create .tp-rounding>div {min-width:min(215px,100%)}
 .tp-create .tp-decision .np-btn,.tp-create .tp-choice .np-btn {white-space:normal}
+
+.tp-scope-panel {margin:14px 0;padding:15px 16px;border-radius:18px;border:1px solid var(--tp-line);background:var(--tp-fill);display:grid;gap:12px}
+.tp-scope-head {display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tp-scope-head strong {font-size:14px;font-weight:650}
+.tp-scope-head small {font-size:12px;color:var(--tp-sub)}
+.tp-scope-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px}
+.tp-scope-card {display:grid;gap:5px;padding:12px 13px;border-radius:14px;background:var(--np-surface);border:1px solid var(--tp-line);align-content:start}
+.tp-scope-card strong {font-size:17px;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
+.tp-scope-card small {font-size:11.5px;color:var(--tp-sub)}
+.tp-scope-sub {font-size:12.5px;color:var(--tp-sub);font-variant-numeric:tabular-nums}
+.tp-scope-sub b {color:var(--text-primary,inherit);font-weight:620}
+.tp-scope-badge {display:inline-flex;width:fit-content;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:650;letter-spacing:.01em;background:#007aff14;color:#005bb5}
+.tp-scope-civil .tp-scope-badge {background:#b4530918;color:#92400e}
+.tp-scope-supply .tp-scope-badge {background:#007aff16;color:#005bb5}
+.tp-scope-erection .tp-scope-badge {background:#0f766e18;color:#0f766e}
+.tp-scope-sitc .tp-scope-badge {background:#6d28d918;color:#5b21b6}
+.tp-scope-om .tp-scope-badge {background:#4755691a;color:#334155}
+.tp-award-parts {display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid var(--tp-line)}
+.tp-award-chip {font-size:12px;color:var(--tp-sub);background:var(--np-surface);border:1px solid var(--tp-line);border-radius:999px;padding:4px 10px;font-variant-numeric:tabular-nums}
+.tp-award-chip b {color:var(--text-primary,inherit);font-weight:620}
+[data-theme="dark"] .tp-scope-civil .tp-scope-badge {background:#f59e0b26;color:#fbbf24}
+[data-theme="dark"] .tp-scope-supply .tp-scope-badge {background:#38bdf826;color:#7dd3fc}
+[data-theme="dark"] .tp-scope-erection .tp-scope-badge {background:#14b8a626;color:#5eead4}
+[data-theme="dark"] .tp-scope-sitc .tp-scope-badge {background:#a78bfa26;color:#c4b5fd}
+[data-theme="dark"] .tp-scope-om .tp-scope-badge {background:#94a3b826;color:#cbd5e1}
