@@ -7,6 +7,7 @@ import {suggestHeader,annexureKey} from './preview.js';
 import {digest,invalid,MAX_PROJECT_PACKAGE_BYTES,MAX_POINTS} from './policy.js';
 import {inspectAnnexure,validateFile} from './import.js';
 import {assignRowScopeParts,extractAwardDocumentSummary,summarizeScopeParts,detectFileScopeHint} from './scopeParts.js';
+import {extractPackageTerms} from './termsExtractor.js';
 
 export function sourceManifest(files){
   if(!files?.length||files.length>8)invalid('Select one to eight tender documents.');
@@ -267,6 +268,13 @@ export function combineTender(parts,sourceHash){
   if(!awardDocCount&&effectiveAwardStr&&out.boqGrandTotal&&out.awardTaxBasis==='UNSPECIFIED'){
     if(Math.abs(Number(effectiveAwardStr)-Number(out.boqGrandTotal))<=0.05)out.awardTaxBasis='INCL_GST';
     else if(out.declaredTotal&&Math.abs(Number(effectiveAwardStr)-Number(out.declaredTotal))<=0.05)out.awardTaxBasis='EXCL_GST';
+  }
+  const extractedTerms=extractPackageTerms(parts,partAnnexId);
+  out.termsAndConditions=extractedTerms.terms;
+  out.termsSummary=extractedTerms.summary;
+  if(extractedTerms.summary.tcPages.length){
+    const tcSet=new Set(extractedTerms.summary.tcPages);
+    out.coverage=out.coverage.map(c=>tcSet.has(c.name)?{...c,isTermsPage:true}:c);
   }
   const scopeSummary=summarizeScopeParts(out.rows,out.awardParts||[]);
   if(scopeSummary)out.scopeSummary=scopeSummary;

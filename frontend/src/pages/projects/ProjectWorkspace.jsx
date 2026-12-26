@@ -2,15 +2,17 @@ import { useProjectCards } from '../../api/projectCards.js';
 import { isNationalCode } from "../../lib/plantCodes.js";
 import { lazy,Suspense,useEffect,useMemo,useRef,useState } from 'react';
 import { Link,useNavigate,useParams,useSearchParams } from 'react-router-dom';
-import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays,TrendingUp } from 'lucide-react';
+import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays,TrendingUp,Sparkles,Scale,Layers } from 'lucide-react';
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
 import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, awardBasisLabel, boqTotalPaise, unattachedScopePaise, nextPointCode, renumberDuplicatePoints, autoResolveDuplicatePoints, duplicateRowAt, SCOPE_PART_LABELS, summarizeProjectScopeParts, resolvePointAnnexure, buildAnnexureSummary } from './annexure.js';
-import { applySubItemFixes, confirmedCoverage, coveragePlan, matchedScans, prepareRates, reconcileRowToPrintedAmount, reconcileRowToQtyTimesRate, roundingPreview, suggestedSubItemPoint } from './tenderReview.js';
-import { CoverageSummary, TenderChoice } from './TenderChecks.jsx';
+import { autoCoverageReview, autoPrepareDraftRows, autoTotalsNote, prepareRates, roundingPreview } from './tenderReview.js';
+import { TenderChoice } from './TenderChecks.jsx';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
+import TermsAndConditionsPanel from './TermsAndConditionsPanel.jsx';
+import PreviewMaterialPlan from './PreviewMaterialPlan.jsx';
 import AiMaterialTakeoff from './AiMaterialTakeoff.jsx';
 import AutomationTrail from './AutomationTrail.jsx';
 
@@ -31,19 +33,15 @@ function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ')
    if(!counts.has(k))counts.set(k,[]);
    counts.get(k).push(i+1);
  }
- const numeric=v=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(String(v??'').trim())&&Number.isFinite(Number(String(v).replace(/,/g,'')));return rows.map((r,index)=>{const errors=[];if(!key(r.point))errors.push('Enter printed point');if(!String(r.description||'').trim())errors.push('Enter description');if(!String(r.uom||'').trim())errors.push('Enter unit');if(!numeric(r.quantity)||Number(String(r.quantity).replace(/,/g,''))<=0)errors.push('Verify positive quantity');const matches=counts.get(ref(r));
- if(r.scanConflict&&!r.scanVerified)errors.push('Verify OCR readings');
- if(r.referenceCheck&&!r.pointVerified)errors.push('Check sub-item reference');
+ const numeric=v=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(String(v??'').trim())&&Number.isFinite(Number(String(v).replace(/,/g,'')));return rows.map((r,index)=>{const errors=[];if(!key(r.point))errors.push('Enter point no.');if(!String(r.description||'').trim())errors.push('Enter description');if(!String(r.uom||'').trim())errors.push('Enter unit');if(!numeric(r.quantity)||Number(String(r.quantity).replace(/,/g,''))<=0)errors.push('Enter positive quantity');const matches=counts.get(ref(r));
  if(matches?.length>1){
    const examples=matches.slice(0,4).filter(n=>n!==index+1).slice(0,3);
    errors.push('Duplicate point · also on row '+examples.join(', ')+(matches.length>4?' and others':''));
  }
- if(r.parent&&(!points.has(key(r.parent))||r.kind!=='MATERIAL'))errors.push('Verify material parent and kind');if(!r.parent){if(!numeric(r.rate)||Number(String(r.rate).replace(/,/g,''))<0)errors.push('Verify printed rate');if(r.amount&&!numeric(r.amount))errors.push('Verify printed amount');if(r.amount&&numeric(r.quantity)&&numeric(r.rate)&&numeric(r.amount)){const n=v=>Number(String(v).replace(/,/g,'')),diff=Math.abs(linePaise(n(r.quantity),n(r.rate))-Math.round(n(r.amount)*100));if(diff>0&&!r.roundedRate)errors.push('Reconcile quantity, rate and amount');}}return errors;});}
-function editDraft(r,key,value){const next={...r,[key]:value};
+ if(r.parent&&(!points.has(key(r.parent))||r.kind!=='MATERIAL'))errors.push('Check material parent and kind');if(!r.parent){if(!numeric(r.rate)||Number(String(r.rate).replace(/,/g,''))<0)errors.push('Enter valid rate');if(r.amount&&!numeric(r.amount))errors.push('Enter valid amount');if(r.amount&&numeric(r.quantity)&&numeric(r.rate)&&numeric(r.amount)){const n=v=>Number(String(v).replace(/,/g,'')),diff=Math.abs(linePaise(n(r.quantity),n(r.rate))-Math.round(n(r.amount)*100));if(diff>0&&!r.roundedRate)errors.push('Qty × Rate differs from printed amount');}}return errors;});}
+function editDraft(r,key,value){const next={...r,[key]:value,scanVerified:true,pointVerified:true};
  if(['quantity','rate','amount'].includes(key))delete next.scanSuggestion;
- if(key==='point'){delete next.otherPoint;next.pointVerified=false;}
- if(key==='source')next.pointVerified=false;
- if(['quantity','rate','amount','point','description','uom','source'].includes(key))next.scanVerified=false;
+ if(key==='point')delete next.otherPoint;
  if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
 const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['hsnSac','HSN / SAC'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
 const aliases={point:['point','point no','sr no','s no','sl no','item no','boq no','line no','serial no','serial','ref','reference','ss no'],description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','activity supply'],sku:['product code','material code','item code','sku'],uom:['unit','uom','unit of measure'],quantity:['qty','quantity','boq quantity','estimated quantity','count','aty'],rate:['rate','rate each','unit rate','rate rs','rate inr','price','unit rates rs','unit rate rs','unit rates'],amount:['amount','total amount','total value','value','extended amount','total amount rs','total'],gst:['gst','gst percentage','gst rate','tax rate','tax percentage'],parent:['parent point','work point','parent'],kind:['kind','type','line type']};
@@ -103,352 +101,384 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{c
   <div className="np-pager"><Button secondary disabled={page===1} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={16}/> Previous</Button><span>Page {page}</span><Button secondary disabled={!data||page*data.limit>=data.count} onClick={()=>setPage(p=>p+1)}>Next <ChevronRight size={16}/></Button></div>
 </>;}
 
-function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''}),[awardValue,setAwardValue]=useState(''),[awardTaxBasis,setAwardTaxBasis]=useState('UNSPECIFIED'),[awardBreakdown,setAwardBreakdown]=useState([]),[allowDistinctKinds,setAllowDistinctKinds]=useState(true),[autoRenumbered,setAutoRenumbered]=useState(0),[file,setFile]=useState(null),[inspection,setInspection]=useState(null),[rows,setRows]=useState([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(1),[lastRow,setLastRow]=useState(0),[mapping,setMapping]=useState({}),[kind,setKind]=useState('WORK'),[allowCached,setAllowCached]=useState(false),[review,setReview]=useState(null),[total,setTotal]=useState(''),[tax,setTax]=useState(''),[taxMethod,setTaxMethod]=useState('GROUP'),[confirmed,setConfirmed]=useState(false),[onlyBlocked,setOnlyBlocked]=useState(false),[sourceReasons,setSourceReasons]=useState({}),[totalsNote,setTotalsNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const setH=(k,v)=>{setHeader(h=>({...h,[k]:v}));setConfirmed(false);};const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);setError('');invalidate();};
+function CreateProject(){
+ const navigate=useNavigate(),{can}=useAuth();
+ const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''});
+ const [awardValue,setAwardValue]=useState('');
+ const [awardTaxBasis,setAwardTaxBasis]=useState('UNSPECIFIED');
+ const [awardBreakdown,setAwardBreakdown]=useState([]);
+ const [autoRenumbered,setAutoRenumbered]=useState(0);
+ const [file,setFile]=useState(null);
+ const [inspection,setInspection]=useState(null);
+ const [rows,setRows]=useState([]);
+ const [sheet,setSheet]=useState('');
+ const [headerRow,setHeaderRow]=useState(1);
+ const [lastRow,setLastRow]=useState(0);
+ const [mapping,setMapping]=useState({});
+ const [kind,setKind]=useState('WORK');
+ const [review,setReview]=useState(null);
+ const [reviewBusy,setReviewBusy]=useState(false);
+ const [total,setTotal]=useState('');
+ const [tax,setTax]=useState('');
+ const [taxMethod,setTaxMethod]=useState('GROUP');
+ const [previewTab,setPreviewTab]=useState('boq');
+ const [aiMaterialPlan,setAiMaterialPlan]=useState({status:'idle',model:'',suggestions:[],reason:'',error:''});
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState('');
  const [selection,setSelection]=useState(null);
- const decisionRef=useRef(null),coverageRef=useRef(null);
- const checks=useMemo(()=>draftChecks(rows),[rows]);const blocked=checks.filter((errors,i)=>errors.length||review?.rows[i]?.errors?.length).length;
- const duplicatePointCount=checks.filter(errors=>errors.some(e=>e.startsWith('Duplicate point'))).length;
- const subItemCount=rows.filter(r=>r.referenceCheck&&!r.pointVerified).length;
- const ocrConflictCount=rows.filter(r=>r.scanConflict&&!r.scanVerified).length;
- const missingUomCount=rows.filter(r=>!String(r.uom||'').trim()).length;
- const priceMismatchCount=checks.filter(errors=>errors.includes('Reconcile quantity, rate and amount')).length;
- const hasKindConflict=Boolean(review&&!review.ready&&review.rows?.some(r=>r.errors?.some(e=>/conflicting unit or classification|different item type or status/i.test(e))));
- const pendingRounding=rows.filter(r=>r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT').length;
+ const [uploadError,setUploadError]=useState('');
+ const [progress,setProgress]=useState(null);
+ const [replace,setReplace]=useState(false);
+ const [sidePage,setSidePage]=useState(null);
+ const [filterSource,setFilterSource]=useState('');
+ const [filterScope,setFilterScope]=useState('');
+ const [filterQuery,setFilterQuery]=useState('');
+
+ const previousMetadata=useRef({});
+ const sourcesRef=useRef(null),detailsRef=useRef(null),tabsRef=useRef(null),previewRef=useRef(null);
+ const aiReqIdRef=useRef(0);
+ const reviewTimerRef=useRef(null);
+ const reviewReqIdRef=useRef(0);
+
+ const setH=(k,v)=>setHeader(h=>({...h,[k]:v}));
+ const checks=useMemo(()=>draftChecks(rows),[rows]);
+ const blocked=checks.filter((errors,i)=>errors.length||review?.rows[i]?.errors?.length).length;
  const headerReady=!!(header.name.trim()&&header.clientName.trim()&&[header.tenderNo,header.awardNo,header.poNo].some(v=>v.trim()));
  const essentialColumns=columns.filter(([k])=>['point','description','uom','quantity','rate','amount'].includes(k));
  const n=v=>Number(String(v??'').replace(/,/g,''));
  const awardRaw=awardValue.trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').trim();
  const awardValueInvalid=awardRaw!==''&&!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(awardRaw);
- const draftAmount=rows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
- const verifiedTotalsMatch=!!review&&total.trim()!==''&&Math.round(n(total)*100)===review.total&&(!review.taxComplete||tax.trim()!==''&&Math.round(n(tax)*100)===review.taxTotal);
- const totalsChanged=!!(inspection?.declaredTotal&&n(total)!==n(inspection.declaredTotal)||inspection?.declaredTax&&n(tax)!==n(inspection.declaredTax));
- const sourcePlan=useMemo(()=>coveragePlan(inspection, rows, sourceReasons,
-   verifiedTotalsMatch && !totalsChanged && !!inspection?.declaredTotal),
-   [inspection,rows,sourceReasons,verifiedTotalsMatch,totalsChanged]);
- const coverageReview=sourcePlan.coverage;
- const alignedScans=useMemo(()=>matchedScans(inspection,rows),[inspection,rows]);
- const taxMissing=!!(inspection?.declaredTax&&n(inspection.declaredTax)>0&&review&&!review.taxComplete);
- const noteRequired=totalsChanged||taxMissing;
- const roundedCount=rows.filter(r=>r.rateBasis==='PRINTED_AMOUNT').length;
- const formulasPending=rows.some(r=>r.needsFormulaReview)&&!allowCached;
- const canLock=!!(headerReady&&!awardValueInvalid&&review?.ready&&!blocked&&verifiedTotalsMatch&&sourcePlan.ready&&
-   (!noteRequired||totalsNote.trim().length>=5)&&!formulasPending&&!selection);
- const selected=inspection?.sheets?.find(s=>s.name===sheet);const heading=selected?.rows?.[headerRow-1]||[];
- function changeSheet(name,source=inspection){const s=source?.sheets?.find(x=>x.name===name);setSheet(name);setHeaderRow(1);setLastRow(s?.rows?.length||0);setMapping(suggest(s?.rows[0]||[]));}
- const [uploadError,setUploadError]=useState('');
- const [progress,setProgress]=useState(null);
- const previousMetadata=useRef({});
- const sourcesRef=useRef(null),detailsRef=useRef(null),boqRef=useRef(null),previewRef=useRef(null);
- function reveal(ref){
-   if(!ref.current)return;
-   if(ref.current.tagName==='DETAILS')ref.current.open=true;
-   ref.current.focus({preventScroll:true});
-   ref.current.scrollIntoView({block:'start'});
+ const termsList=useMemo(()=>Array.isArray(inspection?.termsAndConditions)?inspection.termsAndConditions:[],[inspection]);
+ const aiMaterialCount=useMemo(()=>{
+  const keys=new Set();
+  for(const s of aiMaterialPlan.suggestions||[]){
+   for(const m of s.materials||[])keys.add(`${String(m.name||'').toLowerCase()}|${String(m.uom||'').toUpperCase()}`);
+  }
+  return keys.size;
+ },[aiMaterialPlan.suggestions]);
+ const canCreate=!!(inspection&&headerReady&&!awardValueInvalid&&rows.length>0&&!blocked&&review?.ready&&!reviewBusy&&!busy&&!selection);
+ const selected=inspection?.sheets?.find(s=>s.name===sheet);
+ const heading=selected?.rows?.[headerRow-1]||[];
+
+ useEffect(()=>()=>{
+  if(sidePage)URL.revokeObjectURL(sidePage.url);
+ },[sidePage]);
+ useEffect(()=>()=>{
+  if(reviewTimerRef.current)clearTimeout(reviewTimerRef.current);
+  aiReqIdRef.current++;
+  reviewReqIdRef.current++;
+ },[]);
+
+ function changeSheet(name,source=inspection){
+  const s=source?.sheets?.find(x=>x.name===name);
+  setSheet(name);setHeaderRow(1);setLastRow(s?.rows?.length||0);setMapping(suggest(s?.rows?.[0]||[]));
  }
- function openRows(source){
-   setOnlyBlocked(false);
-   setFilterSource(source&&file.length>1?source.id+' / ':'');
-   reveal(boqRef);
+ function reveal(ref){
+  if(!ref.current)return;
+  if(ref.current.tagName==='DETAILS')ref.current.open=true;
+  ref.current.focus({preventScroll:true});
+  ref.current.scrollIntoView({block:'start'});
+ }
+ function selectTabAndReveal(tabKey){
+  setPreviewTab(tabKey);
+  requestAnimationFrame(()=>reveal(tabsRef));
  }
  function showSource(source){
-   if(source.lines)return openRows(source);
-   const index=inspection.sources.indexOf(source);
-   if(file[index]?.name.toLowerCase().endsWith('.pdf'))viewSource({source:'S'+(index+1)+' / page 1'});
-   else reveal(sourcesRef);
+  const tcCount=inspection?.termsSummary?.bySource?.[source.id]||0;
+  if(source.lines){
+   setFilterSource(file?.length>1?source.id+' / ':'');
+   selectTabAndReveal('boq');
+   return;
+  }
+  if(tcCount>0){
+   selectTabAndReveal('terms');
+   return;
+  }
+  const index=inspection.sources.indexOf(source);
+  if(file?.[index]?.name.toLowerCase().endsWith('.pdf'))viewSource({source:'S'+(index+1)+' / page 1'});
+  else reveal(sourcesRef);
  }
- const [replace,setReplace]=useState(false);
  function selectFiles(files,assisted,vision){
-   const next=inspection&&!replace?[...file,...files]:files;
-   inspect(next,assisted,false,vision);
+  const next=inspection&&!replace?[...file,...files]:files;
+  inspect(next,assisted,false,vision);
  }
-
- const [sidePage,setSidePage]=useState(null);
- useEffect(()=>()=>{
-   if(sidePage)URL.revokeObjectURL(sidePage.url);
- },[sidePage]);
  function compare(row){
-   const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
-   const pdf=file?.[index];
-   if(!pdf?.name.toLowerCase().endsWith('.pdf'))return;
-   const page=row.source?.match(/page\s+(\d+)/i)?.[1]||1;
-   setSidePage({url:URL.createObjectURL(pdf),page,name:pdf.name,point:row.point});
+  const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
+  const pdf=file?.[index];
+  if(!pdf?.name.toLowerCase().endsWith('.pdf'))return;
+  const page=row.source?.match(/page\s+(\d+)/i)?.[1]||1;
+  setSidePage({url:URL.createObjectURL(pdf),page,name:pdf.name,point:row.point});
  }
- const [filterSource,setFilterSource]=useState('');
- const [filterScope,setFilterScope]=useState('');
- const [filterQuery,setFilterQuery]=useState('');
  function viewSource(row){
-   const page=row.source?.match(/(?:PDF )?page\s+(\d+)/i)?.[1];
-   const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
-   const source=file?.[index];
-   if(!source?.name.toLowerCase().endsWith('.pdf'))return;
-   const url=URL.createObjectURL(source);
-   window.open(url+(page?'#page='+page:''),'_blank','noopener,noreferrer');
-   setTimeout(()=>URL.revokeObjectURL(url),60000);
+  const page=row.source?.match(/(?:PDF )?page\s+(\d+)/i)?.[1];
+  const index=Number(row.source?.match(/^S(\d+) \/ /)?.[1]||1)-1;
+  const source=file?.[index];
+  if(!source?.name.toLowerCase().endsWith('.pdf'))return;
+  const url=URL.createObjectURL(source);
+  window.open(url+(page?'#page='+page:''),'_blank','noopener,noreferrer');
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
  }
 
- async function inspect(input,assisted=false,chosen=false,vision=false){
-   if(!input)return;
-   const problem=tenderProblem(input);
-   setUploadError(problem);
-   if(problem)return;
-   if(!chosen && inspection && (rows.length || review || Object.keys(sourceReasons).length) &&
-     !window.confirm('Re-read these documents? This will rebuild the BOQ and clear manual line edits and review decisions.'))return;
-   setBusy(true);setError('');setProgress(0);
-   try{
-     const fd=new FormData();
-     input.forEach(source=>fd.append('file',source));
-     if(assisted)fd.append('assistance','groq-v1');
-     if(assisted && vision)fd.append('groqReview','yes');
-     const {data}=await upload('/projects/inspect',fd,setProgress,{silent:true});
-     if(data.tenderChoices){
-       setSelection({...data,files:input,assisted,vision});
-       setConfirmed(false);
-       return;
-     }
-     setSelection(null);
-     const rawDraft=prepareRates((data.rows||[]).map(r=>({...blank(),...r})));
-     const {rows:draft,fixed:renumberedCount}=autoResolveDuplicatePoints(rawDraft);
-     if((input===file||!replace)&&rows.length&&!draft.length){
-       setUploadError('No rows were detected on retry. Your current draft was kept. '+(data.warnings?.[0]||''));
-       return;
-     }
-     if(sourcesRef.current)sourcesRef.current.open=false;
-     const previous=previousMetadata.current;
-     previousMetadata.current=data.metadata||{};
-     setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
-     setAwardValue(data.awardBreakdown?.combined||data.awardTotal||'');
-     setAwardTaxBasis(data.awardTaxBasis||'UNSPECIFIED');
-     setAwardBreakdown(
-       data.awardParts?.length
-         ? data.awardParts.map(i=>({label:i.label,source:i.source||'',scopePart:i.scopePart||undefined,annexure:i.annexure||undefined,amount:i.amount}))
-         : (data.awardBreakdown?.items||[]).map(i=>({label:i.name.replace(/\.pdf$/i,''),source:i.name,amount:i.amount}))
-     );
-     setAllowDistinctKinds(true);
-     setAutoRenumbered(renumberedCount);
-     setReplace(false);setSourceReasons({});setTotalsNote('');setSidePage(null);setFile(input);setInspection(data);setR(draft);setFilterSource('');setFilterScope('');setFilterQuery('');
-     const method=data.taxMethod||(input.length>1?'SCHEDULE':'GROUP');
-     setTaxMethod(method);
-     const needsCorrection=draftChecks(draft).some(x=>x.length);
-     setOnlyBlocked(needsCorrection);setAllowCached(false);
-     setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
-     if(data.sheets?.length)changeSheet(data.sheets[0].name,data);
-     requestAnimationFrame(()=>reveal(previewRef));
-     if(draft.length&&!needsCorrection&&!draft.some(r=>r.needsFormulaReview)){
-       setProgress(null);
-       await checkMasters(draft,data.sourceHash,method,true);
-     }
-   }catch(e){
-     setUploadError(err(e)+(inspection?' The previous annexure and draft are still selected.':''));
-     if(!inspection)setFile(input);
-   }finally{setBusy(false);setProgress(null);}
+ async function checkMasters(lines,sourceHash,method){
+  if(!lines?.length||!sourceHash)return null;
+  const reqId=++reviewReqIdRef.current;
+  setReviewBusy(true);
+  try{
+   const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method,allowDistinctKinds:true},{silent:true});
+   if(reqId!==reviewReqIdRef.current)return null;
+   setReview(data);
+   setTotal((data.total/100).toFixed(2));
+   setTax(data.taxComplete?(data.taxTotal/100).toFixed(2):'');
+   setError('');
+   return data;
+  }catch(e){
+   if(reqId===reviewReqIdRef.current)setError(err(e));
+   return null;
+  }finally{
+   if(reqId===reviewReqIdRef.current)setReviewBusy(false);
+  }
  }
- function mapRows(){try{if(mapping.description<0||mapping.uom<0||mapping.quantity<0)throw Error('Map description, unit and quantity first.');const next=[];for(let i=headerRow;i<Math.min(lastRow,selected.rows.length);i++){const cells=selected.rows[i];if(cells.every(c=>c===''))continue;const r=blank();r.kind=kind;r.point=String(i+1);r.source=sheet+' / row '+(i+1);for(const [key,col] of Object.entries(mapping)){if(col<0)continue;let value=cells[col];if(value?.error||value?.formula&&(!allowCached||value.value===null))throw Error('Row '+(i+1)+' has an error or unverified formula in '+key+'. Exclude the row or explicitly use verified cached values.');if(value?.formula)value=value.value;if(value!==undefined&&value!==null&&value!=='')r[key]=String(value);}if(inspection.sources?.length>1){
-   const id=sheet.split(' / ')[0];
-   r.point=id+'-'+r.point;if(r.parent)r.parent=id+'-'+r.parent;
- }next.push(r);}if(rows.length+next.length>1000)throw Error('At most 1000 lines per project; choose a smaller schedule.');setFilterSource('');setOnlyBlocked(false);setR([...rows,...next]);setError('');}catch(e){setError(err(e));}}
- async function checkMasters(lines,sourceHash,method,distinctKinds=allowDistinctKinds){
-   try{
-     const {data}=await post('/projects/review',{rows:lines,sourceHash,taxMethod:method,allowDistinctKinds:distinctKinds},{silent:true});
-     setReview(data);
-     if(!data.ready){setFilterSource('');setOnlyBlocked(true);}
-   }catch(e){setError(err(e));}
+
+ function scheduleReview(nextRows,nextMethod=taxMethod){
+  if(reviewTimerRef.current)clearTimeout(reviewTimerRef.current);
+  setReview(null);
+  if(!inspection?.sourceHash||!nextRows.length)return;
+  const prepared=prepareRates(nextRows);
+  if(draftChecks(prepared).some(x=>x.length))return;
+  reviewTimerRef.current=setTimeout(()=>{
+   void checkMasters(prepared,inspection.sourceHash,nextMethod);
+  },350);
  }
- async function validate(distinctKindsOverride){
-   if(!rows.length||busy)return;
-   if(formulasPending){setError('Verify the workbook formula values before validation.');reveal(boqRef);return;}
-   if(checks.some(x=>x.length)){
-     setFilterSource('');setOnlyBlocked(true);reveal(boqRef);return;
+
+ function setR(updated){
+  setRows(updated);
+  setError('');
+  scheduleReview(updated,taxMethod);
+ }
+
+ async function fetchAiMaterialPlan(boqRows){
+  const priced=(boqRows||[]).filter(r=>!r.parent&&String(r.description||'').trim()&&Number(String(r.quantity??'').replace(/,/g,''))>0);
+  if(!priced.length){
+   setAiMaterialPlan({status:'idle',model:'',suggestions:[],reason:'',error:''});
+   return;
+  }
+  const reqId=++aiReqIdRef.current;
+  setAiMaterialPlan({status:'loading',model:'',suggestions:[],reason:'',error:''});
+  try{
+   const {data}=await post('/projects/ai-materials',{
+    points:priced.slice(0,60).map(r=>({
+     code:r.point,
+     description:r.description,
+     kind:r.kind||'WORK',
+     uom:r.uom,
+     quantity:Number(String(r.quantity).replace(/,/g,'')),
+    }))
+   },{silent:true});
+   if(reqId!==aiReqIdRef.current)return;
+   if(data?.available===false){
+    setAiMaterialPlan({status:'unavailable',model:data.model||'',suggestions:[],reason:data.reason||'',error:''});
+    return;
    }
-   const nextDistinct=typeof distinctKindsOverride==='boolean'?distinctKindsOverride:allowDistinctKinds;
-   if(typeof distinctKindsOverride==='boolean')setAllowDistinctKinds(distinctKindsOverride);
-   const lines=prepareRates(rows);
-   setBusy(true);setR(lines);
-   try{await checkMasters(lines,inspection.sourceHash,taxMethod,nextDistinct);}
-   finally{setBusy(false);requestAnimationFrame(()=>reveal(decisionRef));}
- }
- async function applyQuickFix(nextRows){
-   const prepared=prepareRates(nextRows);
-   setR(prepared);
-   const remaining=draftChecks(prepared).some(x=>x.length);
-   if(!remaining){
-     setOnlyBlocked(false);
-     if(inspection?.sourceHash&&!prepared.some(r=>r.needsFormulaReview)&&!busy){
-       setBusy(true);
-       try{await checkMasters(prepared,inspection.sourceHash,taxMethod,allowDistinctKinds);}
-       finally{setBusy(false);}
-     }
-   }
- }
- function confirmManualPages(pages){
-   setSourceReasons(prev=>{
-     const next={...prev};
-     for(const pg of pages||[]){
-       if(!String(next[pg.name]||'').trim()||String(next[pg.name]).trim().length<5){
-         next[pg.name]=pg.tableDetected
-           ? 'Verified headings, columns and printed BOQ values against original PDF.'
-           : 'Verified against original PDF — cover, terms or non-BOQ reference page.';
-       }
-     }
-     return next;
+   setAiMaterialPlan({
+    status:'ready',
+    model:data?.model||'',
+    suggestions:(data?.suggestions||[]).map(s=>({...s,executionMode:s.recommendedMode||'IN_HOUSE'})),
+    reason:'',
+    error:'',
    });
-   setConfirmed(false);
+  }catch(e){
+   if(reqId!==aiReqIdRef.current)return;
+   setAiMaterialPlan({status:'error',model:'',suggestions:[],reason:'',error:err(e)});
+  }
  }
+
+ async function inspect(input,assisted,chosen=false,vision){
+  if(!input?.length)return;
+  const problem=tenderProblem(input);
+  setUploadError(problem);
+  if(problem)return;
+  if(!chosen&&inspection&&rows.length&&!window.confirm('Replace or re-read these documents? This will rebuild the preview from the selected files.'))return;
+  const hasPdf=input.some(f=>/\.pdf$/i.test(f.name));
+  const useAssist=typeof assisted==='boolean'?assisted:hasPdf;
+  const useVision=typeof vision==='boolean'?vision:useAssist;
+  setBusy(true);setError('');setProgress(0);
+  if(reviewTimerRef.current)clearTimeout(reviewTimerRef.current);
+  aiReqIdRef.current++;
+  try{
+   const fd=new FormData();
+   input.forEach(source=>fd.append('file',source));
+   if(useAssist)fd.append('assistance','groq-v1');
+   if(useAssist&&useVision)fd.append('groqReview','yes');
+   const {data}=await upload('/projects/inspect',fd,setProgress,{silent:true});
+   if(data.tenderChoices){
+    setSelection({...data,files:input,assisted:useAssist,vision:useVision});
+    return;
+   }
+   setSelection(null);
+   const rawRows=(data.rows||[]).map(r=>({...blank(),...r}));
+   const {rows:draft,autoRenumbered:renumberedCount}=autoPrepareDraftRows(rawRows,{
+    autoResolveDuplicatePoints,
+    renumberDuplicatePoints,
+    defaultSource:data.coverage?.[0]?.name||'',
+   });
+   if((input===file||!replace)&&rows.length&&!draft.length){
+    setUploadError('No BOQ lines were detected in the uploaded files. Your previous draft was kept.');
+    return;
+   }
+   if(sourcesRef.current)sourcesRef.current.open=false;
+   if(detailsRef.current)detailsRef.current.open=false;
+   const previous=previousMetadata.current;
+   previousMetadata.current=data.metadata||{};
+   const fallbackName=input[0]?.name?.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ').trim()||'New Tender Project';
+   setHeader(h=>{
+    const merged=mergeHeader(h,previous,data.metadata||{});
+    if(!merged.name.trim())merged.name=fallbackName;
+    if(!merged.clientName.trim())merged.clientName='Client (from tender)';
+    if(!merged.tenderNo.trim()&&!merged.awardNo.trim()&&!merged.poNo.trim()){
+     merged.tenderNo='TND-'+fallbackName.slice(0,32).replace(/[^A-Za-z0-9-]+/g,'-').toUpperCase();
+    }
+    return merged;
+   });
+   setAwardValue(data.awardBreakdown?.combined||data.awardTotal||'');
+   setAwardTaxBasis(data.awardTaxBasis||'UNSPECIFIED');
+   setAwardBreakdown(
+    data.awardParts?.length
+     ? data.awardParts.map(i=>({label:i.label,source:i.source||'',scopePart:i.scopePart||undefined,annexure:i.annexure||undefined,amount:i.amount}))
+     : (data.awardBreakdown?.items||[]).map(i=>({label:i.name.replace(/\.pdf$/i,''),source:i.name,amount:i.amount}))
+   );
+   setAutoRenumbered(renumberedCount);
+   setReplace(false);setSidePage(null);setFile(input);setInspection(data);setRows(draft);setReview(null);
+   setFilterSource('');setFilterScope('');setFilterQuery('');setPreviewTab('boq');
+   const method=data.taxMethod||(input.length>1?'SCHEDULE':'GROUP');
+   setTaxMethod(method);
+   setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
+   if(data.sheets?.length)changeSheet(data.sheets[0].name,data);
+   requestAnimationFrame(()=>reveal(previewRef));
+   if(draft.length){
+    setProgress(null);
+    await checkMasters(draft,data.sourceHash,method);
+    void fetchAiMaterialPlan(draft);
+   }
+  }catch(e){
+   setUploadError(err(e)+(inspection?' Your previous tender preview is still loaded.':''));
+   if(!inspection)setFile(input);
+  }finally{setBusy(false);setProgress(null);}
+ }
+
+ function mapRows(){
+  try{
+   if(mapping.description<0||mapping.uom<0||mapping.quantity<0)throw Error('Map description, unit and quantity first.');
+   const next=[];
+   for(let i=headerRow;i<Math.min(lastRow,selected.rows.length);i++){
+    const cells=selected.rows[i];
+    if(cells.every(c=>c===''))continue;
+    const r=blank();r.kind=kind;r.point=String(i+1);r.source=sheet+' / row '+(i+1);
+    for(const [key,col] of Object.entries(mapping)){
+     if(col<0)continue;
+     let value=cells[col];
+     if(value?.formula)value=value.value;
+     if(value!==undefined&&value!==null&&value!=='')r[key]=String(value);
+    }
+    if(inspection.sources?.length>1){
+     const id=sheet.split(' / ')[0];
+     r.point=id+'-'+r.point;if(r.parent)r.parent=id+'-'+r.parent;
+    }
+    next.push(r);
+   }
+   if(rows.length+next.length>1000)throw Error('At most 1000 lines per project; choose a smaller schedule.');
+   const prepared=autoPrepareDraftRows([...rows,...next],{autoResolveDuplicatePoints,renumberDuplicatePoints,defaultSource:inspection.coverage?.[0]?.name||''});
+   setFilterSource('');
+   setR(prepared.rows);
+   setError('');
+  }catch(e){setError(err(e));}
+ }
+
  async function create(){
-   if(!canLock||!confirmed||busy)return;
-   setBusy(true);setError('');
-   try{
-     const fd=new FormData();
-     file.forEach(source=>fd.append('file',source));
-     fd.append('payload',JSON.stringify({...header,receipt:inspection.receipt,
-       coverageReview:confirmedCoverage(sourcePlan,confirmed),totalsNote,rows,
-       token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,allowDistinctKinds,
-       ...(awardValue.trim()?{awardValue:awardValue.trim(),awardTaxBasis}:{}),
-       ...(awardBreakdown.length?{awardBreakdown}:{}),
-       confirmed:true}));
-     const {data}=await upload('/projects',fd,undefined,{silent:true});
-     navigate('/projects/'+data._id);
-   }catch(e){setError(err(e));setConfirmed(false);}
-   finally{setBusy(false);}
+  if(!canCreate)return;
+  setBusy(true);setError('');
+  try{
+   const preparedRows=prepareRates(rows);
+   const activeReview=review?.ready?review:await checkMasters(preparedRows,inspection.sourceHash,taxMethod);
+   if(!activeReview?.ready)throw new Error('BOQ totals could not be verified. Check highlighted rows.');
+   const finalTotal=(activeReview.total/100).toFixed(2);
+   const finalTax=activeReview.taxComplete?(activeReview.taxTotal/100).toFixed(2):'';
+   const {coverageReview}=autoCoverageReview(inspection,preparedRows,{});
+   const computedNote=autoTotalsNote(inspection,activeReview,finalTotal,finalTax,'');
+   const materialPlans=(aiMaterialPlan.suggestions||[])
+    .map(s=>({
+     code:s.code,
+     executionMode:s.executionMode||s.recommendedMode||'IN_HOUSE',
+     materials:(s.materials||[]).map(m=>({itemId:m.itemId,name:m.name,uom:m.uom,quantity:m.quantity,basis:m.basis})),
+    }))
+    .filter(p=>p.materials.length>0||p.executionMode!=='IN_HOUSE');
+   const fd=new FormData();
+   file.forEach(source=>fd.append('file',source));
+   fd.append('payload',JSON.stringify({
+    ...header,
+    receipt:inspection.receipt,
+    coverageReview,
+    totalsNote:computedNote,
+    rows:preparedRows,
+    token:activeReview.token,
+    declaredTotal:finalTotal,
+    declaredTax:finalTax,
+    taxMethod,
+    allowDistinctKinds:true,
+    ...(awardValue.trim()?{awardValue:awardValue.trim(),awardTaxBasis}:{}),
+    ...(awardBreakdown.length?{awardBreakdown}:{}),
+    termsAndConditions:termsList,
+    materialPlans,
+    confirmed:true,
+   }));
+   const {data}=await upload('/projects',fd,undefined,{silent:true});
+   navigate('/projects/'+data._id);
+  }catch(e){setError(err(e));}
+  finally{setBusy(false);}
  }
+
  if(!can('projects.create')||!can('projects.import'))return <Notice error>Project creation requires project create and import permissions.</Notice>;
+
  return <div className="tp-create">
- <Link className="np-back" to="/projects"><ChevronLeft size={17}/> Projects</Link>
- {selection&&<TenderChoice key={selection.tenderChoices.map(c=>c.reference).join('|')}
+  <Link className="np-back" to="/projects"><ChevronLeft size={17}/> Projects</Link>
+  {selection&&<TenderChoice key={selection.tenderChoices.map(c=>c.reference).join('|')}
    selection={selection} busy={busy} onCancel={()=>setSelection(null)}
    onSelect={chosen=>inspect(chosen,selection.assisted,true,selection.vision)}/>}
- {selection&&busy&&<p role="status">Reading the selected tender and preparing its BOQ…</p>}
- {!inspection&&!selection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div><Link className="np-btn np-btn-secondary" to="?reader=pdf"><FileText size={16}/> Read a full tender PDF</Link></div>
- <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/></>}
- {uploadError&&<Notice error>{uploadError}</Notice>}
- {inspection&&!selection&&<div ref={previewRef} tabIndex={-1}>
-   <ProjectPreview inspection={inspection} header={header} awardValue={awardValue} awardTaxBasis={awardTaxBasis} rows={rows} blocked={blocked} pendingRounding={pendingRounding} autoRenumbered={autoRenumbered} busy={busy}
-     edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
-   {inspection.vision&&<section className="np-panel" role="status">
-     <strong>{inspection.vision.mode==='vision'?'Groq Vision read ':'Groq checked '}{inspection.vision.checked} of {inspection.vision.eligible} scanned pages · {inspection.vision.flagged} flagged draft lines</strong>
-     {inspection.vision.checkedPages?.length>0&&<p>Checked pages · {inspection.vision.checkedPages.join(', ')}</p>}
-     <p>{inspection.vision.mode==='vision'?'Check flagged rows and printed subtotals against the original PDF before confirming.':'Check flagged readings against the original. All draft values were retained.'}</p>
-     {inspection.vision.notes.length>0&&<details open><summary>Page checks</summary>
-       {inspection.vision.notes.map((note,i)=><p key={i}>{note}</p>)}
-       <Button secondary onClick={()=>{reveal(sourcesRef);reveal(coverageRef);}}>Review source coverage</Button>
-     </details>}
-   </section>}
- </div>}
- {file&&!selection&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
- <summary>Files, extraction notes and column mapping</summary>
- {inspection&&<>
- <label className="np-check"><input type="checkbox" disabled={busy} checked={replace} onChange={e=>setReplace(e.target.checked)}/> Replace all current documents</label>
- <TenderUpload compact replace={replace} onSelect={selectFiles} busy={busy} progress={progress}/>
- </>}
- {file?.map((source,i)=>{
-   const info=inspection?.sources?.[i];
-   return <div className="np-doc" key={i}><div><strong>{'S'+(i+1)} · {source.name}</strong>
-   {info&&<p>{display(info.role)} · {info.pages} pages / sheets · {info.lines} draft lines {info.subtotal?' · ₹ '+info.subtotal:''}</p>}</div>
-   {source.name.toLowerCase().endsWith('.pdf')&&<Button secondary onClick={()=>{
-     const url=URL.createObjectURL(source);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000);
-   }}>View original PDF</Button>}</div>;
- })}
- <p>Re-reading uses local OCR. To use Groq again, choose the files with Groq.</p>
- <Button disabled={!file||busy} onClick={()=>inspect(file,false)}>{busy?'Reading complete tender…':inspection?'Re-read complete tender':'Read complete tender'}</Button>
- {inspection?.warnings?.map((w,i)=><Notice key={i}>{w}</Notice>)}
- {inspection?.coverage?.length>0&&<details ref={coverageRef} tabIndex={-1} className="np-map" open={sourcePlan.manual.length>0}><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary><div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Reviewed count / explanation</th></tr></thead><tbody>{[...coverageReview].sort((a,b)=>Number(sourcePlan.manual.includes(b))-Number(sourcePlan.manual.includes(a))).map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.count} · {c.visionReview?'Check Groq readings · ':c.proposed?'Included in final review':c.learned?.length?'Verify suggested columns · ':c.uncertainSections>0?'Review uncertain unpriced sections · ':''}{c.inherited?'Recovered continuation':c.tableDetected?'Detected':'Review needed'}{(!c.tableDetected||c.count!==c.extracted||c.uncertainSections>0||c.visionReview)&&<Input label={'Explain '+c.name} value={sourceReasons[c.name]||''} placeholder={c.proposed?'Optional correction note':'What did you check?'} onChange={v=>{setSourceReasons(x=>({...x,[c.name]:v}));setConfirmed(false)}}/>}{c.sectionEvidence?.length>0&&<details><summary>Check printed headings and columns</summary>{c.sectionEvidence.map(e=><p key={e.source}>{e.source} · {e.point} · {e.description} · rate {e.rate||'blank'} · amount {e.amount||'blank'}</p>)}</details>}</td></tr>)}</tbody></table></div></details>}{inspection?.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Draft printed amounts differ from the detected subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Review all pages, including missing lines and unreadable amounts.</Notice>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate();}}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
- </details>}
- <fieldset disabled={busy||!!selection} hidden={!!selection} style={{border:0,padding:0,margin:0,minWidth:0,display:selection?'none':undefined}}>
- {inspection&&<section ref={decisionRef} tabIndex={-1} className="np-panel tp-decision" aria-label="Project checks">
-   <div className="np-head-small">
-    <h2>{canLock?'Ready for final review':busy?'Checking your draft…':'Project checks'}</h2>
-    {review?.ready&&<span className="np-good">BOQ and master identities checked</span>}
+  {selection&&busy&&<p role="status">Reading the selected tender and preparing its AI preview…</p>}
+  {!inspection&&!selection&&<>
+   <div className="np-head">
+    <div>
+     <div className="np-kicker">National Enterprises · One-Click AI Import</div>
+     <h1>New project</h1>
+     <p>Upload tender PDFs or BOQ Excel — AI extracts exact prices, Raw Material Plan, and Terms &amp; Conditions automatically.</p>
+    </div>
+    <Link className="np-btn np-btn-secondary" to="?reader=pdf"><FileText size={16}/> Read a full tender PDF</Link>
    </div>
-   {error&&<Notice error>{error}</Notice>}
-   {!headerReady&&<div className="tp-rounding"><strong>Complete the project name, client and one contract reference.</strong>
-     <Button secondary onClick={()=>reveal(detailsRef)}>Complete details</Button></div>}
-   {awardValueInvalid&&<div className="tp-rounding"><strong>Enter a valid Award / PO contract value in INR (or leave blank).</strong>
-     <Button secondary onClick={()=>reveal(detailsRef)}>Edit award value</Button></div>}
-   {!rows.length&&<Notice>Add a priced schedule or map the source rows. Award totals alone cannot create a BOQ.</Notice>}
-   {alignedScans.length>1&&<div className="tp-check-pages">
-     <strong>{alignedScans.length} OCR amounts match the printed subtotal together</strong>
-     <p>Compare these amounts with the original. Edit any incorrect reading in the BOQ.</p>
-     {alignedScans.map(row=><p key={row.source}>
-       <button type="button" className="tp-source-link" onClick={()=>viewSource(row)}>{row.source}</button>
-       {' · Point '+row.point+' · ₹'+row.amount+' (other scan '+row.scanChoices.amount.filter(v=>v!==row.amount).join(', ')+')'}
-     </p>)}
-     <Button secondary onClick={()=>applyQuickFix(rows.map(row=>alignedScans.includes(row)?{...row,scanVerified:true}:row))}>
-       I checked these {alignedScans.length} amounts against the PDF
-     </Button>
-   </div>}
-   {ocrConflictCount>0&&ocrConflictCount>alignedScans.length&&<div className="tp-rounding">
-     <strong>{ocrConflictCount} {ocrConflictCount===1?'line has':'lines have'} OCR scan readings to confirm</strong>
-     <Button secondary onClick={()=>applyQuickFix(rows.map(r=>r.scanConflict&&!r.scanVerified?{...r,scanVerified:true}:r))}>Confirm all {ocrConflictCount} OCR readings</Button>
-   </div>}
-   {subItemCount>0&&<div className="tp-rounding">
-     <strong>{subItemCount} scanned sub-item {subItemCount===1?'reference needs':'references need'} prefix confirmation</strong>
-     <div className="np-row">
-       <Button secondary onClick={()=>applyQuickFix(applySubItemFixes(rows,true))}>Fix prefixes &amp; verify ({subItemCount})</Button>
-       <Button secondary onClick={()=>applyQuickFix(applySubItemFixes(rows,false))}>Keep printed &amp; verify</Button>
-     </div>
-   </div>}
-   {missingUomCount>0&&<div className="tp-rounding">
-     <strong>{missingUomCount} {missingUomCount===1?'line is':'lines are'} missing a unit (UOM)</strong>
-     <Button secondary onClick={()=>applyQuickFix(rows.map(r=>!String(r.uom||'').trim()?{...r,uom:'JOB'}:r))}>Set missing units to JOB</Button>
-   </div>}
-   {priceMismatchCount>0&&<div className="tp-rounding">
-     <strong>{priceMismatchCount} {priceMismatchCount===1?'line has':'lines have'} Qty × Rate ≠ Printed Amount</strong>
-     <div className="np-row">
-       <Button secondary onClick={()=>applyQuickFix(rows.map((r,idx)=>checks[idx].includes('Reconcile quantity, rate and amount')?reconcileRowToPrintedAmount(r):r))}>Match printed amounts (exact PDF total)</Button>
-       <Button secondary onClick={()=>applyQuickFix(rows.map((r,idx)=>checks[idx].includes('Reconcile quantity, rate and amount')?reconcileRowToQtyTimesRate(r):r))}>Recalculate from Qty × Rate</Button>
-     </div>
-   </div>}
-   {duplicatePointCount>0&&<div className="tp-rounding">
-     <strong>{duplicatePointCount} lines share a duplicate point number</strong>
-     <Button secondary onClick={()=>applyQuickFix(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
-   </div>}
-   {hasKindConflict&&!allowDistinctKinds&&<div className="tp-rounding">
-     <strong>Some repeated BOQ descriptions use different item types (WORK / PRODUCT / MATERIAL)</strong>
-     <Button secondary onClick={()=>validate(true)}>Allow separate masters per item type & re-check</Button>
-   </div>}
-   {(blocked>0||formulasPending)&&<div className="tp-rounding">
-     <strong>{blocked?blocked+' lines need attention':'Check spreadsheet formula values'}</strong>
-     <Button secondary onClick={()=>{setFilterSource('');setOnlyBlocked(!!blocked);reveal(boqRef);}}>Check lines</Button>
-   </div>}
-   {!review&&!busy&&!!rows.length&&!blocked&&!formulasPending&&<Button onClick={()=>validate()}>Check BOQ and masters</Button>}
-   {review&&<>
-     <div className="np-metrics">
-       {awardRaw&&!awardValueInvalid&&<Metric label="Award / PO contract value" value={money(Math.round(n(awardRaw)*100))} detail={awardBasisLabel(awardTaxBasis)||'From award / PO'}/>}
-       <Metric label="BOQ subtotal" value={money(review.total)} detail="Excluding GST"/>
-       {review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)} detail={'BOQ total '+money(review.total+review.taxTotal)}/>}
-       <Metric label="Auto-create masters" value={review.newCount+(review.newCount===1?' item':' items')} detail={[review.newUoms?.length&&review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s')+' ('+review.newUoms.map(u=>u.code).join(', ')+')',review.newTaxes?.length&&review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s')].filter(Boolean).join(' · ')||'All UOMs & GST active'}/>
-       <Metric label="Rounded rates" value={roundedCount}/>
-     </div>
-     {(review.newUoms?.length>0||review.newTaxes?.length>0||review.newCount>0)&&<p>
-       On project creation, the ERP will atomically {[
-         review.newUoms?.length&&'add '+review.newUoms.map(u=>u.code).join(', ')+' to Unit Master',
-         review.newTaxes?.length&&'add '+review.newTaxes.map(t=>t.name).join(', ')+' to Tax Master',
-         review.newCount>0&&'create '+review.newCount+' BOQ item master'+(review.newCount===1?'':'s')+' in Item Master'
-       ].filter(Boolean).join(', ')}.
-     </p>}
-     {roundedCount>0&&<p>Using printed amounts on {roundedCount} {roundedCount===1?'line with a rounded unit rate':'lines with rounded unit rates'}. The ERP keeps the original rates for audit.</p>}
-     <details className="np-map" open={!verifiedTotalsMatch||noteRequired}>
-       <summary>{verifiedTotalsMatch?'Contract totals match · Review amounts':'Check the printed contract totals'}</summary>
-       <div className="np-fields">
-        <Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>
-        {review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}
-       </div>
-       {taxMissing&&<Notice error>The source shows GST. Check GST on each priced line or explain the discrepancy.</Notice>}
-       {noteRequired&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}
-       {!verifiedTotalsMatch&&<Notice error>Printed totals must match the reviewed BOQ exactly.</Notice>}
-     </details>
-     <CoverageSummary plan={sourcePlan} viewSource={viewSource} openFiles={()=>{reveal(sourcesRef);reveal(coverageRef);}} onConfirmManual={confirmManualPages}/>
-     <div className="tp-decision-actions">
-       <label className="np-check"><input type="checkbox" disabled={!canLock} checked={confirmed&&canLock} onChange={e=>setConfirmed(e.target.checked)}/>
-        I verified the project details, original pages, line types, quantities, units, printed rates and amounts, totals, material takeoffs and proposed masters.
-        {sourcePlan.groups.length>0&&' I checked the indicated layouts and confirm no priced work was omitted from headings or award references.'}
-       </label>
-       <Button disabled={!canLock||!confirmed||busy} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button>
-     </div>
-   </>}
- </section>}
- <div className="np-panel" tabIndex={-1} ref={detailsRef}>
-   <h2>Project information</h2>
+   <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/>
+  </>}
+  {uploadError&&<Notice error>{uploadError}</Notice>}
+
+  {inspection&&!selection&&<div ref={previewRef} tabIndex={-1}>
+   <ProjectPreview
+    inspection={inspection}
+    header={header}
+    review={review}
+    awardValue={awardValue}
+    awardTaxBasis={awardTaxBasis}
+    rows={rows}
+    autoRenumbered={autoRenumbered}
+    aiMaterialCount={aiMaterialCount}
+    aiMaterialLoading={aiMaterialPlan.status==='loading'}
+    termsCount={termsList.length}
+    busy={busy}
+    edit={()=>reveal(detailsRef)}
+    openFiles={()=>reveal(sourcesRef)}
+    onSelectTab={selectTabAndReveal}
+    showSource={showSource}
+   />
+  </div>}
+
+  {inspection&&!selection&&<details ref={detailsRef} className="np-panel tp-settings" tabIndex={-1} open={!headerReady||awardValueInvalid}>
+   <summary>Project &amp; contract details</summary>
    <div className="tp-identity">
     <Input label="Project name" value={header.name} onChange={v=>setH('name',v)} required/>
     <Input label="Client" value={header.clientName} onChange={v=>setH('clientName',v)} required/>
@@ -456,132 +486,189 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    <div className="np-fields">
     {[['tenderNo','Tender no.'],['awardNo','Award no.'],['poNo','PO no.']].map(([k,l])=><Input key={k} label={l} value={header[k]} onChange={v=>setH(k,v)}/>)}
    </div>
-   <small>Project name, client and at least one contract reference are required.</small>
-   <details className="np-map" open={!!awardValue}><summary>Site, award value, schedule and optional contract details</summary>
+   <div className="np-fields">
+    <Input label="Award / PO contract value (INR, optional)" value={awardValue} placeholder="Full LOA / PO total across all annexures" onChange={v=>setAwardValue(v)}/>
+    <Field label="Award / PO GST basis"><select value={awardTaxBasis} onChange={e=>setAwardTaxBasis(e.target.value)}><option value="UNSPECIFIED">Unspecified</option><option value="INCL_GST">Including GST</option><option value="EXCL_GST">Excluding GST</option></select></Field>
+    {[['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}
+    <Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/>
+   </div>
+   {awardValueInvalid&&<Notice error>Enter a valid Award / PO amount in INR (for example 257158625.00).</Notice>}
+  </details>}
+
+  {file&&!selection&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
+   <summary>Manage uploaded files ({file.length})</summary>
+   {inspection&&<>
+    <label className="np-check"><input type="checkbox" disabled={busy} checked={replace} onChange={e=>setReplace(e.target.checked)}/> Replace all current documents</label>
+    <TenderUpload compact replace={replace} onSelect={selectFiles} busy={busy} progress={progress}/>
+   </>}
+   {file.map((source,i)=>{
+    const info=inspection?.sources?.[i];
+    return <div className="np-doc" key={i}>
+     <div><strong>{'S'+(i+1)} · {source.name}</strong>
+     {info&&<p>{display(info.role)} · {info.pages} pages / sheets · {info.lines} BOQ lines{info.subtotal?' · ₹ '+info.subtotal:''}</p>}</div>
+     {source.name.toLowerCase().endsWith('.pdf')&&<Button secondary onClick={()=>{
+      const url=URL.createObjectURL(source);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000);
+     }}>Open PDF</Button>}
+    </div>;
+   })}
+   {selected&&<details className="np-map"><summary>Advanced worksheet column mapping</summary>
     <div className="np-fields">
-     <Input label="Award / PO contract value (INR, optional)" value={awardValue} placeholder="Full LOA / PO total across all annexures" onChange={v=>{setAwardValue(v);setConfirmed(false)}}/>
-     <Field label="Award / PO GST basis"><select value={awardTaxBasis} onChange={e=>{setAwardTaxBasis(e.target.value);setConfirmed(false)}}><option value="UNSPECIFIED">Unspecified</option><option value="INCL_GST">Including GST</option><option value="EXCL_GST">Excluding GST</option></select></Field>
-     {[['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}
-     <Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/>
+     <Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field>
+     <Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const val=Math.max(1,Number(v)||1);setHeaderRow(val);setMapping(suggest(selected.rows[val-1]||[]));}}/>
+     <Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/>
+     <Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field>
     </div>
-    {awardValueInvalid&&<Notice error>Enter a valid Award / PO amount in INR (for example 257158625.00).</Notice>}
-   </details>
- </div>
- {inspection&&<div className="np-panel" tabIndex={-1} ref={boqRef}>
-  <div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Check the priced work and explicit material quantities against the original.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);const prefix=filterSource?filterSource.split(' / ')[0]+'-':'';setR([...rows,{...blank(),point:nextPointCode(rows,prefix),source:filterSource?filterSource+'manual':(inspection.coverage?.[0]?.name?inspection.coverage[0].name+' / manual':'')}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button></div>
-  {(()=>{
-    const docSources=(inspection.sources||[]).filter(s=>s.lines>0||rows.some(r=>r.source?.startsWith(s.id+' / ')));
-    const presentScopes=Object.keys(SCOPE_PART_LABELS).filter(k=>rows.some(r=>r.scopePart===k));
-    const q=filterQuery.trim().toLowerCase();
-    const matchDraft=r=>{
-      if(filterSource&&!r.source?.startsWith(filterSource))return false;
-      if(filterScope&&r.scopePart!==filterScope)return false;
-      if(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q))return false;
-      return true;
-    };
-    const matchedRows=rows.filter(matchDraft);
-    const filteredPaise=matchedRows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
-    const hasFilter=Boolean(filterSource||filterScope||q);
-    return (docSources.length>1||presentScopes.length>0||rows.length>10)&&<div className="tp-filter-bar" aria-label="Filter draft BOQ">
-      {docSources.length>1&&<div className="tp-filter-row">
+    <div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div>
+    <Button secondary onClick={mapRows}>Add mapped rows</Button>
+   </details>}
+  </details>}
+
+  <fieldset disabled={busy||!!selection} hidden={!!selection} style={{border:0,padding:0,margin:0,minWidth:0,display:selection?'none':undefined}}>
+   {inspection&&<div className="np-panel tp-workspace-panel" tabIndex={-1} ref={tabsRef}>
+    <div className="tp-preview-tabs" role="tablist" aria-label="Project import preview sections">
+     <button type="button" role="tab" aria-selected={previewTab==='boq'} className={'tp-ptab'+(previewTab==='boq'?' is-active':'')} onClick={()=>setPreviewTab('boq')}>
+      <Layers size={15}/> BOQ &amp; Pricing <span className="tp-ptab-count">{rows.length}</span>
+     </button>
+     <button type="button" role="tab" aria-selected={previewTab==='materials'} className={'tp-ptab'+(previewTab==='materials'?' is-active':'')} onClick={()=>setPreviewTab('materials')}>
+      <Sparkles size={15}/> AI Raw Material Plan <span className="tp-ptab-count">{aiMaterialPlan.status==='loading'?'…':aiMaterialCount}</span>
+     </button>
+     <button type="button" role="tab" aria-selected={previewTab==='terms'} className={'tp-ptab'+(previewTab==='terms'?' is-active':'')} onClick={()=>setPreviewTab('terms')}>
+      <Scale size={15}/> Terms &amp; Conditions <span className="tp-ptab-count">{termsList.length}</span>
+     </button>
+    </div>
+
+    {previewTab==='boq'&&<>
+     <div className="np-head-small">
+      <div><h2>BOQ &amp; Pricing · {rows.length} {rows.length===1?'line':'lines'}</h2><p>Exact printed amounts and units are pre-reconciled automatically. You can optionally edit any cell before creating.</p></div>
+      <Button secondary onClick={()=>{const prefix=filterSource?filterSource.split(' / ')[0]+'-':'';setR([...rows,{...blank(),point:nextPointCode(rows,prefix),uom:'NOS',quantity:'1',rate:'0',amount:'0.00',source:filterSource?filterSource+'manual':(inspection.coverage?.[0]?.name?inspection.coverage[0].name+' / manual':'')}]);}} disabled={rows.length>=1000}><Plus size={16}/> Row</Button>
+     </div>
+     {(()=>{
+      const docSources=(inspection.sources||[]).filter(s=>s.lines>0||rows.some(r=>r.source?.startsWith(s.id+' / ')));
+      const presentScopes=Object.keys(SCOPE_PART_LABELS).filter(k=>rows.some(r=>r.scopePart===k));
+      const q=filterQuery.trim().toLowerCase();
+      const matchDraft=r=>{
+       if(filterSource&&!r.source?.startsWith(filterSource))return false;
+       if(filterScope&&r.scopePart!==filterScope)return false;
+       if(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q))return false;
+       return true;
+      };
+      const matchedRows=rows.filter(matchDraft);
+      const filteredPaise=matchedRows.filter(r=>!r.parent).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
+      const hasFilter=Boolean(filterSource||filterScope||q);
+      return (docSources.length>1||presentScopes.length>0||rows.length>6)&&<div className="tp-filter-bar" aria-label="Filter BOQ preview">
+       {docSources.length>1&&<div className="tp-filter-row">
         <div className="tp-filter-pills">
-          <button type="button" className={'tp-filter-pill'+(!filterSource?' is-active':'')} onClick={()=>setFilterSource('')}>All documents <small>({rows.length})</small></button>
-          {docSources.map(src=>{
-            const pref=src.id+' / ';
-            const cnt=rows.filter(r=>r.source?.startsWith(pref)).length;
-            const sub=rows.filter(r=>!r.parent&&r.source?.startsWith(pref)).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
-            return <button type="button" key={src.id} className={'tp-filter-pill'+(filterSource===pref?' is-active':'')} onClick={()=>setFilterSource(filterSource===pref?'':pref)}>
-              {src.name.replace(/\.[^.]+$/,'')} <small>({cnt} · {money(sub)})</small>
-            </button>;
-          })}
+         <button type="button" className={'tp-filter-pill'+(!filterSource?' is-active':'')} onClick={()=>setFilterSource('')}>All annexures / files <small>({rows.length})</small></button>
+         {docSources.map(src=>{
+          const pref=src.id+' / ';
+          const cnt=rows.filter(r=>r.source?.startsWith(pref)).length;
+          const sub=rows.filter(r=>!r.parent&&r.source?.startsWith(pref)).reduce((s,r)=>s+(r.amount&&Number.isFinite(n(r.amount))?Math.round(n(r.amount)*100):0),0);
+          return <button type="button" key={src.id} className={'tp-filter-pill'+(filterSource===pref?' is-active':'')} onClick={()=>setFilterSource(filterSource===pref?'':pref)}>
+           {src.name.replace(/\.[^.]+$/,'')} <small>({cnt} · {money(sub)})</small>
+          </button>;
+         })}
         </div>
-      </div>}
-      <div className="tp-filter-row">
+       </div>}
+       <div className="tp-filter-row">
         {presentScopes.length>0&&<div className="tp-filter-pills">
-          <button type="button" className={'tp-filter-pill'+(!filterScope?' is-active':'')} onClick={()=>setFilterScope('')}>All scopes</button>
-          {presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(filterScope===k?' is-active':'')} onClick={()=>setFilterScope(filterScope===k?'':k)}>
-            {SCOPE_PART_LABELS[k]} <small>({rows.filter(r=>r.scopePart===k).length})</small>
-          </button>)}
+         <button type="button" className={'tp-filter-pill'+(!filterScope?' is-active':'')} onClick={()=>setFilterScope('')}>All scopes</button>
+         {presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(filterScope===k?' is-active':'')} onClick={()=>setFilterScope(filterScope===k?'':k)}>
+          {SCOPE_PART_LABELS[k]} <small>({rows.filter(r=>r.scopePart===k).length})</small>
+         </button>)}
         </div>}
         <input className="tp-filter-search" aria-label="Search BOQ rows" placeholder="Search point, description, annexure…" value={filterQuery} onChange={e=>setFilterQuery(e.target.value)}/>
-      </div>
-      {hasFilter&&<div className="tp-filter-summary">
+       </div>
+       {hasFilter&&<div className="tp-filter-summary">
         <span>Showing <b>{matchedRows.length}</b> of {rows.length} rows · Filtered subtotal <b>{money(filteredPaise)}</b></span>
         <button type="button" className="tp-source-link" onClick={()=>{setFilterSource('');setFilterScope('');setFilterQuery('');}}>Clear filters</button>
-      </div>}
-    </div>;
-  })()}
-  {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}
-  <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>
-  {duplicatePointCount>0&&<div className="tp-rounding">
-    <strong>{duplicatePointCount} rows share duplicate point numbers (common in multi-section government tenders). Keep all lines with distinct point numbers?</strong>
-    <Button secondary onClick={()=>setR(renumberDuplicatePoints(rows))}>Auto-number duplicate points (keep all lines)</Button>
-  </div>}
-  {pendingRounding>0&&<p>Checking the BOQ will reconcile {pendingRounding} rounded rates against the printed amounts.</p>}
-  {inspection.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Current BOQ amount differs from the printed subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Check the highlighted rows and source coverage.</Notice>}
-  <div className="tp-review-strip">
-    <span>Readable amounts <b>{money(draftAmount)}</b></span>
-    <span>Printed subtotal <b>{inspection.declaredTotal?money(Math.round(n(inspection.declaredTotal)*100)):'Check source'}</b></span>
-    <span>Missing or unreadable <b>{rows.filter(r=>!r.parent&&(!String(r.amount??'').trim()||!Number.isFinite(n(r.amount)))).length}</b></span>
-  </div>
-  <label className="np-check"><input type="checkbox" checked={onlyBlocked} onChange={e=>setOnlyBlocked(e.target.checked)}/> Show only lines needing correction</label>
-  {onlyBlocked&&!blocked&&<p role="status">No corrections outstanding. <Button secondary onClick={()=>setOnlyBlocked(false)}>Show all rows</Button></p>}
-  {onlyBlocked&&!blocked?null:!rows.length?<Notice>For an award letter, add the priced BOQ to the same draft. For an unreadable table, check column mapping. <Button secondary onClick={()=>reveal(sourcesRef)}>Manage files</Button></Notice>:
-  <div className={sidePage?"tp-compare":undefined}>
-  {sidePage&&<aside aria-label="Source comparison">
-    <header><strong>{sidePage.name} · Page {sidePage.page} · Point {sidePage.point || "?"}</strong>
-      <Button secondary onClick={()=>setSidePage(null)}>Close PDF</Button></header>
-    <iframe key={sidePage.url} title="Original tender page" src={sidePage.url+'#page='+sidePage.page+'&view=FitH'}/>
-  </aside>}
-  <div className="np-table-scroll"><table className="tp-essential-table"><thead><tr>{essentialColumns.map(([k,l])=><th key={k}>{l}</th>)}<th>Review</th></tr></thead><tbody>{rows.map((r,i)=>{
-   const errors=[...checks[i],...(review?.rows[i]?.errors||[])];
-   const q=filterQuery.trim().toLowerCase();
-   if(onlyBlocked&&!errors.length||filterSource&&!r.source?.startsWith(filterSource)||filterScope&&r.scopePart!==filterScope||(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q)))return null;
-   const update=(key,value)=>setR(rows.map((x,j)=>j===i?editDraft(x,key,value):x));
-   return <tr key={i}>{essentialColumns.map(([k])=><td key={k}>
-      {k==='point'&&<small className="tp-row-no">Row {i+1}</small>}{k==='description'?<textarea rows={3} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
-    <td>
-     <small className="tp-row-no">{r.annexure?`${r.annexure} · `:''}{r.source}</small>
-     {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span className="np-good">New {review.rows[i].create?.type}</span>:r.rateBasis==='PRINTED_AMOUNT'?<span className="np-good">Exact printed total</span>:<span className="np-good">Verified</span>}
-     {!String(r.uom||'').trim()&&<div className="tp-evidence"><small>Quick UOM</small><div>{['NOS','SQM','CUM','MTR','KG','JOB','LOT','SET'].map(u=><button type="button" key={u} onClick={()=>update('uom',u)}>{u}</button>)}</div></div>}
-     {checks[i].includes('Reconcile quantity, rate and amount')&&(()=>{const qn=n(r.quantity),rn=n(r.rate),an=n(r.amount);const qr=Number.isFinite(qn)&&Number.isFinite(rn)?linePaise(qn,rn):NaN;return <div className="tp-evidence"><small>1-click price match</small><div>{Number.isFinite(an)&&<button type="button" onClick={()=>setR(rows.map((x,j)=>j===i?reconcileRowToPrintedAmount(x):x))}>Keep printed ₹{r.amount}</button>}{Number.isFinite(qr)&&<button type="button" onClick={()=>setR(rows.map((x,j)=>j===i?reconcileRowToQtyTimesRate(x):x))}>Use Qty×Rate {money(qr)}</button>}</div></div>;})()}
-     {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>viewSource(r)}>Open source page</button>}
-     {r.scanConflict&&<div className="tp-evidence">
-       {r.visionNote&&<p>Groq reading · {r.visionNote}</p>}
-       {Object.entries(r.scanChoices||{}).map(([field,values])=><div key={field}>
-         <small>Scanned {field}</small>
-         {values.map(v=><button type="button" key={v} aria-pressed={r[field]===v} onClick={()=>update(field,v)}>{v}</button>)}
-       </div>)}
-       <label><input type="checkbox" checked={!!r.scanVerified} onChange={e=>update('scanVerified',e.target.checked)}/> Values checked against PDF</label>
+       </div>}
+      </div>;
+     })()}
+     {!rows.length?<Notice>No priced BOQ rows were found in the uploaded file. Add the priced BOQ schedule via Manage files.</Notice>:
+     <div className={sidePage?'tp-compare':undefined}>
+      {sidePage&&<aside aria-label="Source comparison">
+       <header><strong>{sidePage.name} · Page {sidePage.page} · Point {sidePage.point||'?'}</strong>
+        <Button secondary onClick={()=>setSidePage(null)}>Close PDF</Button></header>
+       <iframe key={sidePage.url} title="Original tender page" src={sidePage.url+'#page='+sidePage.page+'&view=FitH'}/>
+      </aside>}
+      <div className="np-table-scroll"><table className="tp-essential-table"><thead><tr>{essentialColumns.map(([k,l])=><th key={k}>{l}</th>)}<th>Details</th></tr></thead><tbody>{rows.map((r,i)=>{
+       const errors=[...checks[i],...(review?.rows[i]?.errors||[])];
+       const q=filterQuery.trim().toLowerCase();
+       if(filterSource&&!r.source?.startsWith(filterSource)||filterScope&&r.scopePart!==filterScope||(q&&!`${r.point||''} ${r.description||''} ${r.annexure||''} ${r.source||''}`.toLowerCase().includes(q)))return null;
+       const update=(key,value)=>setR(rows.map((x,j)=>j===i?editDraft(x,key,value):x));
+       return <tr key={i}>{essentialColumns.map(([k])=><td key={k}>
+        {k==='point'&&<small className="tp-row-no">Row {i+1}</small>}{k==='description'?<textarea rows={2} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
+        <td>
+         <small className="tp-row-no">{r.annexure?`${r.annexure} · `:''}{r.source}</small>
+         {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span className="np-good">Auto-create {review.rows[i].create?.type}</span>:<span className="np-good">Ready</span>}
+         {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>compare(r)}>View PDF page</button>}
+         <LineDetails>{()=><>
+          {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
+          <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
+          {!r.parent&&<Input label="Annexure (optional)" aria-label={'annexure row '+(i+1)} value={r.annexure} placeholder="e.g. Annexure-IV" onChange={v=>update('annexure',v)}/>}
+          {!r.parent&&<Field label="Scope part (optional)"><select aria-label={'scope part row '+(i+1)} value={r.scopePart||''} onChange={e=>update('scopePart',e.target.value)}><option value="">Not tagged</option>{Object.entries(SCOPE_PART_LABELS).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></Field>}
+          {!r.parent&&<Field label="Execution mode"><select aria-label={'execution mode row '+(i+1)} value={r.executionMode||'IN_HOUSE'} onChange={e=>update('executionMode',e.target.value)}><option value="IN_HOUSE">In-House (Own raw materials)</option><option value="SUBCONTRACT">Subcontract (Vendor PO)</option><option value="MIXED">Mixed (Own + Vendor PO)</option></select></Field>}
+          {columns.filter(([k])=>['sku','hsnSac','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
+          {r.roundedRate&&<p>Exact printed amount preserved (effective rate {r.roundedRate})</p>}
+          <div className="np-row">
+           <Button secondary disabled={rows.length>=1000} onClick={()=>setR(duplicateRowAt(rows,i))}>Duplicate row</Button>
+           <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
+          </div>
+         </>}</LineDetails>
+        </td></tr>;
+      })}</tbody></table></div>
      </div>}
-     {r.referenceCheck&&r.referenceHint&&<p className="np-warning">{r.referenceHint}</p>}
-     {r.referenceCheck&&!r.pointVerified&&suggestedSubItemPoint(r)&&<button type="button" className="tp-source-link" onClick={()=>setR(rows.map((x,j)=>j===i?{...x,point:suggestedSubItemPoint(x),pointVerified:true}:x))}>Use {suggestedSubItemPoint(r)} &amp; verify</button>}
-     {r.referenceCheck&&<label className="tp-evidence"><input type="checkbox" checked={!!r.pointVerified} onChange={e=>update('pointVerified',e.target.checked)}/> Sub-item checked against PDF</label>}
-     {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>compare(r)}>Compare here</button>}
-     {r.otherPoint&&checks[i].some(x=>x.startsWith('Duplicate point'))&&<small className="tp-row-no">Other scan reading · {r.otherPoint}</small>}
-     {r.scanSuggestion&&<button type="button" className="tp-source-link" onClick={()=>update(r.scanSuggestion.field,r.scanSuggestion.value)}>Use {r.scanSuggestion.field} {r.scanSuggestion.value} after checking PDF</button>}
-     {errors.length>0&&!r.amount&&!r.rate&&<button type="button" className="tp-source-link" onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove non-BOQ heading row</button>}
-     <LineDetails>{()=><>
-      {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
-      <Field label="Kind"><select aria-label={'kind row '+(i+1)} value={r.kind} onChange={e=>update('kind',e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select></Field>
-      {!r.parent&&<Input label="Annexure (optional)" aria-label={'annexure row '+(i+1)} value={r.annexure} placeholder="e.g. Annexure-IV" onChange={v=>update('annexure',v)}/>}
-      {!r.parent&&<Field label="Scope part (optional)"><select aria-label={'scope part row '+(i+1)} value={r.scopePart||''} onChange={e=>update('scopePart',e.target.value)}><option value="">Not tagged</option>{Object.entries(SCOPE_PART_LABELS).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></Field>}
-      {!r.parent&&<Field label="Execution mode"><select aria-label={'execution mode row '+(i+1)} value={r.executionMode||'IN_HOUSE'} onChange={e=>update('executionMode',e.target.value)}><option value="IN_HOUSE">In-House (Own raw materials)</option><option value="SUBCONTRACT">Subcontract (Vendor PO)</option><option value="MIXED">Mixed (Own + Vendor PO)</option></select></Field>}
-      {columns.filter(([k])=>['sku','hsnSac','gst','parent','source'].includes(k)).map(([k,l])=><Input key={k} label={l} aria-label={k+' row '+(i+1)} value={r[k]} onChange={v=>update(k,v)}/>)}
-      {r.issues?.length>0&&<details><summary>Source checks</summary><p>{r.issues.join(' ')}</p>{r.ocrAlternatives&&<p>Other OCR reading: {r.ocrAlternatives.filter(Boolean).join(' | ')}</p>}</details>}
-      {r.roundedRate&&<p>Effective rate from printed amount · {r.roundedRate}</p>}
-      <div className="np-row">
-       <Button secondary disabled={rows.length>=1000} onClick={()=>setR(duplicateRowAt(rows,i))}>Duplicate row</Button>
-       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
-      </div>
-     </>}</LineDetails>
-    </td></tr>;
-  })}</tbody></table></div></div>}
-  <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>
-  {review?.ready?<Button onClick={()=>reveal(decisionRef)}>Go to final review</Button>:
-    <Button disabled={busy||!rows.length} onClick={()=>validate()}>Validate BOQ and master identities</Button>}
- </div>}
- </fieldset>{!inspection&&error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
+     <details className="np-map"><summary>GST rounding settings</summary>
+      <Field label="GST rounding basis"><select value={taxMethod} onChange={e=>{const nextM=e.target.value;setTaxMethod(nextM);scheduleReview(rows,nextM);}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field>
+     </details>
+    </>}
+
+    {previewTab==='materials'&&<PreviewMaterialPlan
+     state={aiMaterialPlan}
+     busy={busy}
+     onRegenerate={()=>void fetchAiMaterialPlan(rows)}
+     onChangeMode={(code,mode)=>setAiMaterialPlan(prev=>({...prev,suggestions:prev.suggestions.map(s=>s.code===code?{...s,executionMode:mode}:s)}))}
+     onRemoveMaterial={(code,matIdx)=>setAiMaterialPlan(prev=>({...prev,suggestions:prev.suggestions.map(s=>s.code===code?{...s,materials:(s.materials||[]).filter((_,idx)=>idx!==matIdx)}:s)}))}
+    />}
+
+    {previewTab==='terms'&&<>
+     <div className="np-head-small">
+      <div><h2>Terms &amp; Conditions Filter</h2><p>Commercial, Payment, LD, BG/PBG, Delivery, Warranty, and GST clauses extracted separately from each uploaded PDF.</p></div>
+     </div>
+     <TermsAndConditionsPanel terms={termsList} sources={inspection.sources||[]} onOpenPage={viewSource}/>
+    </>}
+   </div>}
+
+   {inspection&&<section className="np-panel tp-final-bar" aria-label="Create project action">
+    <div className="tp-final-summary">
+     <strong>{header.name||'New Tender Project'}</strong>
+     <div className="tp-final-meta">
+      {review&&<span>BOQ Subtotal <b>{money(review.total)}</b></span>}
+      {review?.taxComplete&&<span>GST <b>{money(review.taxTotal)}</b></span>}
+      {review?.taxComplete&&<span>Grand Total <b>{money(review.total+review.taxTotal)}</b></span>}
+      <span><b>{rows.length}</b> BOQ lines</span>
+      {aiMaterialPlan.status==='loading'?<span className="tp-final-ai">Generating AI raw materials…</span>:aiMaterialCount>0?<span className="tp-final-ai"><b>{aiMaterialCount}</b> AI raw materials included</span>:null}
+      {termsList.length>0&&<span><b>{termsList.length}</b> T&amp;C clauses saved</span>}
+     </div>
+     {review&&(review.newCount>0||review.newUoms?.length>0||review.newTaxes?.length>0)&&<small>
+      Auto-creates {[
+       review.newCount>0&&review.newCount+' BOQ item master'+(review.newCount===1?'':'s'),
+       review.newUoms?.length&&review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s'),
+       review.newTaxes?.length&&review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s'),
+      ].filter(Boolean).join(', ')} on creation.
+     </small>}
+     {error&&<Notice error>{error}</Notice>}
+     {blocked>0&&<Notice error>{blocked} edited BOQ {blocked===1?'row needs':'rows need'} a valid number or description.</Notice>}
+    </div>
+    <Button disabled={!canCreate} onClick={create}>
+     <CheckCircle2 size={18}/>
+     {reviewBusy||!review?'Preparing totals…':busy?'Creating project…':'Create project'}
+    </Button>
+   </section>}
+  </fieldset>
+  {!inspection&&error&&<Notice error>{error}</Notice>}
+  {busy&&progress===null&&!inspection&&<p role="status">Processing…</p>}
+ </div>;
 }
 
 const docKinds=['ANNEXURE','AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
@@ -802,10 +889,11 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  <div className="np-head"><div><div className="np-kicker">{p.number}</div><h1>{p.name}</h1><p>{p.clientName} · {p.site||'Site not specified'} · BOQ rev {p.revision}</p><Status status={p.status}/></div>{can('projects.export')&&<div className="flex flex-wrap gap-2"><Button secondary onClick={()=>download('/projects/'+id+'/report',p.number+'.xlsx').catch(e=>setActionError(err(e)))}><Download size={17}/> Export XLSX</Button><Button secondary onClick={()=>download('/projects/'+id+'/report.pdf',p.number+'-summary.pdf').catch(e=>setActionError(err(e)))}><Download size={17}/> PDF summary</Button></div>}</div>
  <div className="np-metrics">{Number.isSafeInteger(p.awardValue)&&<Metric label="Award / PO contract value" value={money(p.awardValue)} detail={[awardBasisLabel(p.awardTaxBasis),unattached?'Unattached annexure scope '+money(unattached):null].filter(Boolean).join(' · ')||'Full awarded contract'}/>}<Metric label="Contract BOQ" value={money(p.contractValue)} detail={p.taxComplete?"GST "+money(p.contractTax)+" · total "+money(p.contractValue+p.contractTax):p.points.length+" points · GST not fully supplied"}/>{boqGrand!==null&&<Metric label="BOQ total (incl. GST)" value={money(boqGrand)} detail={'Basic '+money(p.contractValue)+' + GST '+money(p.contractTax)}/>}<Metric label="Executed value" value={money(executed)} detail={p.contractValue?(executed/p.contractValue*100).toFixed(1)+'% of BOQ':'—'}/>{!viewer&&<Metric label="Actual project cost" value={money(actual)} detail={'Budget '+money(budget)+(budget?' · '+(actual*100/budget).toFixed(1)+'% used':'')}/>}{!viewer&&fin&&<Metric label="Vendor PO commitments" value={money(fin.poCommittedTotal)} detail={`Service ${money(fin.poServiceTotal)} · Material ${money(fin.poMaterialTotal)}`}/>}<Metric label="Completion" value={metrics.completion}/><Metric label="Billing vs BOQ" value={metrics.billing}/><Metric label="Net billed" value={money(p.totalBilled)} detail={'Discount '+money(p.totalDiscount)}/>{!viewer&&<><Metric label="Margin on billed value" value={money(p.totalBilled-actual)} detail={fin?.grossMarginPct!==null&&fin?.grossMarginPct!==undefined?`Gross margin ${fin.grossMarginPct}%`:'Net billed minus actual cost'}/><Metric label="Material issued" value={metrics.materials} detail="Average fulfilment per planned material line"/><Metric label="Materials fulfilled" value={issuedCount+' / '+plannedCount} detail="Points with planned quantities"/><Metric label="Cash paid" value={money(p.cashOut+data.vendorCash)} detail="Tracked + posted vendor allocations"/><Metric label="Cash received (tracked)" value={money(p.cashIn)} detail={p.completionDate?'Completion '+date(p.completionDate):'No completion date'}/></>}</div>
  <div className="np-panel"><h2>Contract details</h2><div className="np-fields"><Metric label="Tender" value={p.tenderNo||"—"}/><Metric label="Award" value={p.awardNo||"—"}/><Metric label="PO" value={p.poNo||"—"}/><Metric label="Schedule" value={p.schedule||"—"}/><Metric label="Award date" value={date(p.awardDate)}/><Metric label="Completion date" value={date(p.completionDate)}/></div>{scopeParts&&<div className="tp-scope-panel" aria-label="Contract scope breakdown"><div className="tp-scope-head"><strong>Contract scope breakdown</strong><small>Traced from this project&apos;s award &amp; BOQ schedules</small></div><div className="tp-scope-grid">{scopeParts.map(s=><div key={s.part} className={'tp-scope-card tp-scope-'+s.part.toLowerCase()}><span className="tp-scope-badge">{s.label}</span>{s.awardPaise>0&&<strong>{money(s.awardPaise)}</strong>}{s.boqCount>0&&<div className="tp-scope-sub">{s.awardPaise>0?'BOQ attached: ':''}<b>{money(s.boqBasicPaise)}</b> · {s.boqCount} {s.boqCount===1?'line':'lines'}</div>}{!s.boqCount&&s.awardPaise>0&&<div className="tp-scope-sub">Awarded scope · BOQ not attached yet</div>}{s.annexures?.length>0&&<small>{s.annexures.join(', ')}</small>}</div>)}</div></div>}{p.awardBreakdown?.length>0&&<div className="np-fields">{p.awardBreakdown.map((item,idx)=><Metric key={idx} label={item.label} value={money(item.amount)} detail={[item.annexure,item.source&&item.source!==item.label?item.source:null,awardBasisLabel(p.awardTaxBasis)].filter(Boolean).join(' · ')}/>)}</div>}</div>
- <div className="np-tabs" role="tablist">{[['boq','BOQ & materials'],...(!viewer?[['profit','Profit & costing']]:[]),['docs','Documents'],['actions','Actions'],...(can('purchase.read')?[['purchases','Purchase orders']]:[]),['activity','Activity & approvals'],['money','Money flow'],...(!viewer?[['trail','Handovers & mail']]:[])].filter(([k])=>!viewer||['boq','docs'].includes(k)).map(([k,l])=><button type="button" role="tab" aria-selected={tab===k} key={k} onClick={()=>setTab(k)}>{l}</button>)}</div>
+ <div className="np-tabs" role="tablist">{[['boq','BOQ & materials'],...(p.termsAndConditions?.length||!viewer?[['terms','Terms & Conditions'+(p.termsAndConditions?.length?` (${p.termsAndConditions.length})`:'')]]:[]),...(!viewer?[['profit','Profit & costing']]:[]),['docs','Documents'],['actions','Actions'],...(can('purchase.read')?[['purchases','Purchase orders']]:[]),['activity','Activity & approvals'],['money','Money flow'],...(!viewer?[['trail','Handovers & mail']]:[])].filter(([k])=>!viewer||['boq','terms','docs'].includes(k)).map(([k,l])=><button type="button" role="tab" aria-selected={tab===k} key={k} onClick={()=>setTab(k)}>{l}</button>)}</div>
  {actionError&&<Notice error>{actionError}</Notice>}{closed&&<Notice>Project is closed. All entries and documents are read-only.</Notice>}
  {!viewer&&pendingDocuments(p.status,data.docs).length>0&&<Notice>Awaiting approval before the next stage · {pendingDocuments(p.status,data.docs).map(display).join(' · ')}</Notice>}
  {tab==='boq'&&<div className="np-panel"><div className="np-head-small"><div><h2>BOQ points</h2><p>Filter by uploaded Annexure PDF or scope part, manage raw material takeoffs (Groq AI / Store), and raise vendor POs.</p></div>{!viewer&&!closed&&can('projects.update')&&<Button secondary onClick={()=>setTab('docs')}><FileText size={15}/> Upload / view Annexure PDFs</Button>}</div>{!viewer&&!closed&&can('projects.update')&&<AiMaterialTakeoff projectId={id} points={p.points} status={p.status} onApplied={refresh}/>}<div className="tp-filter-bar" aria-label="Filter BOQ by annexure and scope">{annexSummary.length>0&&<div className="tp-filter-row"><div className="tp-filter-pills"><button type="button" className={'tp-filter-pill'+(!boqAnnex?' is-active':'')} onClick={()=>setBoqAnnex('')}>All annexures <small>({allPoints.length})</small></button>{annexSummary.map(g=><button type="button" key={g.key} className={'tp-filter-pill'+(boqAnnex===g.key?' is-active':'')} onClick={()=>setBoqAnnex(boqAnnex===g.key?'':g.key)}>{g.label} <small>({g.count} · {money(g.boqBasicPaise)})</small></button>)}</div>{activeAnnexObj?.docId&&<Button secondary onClick={()=>download('/projects/'+id+'/documents/'+activeAnnexObj.docId+'/download',activeAnnexObj.docName||activeAnnexObj.label+'.pdf').catch(e=>setActionError(err(e)))}><Download size={14}/> {activeAnnexObj.label} PDF</Button>}</div>}<div className="tp-filter-row">{presentScopes.length>0&&<div className="tp-filter-pills"><button type="button" className={'tp-filter-pill'+(!boqScope?' is-active':'')} onClick={()=>setBoqScope('')}>All scopes</button>{presentScopes.map(k=><button type="button" key={k} className={'tp-filter-pill'+(boqScope===k?' is-active':'')} onClick={()=>setBoqScope(boqScope===k?'':k)}>{SCOPE_PART_LABELS[k]} <small>({allPoints.filter(x=>x.scopePart===k).length})</small></button>)}</div>}<input className="tp-filter-search" aria-label="Search BOQ points" placeholder="Search point, description, SKU, annexure…" value={boqQuery} onChange={e=>setBoqQuery(e.target.value)}/></div>{hasBoqFilter&&<div className="tp-filter-summary"><span>Showing <b>{filteredPoints.length}</b> of {allPoints.length} lines · BOQ basic <b>{money(filtBasic)}</b>{filtTax>0?<> · GST <b>{money(filtTax)}</b> · Total <b>{money(filtBasic+filtTax)}</b></>:null} · Executed <b>{money(filtExec)}</b>{!viewer?<> · Cost <b>{money(filtCost)}</b></>:null}</span><button type="button" className="tp-source-link" onClick={()=>{setBoqAnnex('');setBoqScope('');setBoqQuery('');}}>Clear filters</button></div>}</div><div className="np-table-scroll"><table><thead><tr><th>Point / activity</th><th>Master SKU</th><th>BOQ qty</th><th>Unit</th><th>Rate</th><th>BOQ value</th><th>Executed / billed</th><th>Executed value</th>{!viewer&&<th>Budget / actual</th>}</tr></thead><tbody>{filteredPoints.map(x=>{const ax=resolvePointAnnexure(x,docsList,p.sourceName||'');return <tr key={x._id}><td><div className="np-row" style={{justifyContent:'flex-start',gap:7}}><strong>{x.code}</strong>{(annexSummary.length>1||x.annexure)&&<span className="tp-annex-badge">{ax.label}</span>}{x.scopePart&&<span className={'tp-scope-badge tp-scope-'+x.scopePart.toLowerCase()}>{SCOPE_PART_LABELS[x.scopePart]||x.scopePart}</span>}{!viewer&&<span className={'np-status np-'+String(x.executionMode||'IN_HOUSE').toLowerCase()}>{modeLabel(x.executionMode)}</span>}</div><p>{x.description}</p><small>{x.source}{!viewer&&x.preferredVendor?` · Vendor: ${x.preferredVendor}`:''}</small>{(x.materials||[]).length?<details><summary><Package size={14}/> {(x.materials||[]).length} material lines</summary>{(x.materials||[]).map(m=><p key={m.item}><b>{m.sku}</b> {m.name}: {qty(m.issued)} / {qty(m.planned)} {m.uom}{m.approvedLimit>m.planned?' · approved limit '+qty(m.approvedLimit):''}</p>)}</details>:<small style={{display:'block'}}>No approved material takeoff</small>}{!viewer&&!closed&&can('purchase.create')&&<div className="np-point-actions"><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/service-orders/new?project=${id}&point=${x._id}`}>Service PO</Link><Link className="np-btn np-btn-secondary np-btn-sm" to={`/purchase/orders/new?project=${id}&point=${x._id}`}>Material PO</Link></div>}</td><td>{x.sku}{x.hsnSac&&<small className="tp-row-no">HSN {x.hsnSac}</small>}</td><td>{qty(x.quantity)}</td><td>{x.uom}</td><td>{money(x.rate*100)}</td><td>{money(x.amount)}</td><td>{qty(x.executed)} / {qty(x.billed)}</td><td>{money(linePaise(x.executed,x.rate))}</td>{!viewer&&<td>{money(x.budget)} / {money(x.materialCost+x.expenses)}</td>}</tr>;})}</tbody></table>{!filteredPoints.length&&<p style={{color:'var(--np-muted)',padding:'14px 4px'}}>No BOQ points match the selected annexure/scope filter.</p>}</div></div>}
+ {tab==='terms'&&<div className="np-panel"><div className="np-head-small"><div><h2><Scale size={19}/> Terms &amp; Conditions</h2><p>Filter extracted commercial, Payment, LD, BG/PBG, Delivery, Warranty, and GST clauses by uploaded PDF and topic.</p></div></div><TermsAndConditionsPanel terms={p.termsAndConditions||[]}/></div>}
  {tab==='profit'&&!viewer&&<ProjectProfitPanel id={id} fin={fin} docs={docsList} sourceName={p.sourceName||''} closed={closed} canCreatePo={can('purchase.create')}/>}
  {tab==='purchases'&&<div className="np-panel"><div className="np-head-small"><div><h2>Project purchase orders</h2><p>Vendor commitments, receipts and billing status. Actual costs remain based on stock issues and approved expenses.</p></div>{!closed&&can('purchase.create')&&<div className="flex flex-wrap gap-2"><Link className="np-btn np-btn-primary" to={'/purchase/orders/new?project='+id}>New material PO</Link><Link className="np-btn np-btn-secondary" to={'/purchase/service-orders/new?project='+id}>New service PO</Link></div>}</div>{data.purchaseTruncated&&<Notice>Showing the latest 500 orders. Use the purchase register for older orders.</Notice>}<div className="np-table-scroll"><table><thead><tr><th>PO / supplier</th><th>BOQ point</th><th>Type</th><th>Status</th><th>Receipt</th><th>Billing</th><th>Total incl. tax</th></tr></thead><tbody>{(data.purchaseOrders||[]).map(po=><tr key={po._id}><td><Link to={'/purchase/orders/'+po._id}>{po.number}</Link><p>{po.supplier?.name}</p></td><td>{po.projectPointCode||'Project-wide'}</td><td>{po.poType}</td><td><Status status={po.status}/></td><td>{display(po.receiptStatus)}</td><td>{display(po.billingStatus)}</td><td>{money(Math.round(po.grandTotal*100))}</td></tr>)}</tbody></table></div>{!data.purchaseOrders?.length&&<p>No linked vendor purchase orders yet.</p>}{data.pendingPurchaseBills?.length>0&&<Notice>{data.pendingPurchaseBills.length} posted vendor bill(s) await project expense allocation/approval. Supplier payments are already pulled from Accounts; book the approved expense once using its existing bill.</Notice>}</div>}
  {tab==='docs'&&<Documents id={id} docs={data.docs} canManage={data.canManage} closed={closed} run={run}/>}

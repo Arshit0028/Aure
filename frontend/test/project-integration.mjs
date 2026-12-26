@@ -165,18 +165,21 @@ try{
  const tenderFile=(name,buffer)=>({name,buffer,mimeType:'text/csv'});
  await importPage.locator('input[type=file]').setInputFiles([
    tenderFile('Schedule-SSD-1001.csv',scheduleCsv),
-   tenderFile('Award-SSD-1001.csv',Buffer.from('Letter of Award\nTerms and conditions')),
+   tenderFile('Award-SSD-1001.csv',Buffer.from('Letter of Award\nTerms and conditions\n1. Payment Terms: 90% payment within 30 days of RA bill submission.\n2. Liquidated Damages: 0.5% per week subject to max 5% of contract value.')),
    tenderFile('Award-SSD-1002.csv',Buffer.from('Letter of Award\nOther contract'))]);
  await importPage.getByRole('button',{name:'Use SSD-1001'}).click();
- const decision=importPage.getByRole('region',{name:'Project checks'});
- await decision.getByRole('heading',{name:'Ready for final review'}).waitFor({timeout:20000});
- assert.match(await decision.innerText(),/1 award pages?/);
- assert.match(await decision.innerText(),/printed amounts on 1 lines?/);
- const lock=decision.getByRole('button',{name:'Create project & lock BOQ'});
- assert.equal(await lock.isDisabled(),true);
- await decision.getByRole('checkbox').check();
+ const actionBar=importPage.getByRole('region',{name:'Create project action'});
+ const createBtn=actionBar.getByRole('button',{name:'Create project'});
+ await createBtn.waitFor({timeout:20000});
+ // Zero manual review checkboxes required before creating project.
+ assert.equal(await actionBar.getByRole('checkbox').count(),0);
+ // Verify extracted Terms & Conditions filter tab works in preview.
+ await importPage.getByRole('tab',{name:/Terms & Conditions/}).click();
+ await importPage.getByRole('region',{name:'Terms and Conditions filter'}).or(importPage.locator('.tp-tc-panel')).waitFor({timeout:10000});
+ assert.match(await importPage.locator('.tp-tc-panel').innerText(),/Payment Terms/);
+ assert.match(await importPage.locator('.tp-tc-panel').innerText(),/LD & Penalties/);
  const saving=importPage.waitForResponse(r=>r.url().endsWith('/api/projects')&&r.request().method()==='POST');
- await lock.click();
+ await createBtn.click();
  const saved=await saving;
  assert.equal(saved.status(),201);
  const createdProject=(await saved.json()).data;
@@ -188,11 +191,12 @@ try{
  assert.equal(createdProject.sourceReview.coverage.length,2);
  assert.ok(createdProject.sourceReview.coverage[1].reason.includes('Award reference'));
  assert.ok(!createdProject.sourceName.includes('1002'));
+ assert.ok(Array.isArray(createdProject.termsAndConditions)&&createdProject.termsAndConditions.some(t=>t.category==='PAYMENT'));
  await importPage.waitForURL('**/projects/'+createdProject._id);
- console.log('Separated mixed tender, automatic rounded price and master review, signed reference coverage and single-confirmation lock passed.');
+ console.log('Separated mixed tender, automatic rounded price and master review, T&C filter, and 1-click Create project passed.');
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
- await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
+ await m.p.getByRole('heading',{name:/BOQ & Pricing · 3 lines/}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  const preview=m.p.getByTestId('project-preview');
  await preview.waitFor({timeout:30000});
  assert.match(await preview.innerText(),/schedule.xlsx/i);
@@ -201,7 +205,7 @@ try{
  await preview.getByRole('heading',{name:'Preview only'}).waitFor();
  await preview.getByRole('button',{name:'Manage files'}).click();
  await m.p.getByRole('button',{name:'Add files'}).waitFor();
- await preview.getByRole('button',{name:'Review BOQ'}).click();
+ await preview.getByRole('button',{name:'Preview BOQ'}).click();
  assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  await m.p.locator('.tp-row-details summary').first().click();await m.p.getByLabel('sku row 1',{exact:true}).waitFor();assert.equal(await m.p.locator('.tp-essential-table thead th').count(),7);
  const rows=inspection.rows;

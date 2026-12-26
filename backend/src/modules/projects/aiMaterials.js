@@ -383,30 +383,7 @@ export async function suggestRawMaterials({ plant, points, fetchImpl = fetch }) 
   };
 }
 
-/**
- * Atomically applies reviewed raw material plans & execution modes to a National Project:
- * - Auto-creates / reactivates missing UOMs in Unit Master
- * - Auto-creates missing raw materials in National Item Master (type: RAW)
- * - Updates point executionMode / preferredVendor / subcontractBudget
- * - During TENDERING / AWARDED (or for approvers/admins), activates material takeoff directly;
- *   during live execution for non-approvers, queues PENDING MATERIAL_PLAN approval requests.
- */
-export async function applyProjectMaterialPlans({ plant, projectId, plans, actor, session }) {
-  if (!mongoose.isValidObjectId(String(projectId))) throw badRequest('Project is invalid.');
-  const p = await Project.findOne({ _id: projectId, plant }).session(session);
-  if (!p) throw notFound('Project not found in the working plant.');
-  if (p.status === 'CLOSED') throw conflict('Closed project is locked.');
-
-  const permit = key => actor.permissionSet?.has(key) || actor.permissionSet?.has('*');
-  if (!permit('projects.update')) throw forbidden('Missing projects.update.');
-  const isAdmin = permit('admin.update');
-  const isProjectManager = isAdmin || same(p.manager, actor._id);
-  const canAutoApprove = isAdmin || permit('projects.approve') || ['TENDERING', 'AWARDED'].includes(p.status);
-
-  if (!Array.isArray(plans) || !plans.length || plans.length > 100) {
-    throw badRequest('Provide 1 to 100 BOQ point material plans to apply.');
-  }
-
+async function createMaterialResolvers({ plant, actor, session }) {
   const uomCache = new Map();
   const createdUoms = [];
   async function resolveUom(rawCode) {
@@ -475,6 +452,108 @@ export async function applyProjectMaterialPlans({ plant, projectId, plans, actor
     itemCache.set(cacheKey, res);
     return res;
   }
+
+  return { resolveUom, resolveMaterialItem, createdUoms, createdItems };
+}
+
+/**
+ * Atomically persists initial AI-generated raw material plans & execution modes
+ * inside the same transaction as project creation (one-click import).
+ */
+export async function applyInitialMaterialPlans({ plant, project: p, plans, actor, session }) {
+  if (!Array.isArray(plans) || !plans.length) {
+    return { updatedPoints: 0, addedMaterials: 0, createdUoms: [], createdItems: [] };
+  }
+  const { resolveMaterialItem, createdUoms, createdItems } = await createMaterialResolvers({ plant, actor, session });
+  const byCode = new Map();
+  for (const pt of p.points || []) {
+    const key = identity(pt.code);
+    if (key && !byCode.has(key)) byCode.set(key, pt);
+  }
+
+  let updatedPoints = 0;
+  let addedMaterials = 0;
+
+  for (const plan of plans.slice(0, 120)) {
+    if (!plan || typeof plan !== 'object') continue;
+    const pt = (plan.pointId && mongoose.isValidObjectId(String(plan.pointId)) ? p.points.id(plan.pointId) : null)
+      || byCode.get(identity(plan.code || plan.point));
+    if (!pt) continue;
+
+    let pointTouched = false;
+    const rawMode = identity(plan.executionMode || plan.recommendedMode || '');
+    if (['IN_HOUSE', 'SUBCONTRACT', 'MIXED'].includes(rawMode) && pt.executionMode !== rawMode) {
+      pt.executionMode = rawMode;
+      pointTouched = true;
+    }
+    if (typeof plan.preferredVendor === 'string' && plan.preferredVendor.trim()) {
+      pt.preferredVendor = text(plan.preferredVendor, 'Preferred vendor', 180, false);
+      pointTouched = true;
+    }
+
+    for (const mat of Array.isArray(plan.materials) ? plan.materials.slice(0, 12) : []) {
+      const cleanName = String(mat?.name || '').replace(/\s+/g, ' ').trim();
+      const rawUom = unit(mat?.uom || '');
+      const rawQty = Number(String(mat?.quantity ?? '').replace(/,/g, ''));
+      if (!cleanName || !rawUom || rawUom.length > 30 || !Number.isFinite(rawQty) || rawQty <= 0 || rawQty > 1e9) continue;
+      const qty = Number(rawQty.toFixed(3));
+      if (!(qty > 0)) continue;
+      const basis = String(mat?.basis || 'AI raw material takeoff (on project import)').replace(/\s+/g, ' ').trim().slice(0, 500);
+      const resolved = await resolveMaterialItem({ itemId: mat.itemId, name: cleanName, uomCode: rawUom });
+      if (pt.materials.some(m => same(m.item, resolved._id))) continue;
+
+      const reqKey = 'AI-INIT-' + digest([String(p._id), String(pt._id), String(resolved._id), qty]).slice(0, 24);
+      pt.materials.push({ item: resolved._id, sku: resolved.sku, name: resolved.name, uom: resolved.uomCode, planned: qty, source: basis });
+      await Event.create([{
+        plant,
+        project: p._id,
+        point: pt._id,
+        kind: 'MATERIAL_PLAN',
+        status: 'APPROVED',
+        requestKey: reqKey,
+        createdBy: actor._id,
+        decidedBy: actor._id,
+        decidedAt: new Date(),
+        description: `AI material takeoff applied on import: ${resolved.name} (${qty} ${resolved.uomCode})`,
+        data: { item: resolved._id, sku: resolved.sku, name: resolved.name, uom: resolved.uomCode, planned: qty, source: basis, aiAssisted: true },
+      }], { session });
+      addedMaterials++;
+      pointTouched = true;
+    }
+    if (pointTouched) updatedPoints++;
+  }
+
+  if (updatedPoints > 0) {
+    await p.save({ session });
+  }
+  return { updatedPoints, addedMaterials, createdUoms, createdItems };
+}
+
+/**
+ * Atomically applies reviewed raw material plans & execution modes to a National Project:
+ * - Auto-creates / reactivates missing UOMs in Unit Master
+ * - Auto-creates missing raw materials in National Item Master (type: RAW)
+ * - Updates point executionMode / preferredVendor / subcontractBudget
+ * - During TENDERING / AWARDED (or for approvers/admins), activates material takeoff directly;
+ *   during live execution for non-approvers, queues PENDING MATERIAL_PLAN approval requests.
+ */
+export async function applyProjectMaterialPlans({ plant, projectId, plans, actor, session }) {
+  if (!mongoose.isValidObjectId(String(projectId))) throw badRequest('Project is invalid.');
+  const p = await Project.findOne({ _id: projectId, plant }).session(session);
+  if (!p) throw notFound('Project not found in the working plant.');
+  if (p.status === 'CLOSED') throw conflict('Closed project is locked.');
+
+  const permit = key => actor.permissionSet?.has(key) || actor.permissionSet?.has('*');
+  if (!permit('projects.update')) throw forbidden('Missing projects.update.');
+  const isAdmin = permit('admin.update');
+  const isProjectManager = isAdmin || same(p.manager, actor._id);
+  const canAutoApprove = isAdmin || permit('projects.approve') || ['TENDERING', 'AWARDED'].includes(p.status);
+
+  if (!Array.isArray(plans) || !plans.length || plans.length > 100) {
+    throw badRequest('Provide 1 to 100 BOQ point material plans to apply.');
+  }
+
+  const { resolveMaterialItem, createdUoms, createdItems } = await createMaterialResolvers({ plant, actor, session });
 
   let updatedPoints = 0;
   let addedMaterials = 0;
