@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Factory, Save, Check, X, Trash2, Plus } from "lucide-react";
+import { Factory, Fingerprint, Download, Save, Check, X, Trash2, Plus } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -14,6 +14,19 @@ const err = (e) => e?.response?.data?.error?.message || e?.message || "That did 
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const Pill = ({ s }) => <span className={`hr-pill hr-pill--${String(s).toLowerCase()}`}>{String(s).replace("_", " ").toLowerCase()}</span>;
 const STATUSES = [["PRESENT", "Present"], ["ABSENT", "Absent"], ["HALF_DAY", "Half day"], ["ON_DUTY", "On duty"], ["WEEKLY_OFF", "Weekly off"], ["HOLIDAY", "Holiday"]];
+const csvCell = (v) => {
+  const s = String(v ?? "");
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
+const downloadCsv = (filename, headers, rows) => {
+  const csv = [headers.map(csvCell).join(","), ...rows.map((r) => r.map(csvCell).join(","))].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+};
 
 export function HrAttendance() {
   const { can } = useAuth();
@@ -34,6 +47,19 @@ export function HrAttendance() {
   const maySwitch = () => !busy && (!Object.keys(edits).length || window.confirm("Discard unsaved attendance edits?"));
   const valueOf = (r) => edits[r.employee._id]?.status ?? r.record?.status ?? r.expected ?? "";
   const setRow = (id, patch) => setEdits((x) => ({ ...x, [id]: { ...(x[id] || {}), ...patch } }));
+  const dayStats = useMemo(() => {
+    const s = { total: rows.length, present: 0, half: 0, leave: 0, absent: 0, off: 0, unmarked: 0 };
+    for (const r of rows) {
+      const st = edits[r.employee._id]?.status ?? r.record?.status ?? r.expected ?? "";
+      if (st === "PRESENT" || st === "ON_DUTY") s.present += 1;
+      else if (st === "HALF_DAY") s.half += 1;
+      else if (st === "LEAVE") s.leave += 1;
+      else if (st === "ABSENT") s.absent += 1;
+      else if (st === "WEEKLY_OFF" || st === "HOLIDAY") s.off += 1;
+      else s.unmarked += 1;
+    }
+    return s;
+  }, [rows, edits]);
   const save = async () => {
     const entries = Object.entries(edits).filter(([, v]) => v.status).map(([employee, v]) => ({ employee, ...v }));
     if (!entries.length) return;
@@ -47,21 +73,70 @@ export function HrAttendance() {
     try { const r = unwrap(await api.post("/hr/attendance/from-production", { day, plant: plant || undefined })); toast.success(`${r.marked} marked present from production bookings${r.unlinked ? ` · ${r.unlinked} operator login(s) not linked to an employee` : ""}`); reload(); }
     catch (x) { toast.error(err(x)); } finally { setBusy(false); }
   };
+  const fromBiometric = async () => {
+    setBusy(true);
+    try {
+      const r = unwrap(await api.post("/hr/attendance/from-biometric", { day, plant: plant || undefined }));
+      if (r.configured === false) toast.info("Biometric sync is not configured for this environment yet.");
+      else toast.success(`${r.marked} synced from biometric${r.skippedExisting ? ` · ${r.skippedExisting} already marked` : ""}${r.unmatched ? ` · ${r.unmatched} OnTime code(s) not matched to HR` : ""}`);
+      reload();
+    } catch (x) { toast.error(err(x)); } finally { setBusy(false); }
+  };
+  const exportMuster = () => {
+    if (!sum?.rows?.length) return;
+    downloadCsv(
+      `attendance-muster-${sum.month}.csv`,
+      ["Code", "Employee", "Department", "Present", "Half Day", "On Duty", "Paid Leave", "LOP (Unpaid)", "Absent", "Marked Off/Holiday", "Unmarked", "Worked Hours", "Paid Days"],
+      sum.rows.map((r) => [
+        r.employee.code, r.employee.name, r.employee.department || "",
+        r.PRESENT, r.HALF_DAY, r.ON_DUTY,
+        r.paidLeave ?? r.LEAVE, r.unpaidLeave ?? 0,
+        r.ABSENT, r.WEEKLY_OFF + r.HOLIDAY, r.unmarked, r.workedHours ?? 0, r.paidDays,
+      ]),
+    );
+    toast.success(`Exported ${sum.rows.length} row(s) for ${sum.month}`);
+  };
   return (
     <div className="hr-page">
-      <header className="hr-head"><div><h1>Attendance</h1><p className="hr-muted">One record per person per day (India time). Approved leave fills itself in; production bookings can mark operators present.</p></div></header>
-      <div className="hr-tabs"><button className={`hr-tab${view === "day" ? " is-on" : ""}`} onClick={() => setView("day")}>Daily register</button><button className={`hr-tab${view === "month" ? " is-on" : ""}`} onClick={() => setView("month")}>Month summary</button></div>
+      <header className="hr-head">
+        <div>
+          <h1>Attendance</h1>
+          <p className="hr-muted">One record per person per day (India time). Sync punches from OnTime biometric, pull production bookings, or mark directly.</p>
+        </div>
+        {view === "month" && sum?.rows?.length > 0 && (
+          <div className="hr-actions">
+            <button className="btn" onClick={exportMuster}><Download size={14} /> Export muster CSV</button>
+          </div>
+        )}
+      </header>
+      <div className="hr-tabs"><button className={`hr-tab${view === "day" ? " is-on" : ""}`} onClick={() => setView("day")}>Daily register</button><button className={`hr-tab${view === "month" ? " is-on" : ""}`} onClick={() => setView("month")}>Month summary (Muster)</button></div>
       <div className="hr-card">
         <div className="hr-toolbar">
           {view === "day" ? <input className="input" type="date" value={day} max={today()} onChange={(e) => maySwitch() && setDay(e.target.value)} /> : <input className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}
           <select className="input" value={plant} onChange={(e) => maySwitch() && setPlant(e.target.value)}><option value="">All plants</option>{ref?.plants?.map((p) => <option key={p._id} value={p._id}>{p.code}</option>)}</select>
-          {view === "day" && <label><input type="checkbox" checked={exceptions} onChange={e => setExceptions(e.target.checked)} /> Unmarked, absent or incomplete times</label>}
+          {view === "day" && <label className="hr-small"><input type="checkbox" checked={exceptions} onChange={e => setExceptions(e.target.checked)} /> Unmarked, absent or incomplete times</label>}
           {view === "day" && can("hr.update") && <>
-            <button className="btn" disabled={busy} onClick={markAllPresent}>Mark visible unmarked as present</button>
-            <button className="btn" disabled={busy} onClick={fromProduction}><Factory size={14} /> From production bookings</button>
+            <button className="btn" disabled={busy} onClick={fromBiometric}><Fingerprint size={14} /> Sync from biometric</button>
+            <button className="btn" disabled={busy} onClick={fromProduction}><Factory size={14} /> From production</button>
+            <button className="btn" disabled={busy} onClick={markAllPresent}>Mark unmarked present</button>
             <button className="btn btn--primary" disabled={busy || !Object.keys(edits).length} onClick={save}><Save size={14} /> Save {Object.keys(edits).length || ""}</button>
           </>}
         </div>
+        {view === "day" && rows.length > 0 && (
+          <div className="hr-summary-strip" aria-label="Day register summary">
+            <span className="hr-summary-pill">On roll <b>{dayStats.total}</b></span>
+            <span className="hr-summary-pill hr-summary-pill--ok">Present <b>{dayStats.present}</b></span>
+            {dayStats.half > 0 && <span className="hr-summary-pill hr-summary-pill--warn">Half day <b>{dayStats.half}</b></span>}
+            {dayStats.leave > 0 && <span className="hr-summary-pill hr-summary-pill--info">On leave <b>{dayStats.leave}</b></span>}
+            {dayStats.absent > 0 && <span className="hr-summary-pill hr-summary-pill--bad">Absent <b>{dayStats.absent}</b></span>}
+            {dayStats.off > 0 && <span className="hr-summary-pill">Off / holiday <b>{dayStats.off}</b></span>}
+            {dayStats.unmarked > 0 && (
+              <button type="button" className="hr-summary-pill hr-summary-pill--warn" onClick={() => setExceptions((x) => !x)}>
+                Unmarked <b>{dayStats.unmarked}</b>
+              </button>
+            )}
+          </div>
+        )}
         {view === "day" && (
           <div className="hr-table-wrap"><table className="hr-table">
             <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Shift</th><th>Status</th><th>In</th><th>Out</th><th>Remarks</th><th>Source</th></tr></thead>
@@ -70,7 +145,7 @@ export function HrAttendance() {
               const e = edits[r.employee._id] || {};
               return (
                 <tr key={r.employee._id} className={e.status ? "hr-edited" : ""}>
-                  <td className="hr-mono">{r.employee.code}</td><td>{r.employee.name}</td><td className="hr-small">{r.employee.department || "—"}</td><td className="hr-small">{r.employee.shift || "—"}</td>
+                  <td className="hr-mono">{r.employee.code}</td><td><strong>{r.employee.name}</strong></td><td className="hr-small">{r.employee.department || "—"}</td><td className="hr-small">{r.employee.shift || "—"}</td>
                   <td>{lockedLeave ? <Pill s="LEAVE" /> : (
                     <select className="input" disabled={busy || !can("hr.update")} value={valueOf(r)} onChange={(x) => setRow(r.employee._id, { status: x.target.value })}>
                       <option value="">— not marked —</option>{STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -78,16 +153,31 @@ export function HrAttendance() {
                   <td><input className="input hr-time" type="time" disabled={busy || lockedLeave || !can("hr.update")} value={e.inTime ?? r.record?.inTime ?? ""} onChange={(x) => setRow(r.employee._id, { inTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
                   <td><input className="input hr-time" type="time" disabled={busy || lockedLeave || !can("hr.update")} value={e.outTime ?? r.record?.outTime ?? ""} onChange={(x) => setRow(r.employee._id, { outTime: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
                   <td><input className="input" disabled={busy || lockedLeave || !can("hr.update")} value={e.remarks ?? r.record?.remarks ?? ""} onChange={(x) => setRow(r.employee._id, { remarks: x.target.value, status: valueOf(r) || "PRESENT" })} /></td>
-                  <td className="hr-small hr-muted">{r.record?.source?.toLowerCase() || (r.expected ? "calendar" : "")}</td>
+                  <td className="hr-small">{r.record?.source ? <Pill s={r.record.source} /> : <span className="hr-muted">{r.expected ? "calendar" : "—"}</span>}</td>
                 </tr>);
             })}</tbody>
           </table></div>
         )}
         {view === "month" && sum && (
           <div className="hr-table-wrap"><table className="hr-table">
-            <thead><tr><th>Code</th><th>Name</th><th className="r">Present</th><th className="r">Half</th><th className="r">On duty</th><th className="r">Leave</th><th className="r">Absent</th><th className="r">Off / holiday</th><th className="r">Not marked</th><th className="r">Paid days</th></tr></thead>
-            <tbody>{sum.rows.map((r) => <tr key={r.employee._id}><td className="hr-mono">{r.employee.code}</td><td>{r.employee.name}</td><td className="r">{r.PRESENT}</td><td className="r">{r.HALF_DAY}</td><td className="r">{r.ON_DUTY}</td><td className="r">{r.LEAVE}</td><td className="r">{r.ABSENT}</td><td className="r">{r.WEEKLY_OFF + r.HOLIDAY}</td><td className={`r${r.unmarked ? " hr-warn-text" : ""}`}>{r.unmarked}</td><td className="r"><strong>{r.paidDays}</strong></td></tr>)}</tbody>
-          </table><p className="hr-muted hr-small">{sum.days} day(s) of {sum.month} so far. Paid days = present + half days + on duty + weekly offs + holidays + paid and unpaid leave as recorded; payroll will apply leave-without-pay.</p></div>
+            <thead><tr><th>Code</th><th>Name</th><th className="r">Present</th><th className="r">Half</th><th className="r">On duty</th><th className="r">Paid leave</th><th className="r">LOP</th><th className="r">Absent</th><th className="r">Off / hol</th><th className="r">Unmarked</th><th className="r">Hours</th><th className="r">Paid days</th></tr></thead>
+            <tbody>{sum.rows.map((r) => (
+              <tr key={r.employee._id}>
+                <td className="hr-mono">{r.employee.code}</td>
+                <td><strong>{r.employee.name}</strong>{r.employee.department && <div className="hr-small hr-muted">{r.employee.department}</div>}</td>
+                <td className="r">{r.PRESENT}</td>
+                <td className="r">{r.HALF_DAY}</td>
+                <td className="r">{r.ON_DUTY}</td>
+                <td className="r">{r.paidLeave ?? r.LEAVE}</td>
+                <td className={`r${r.unpaidLeave ? " hr-warn-text" : ""}`}>{r.unpaidLeave ?? 0}</td>
+                <td className="r">{r.ABSENT}</td>
+                <td className="r">{r.WEEKLY_OFF + r.HOLIDAY}</td>
+                <td className={`r${r.unmarked ? " hr-warn-text" : ""}`}>{r.unmarked}</td>
+                <td className="r hr-small">{r.workedHours ? `${r.workedHours}h` : "—"}</td>
+                <td className="r"><strong>{r.paidDays}</strong></td>
+              </tr>
+            ))}</tbody>
+          </table><p className="hr-muted hr-small">{sum.days} day(s) of {sum.month} elapsed. Unmarked excludes weekly offs, company holidays, and pre-joining / post-exit days. Paid days = present + half days + on duty + marked offs/holidays + paid leave (unpaid LOP excluded).</p></div>
         )}
       </div>
     </div>
@@ -124,18 +214,27 @@ export function HrLeave() {
   const { data: types } = useResource("/hr/leave-types");
   const { data: emps } = useResource(can("hr.create") ? "/hr/employees" : null, { status: "CURRENT" });
   const [notes, setNotes] = useState({});
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelBusy, setCancelBusy] = useState(false);
   const decide = async (l, approve) => {
-    try { await api.post(`/hr/leave/${l._id}/decision`, { approve, note: notes[l._id] }); toast.success(approve ? "Approved — attendance updated" : "Rejected"); reload(); }
+    try { await api.post(`/hr/leave/${l._id}/decision`, { approve, note: notes[l._id] }); toast.success(approve ? "Approved — attendance updated & employee notified" : "Rejected — employee notified"); reload(); }
     catch (x) { toast.error(err(x)); }
   };
-  const cancel = async (l) => {
-    const reason = window.prompt(`Cancel ${l.number}? Reason:`);
-    if (reason == null) return;
-    try { await api.post(`/hr/leave/${l._id}/cancel`, { reason }); toast.success("Cancelled — attendance cleared"); reload(); } catch (x) { toast.error(err(x)); }
+  const submitCancel = async () => {
+    if (!cancelTarget) return;
+    setCancelBusy(true);
+    try {
+      await api.post(`/hr/leave/${cancelTarget._id}/cancel`, { reason: cancelReason.trim() || "Cancelled by HR" });
+      toast.success("Cancelled — attendance cleared");
+      setCancelTarget(null);
+      setCancelReason("");
+      reload();
+    } catch (x) { toast.error(err(x)); } finally { setCancelBusy(false); }
   };
   return (
     <div className="hr-page">
-      <header className="hr-head"><div><h1>Leave</h1><p className="hr-muted">Requests from everyone. Approving writes the leave into attendance; balances follow the leave year (April–March).</p></div></header>
+      <header className="hr-head"><div><h1>Leave</h1><p className="hr-muted">Requests from everyone. Approving writes the leave into attendance and notifies the employee; balances follow the leave year (April–March).</p></div></header>
       {can("hr.create") && <LeaveForm employees={Array.isArray(emps) ? emps : []} types={types || []} onDone={reload} />}
       <div className="hr-card">
         <div className="hr-toolbar">{["PENDING", "APPROVED", "REJECTED", "CANCELLED", "ALL"].map((s) => <button key={s} className={`chip${status === s ? " is-on" : ""}`} onClick={() => setStatus(s)}>{s.toLowerCase()}</button>)}</div>
@@ -144,7 +243,7 @@ export function HrLeave() {
             <thead><tr><th>No.</th><th>Employee</th><th>Type</th><th>Dates</th><th className="r">Days</th><th>Reason</th><th>Status</th><th /></tr></thead>
             <tbody>{data.map((l) => (
               <tr key={l._id}>
-                <td className="hr-mono">{l.number}</td><td>{l.employee?.name} <span className="hr-muted hr-small">{l.employee?.code}</span></td><td>{l.typeCode}</td>
+                <td className="hr-mono">{l.number}</td><td><strong>{l.employee?.name}</strong> <span className="hr-muted hr-small">{l.employee?.code}</span></td><td><span className="hr-pill">{l.typeCode}</span></td>
                 <td>{l.status === "PENDING" && l.createdAt && <div className="hr-muted hr-small">Waiting {Math.max(0, Math.floor((Date.now() - Date.parse(l.createdAt)) / 86400000))} days</div>}{l.from}{l.to !== l.from ? ` → ${l.to}` : ""}{l.halfDay ? " (½)" : ""}</td><td className="r">{l.days}</td><td className="hr-small">{l.reason}</td>
                 <td><Pill s={l.status} />{l.decidedByName && <div className="hr-small hr-muted">{l.decidedByName}{l.decisionNote ? `: ${l.decisionNote}` : ""}</div>}</td>
                 <td className="hr-row-actions">
@@ -153,12 +252,33 @@ export function HrLeave() {
                     <button className="btn btn--sm btn--primary" onClick={() => decide(l, true)}><Check size={13} /> Approve</button>
                     <button className="btn btn--sm" onClick={() => decide(l, false)}><X size={13} /> Reject</button>
                   </>}
-                  {["PENDING", "APPROVED"].includes(l.status) && can("hr.approve") && <button className="btn btn--sm" onClick={() => cancel(l)}>Cancel</button>}
+                  {["PENDING", "APPROVED"].includes(l.status) && can("hr.approve") && <button className="btn btn--sm" onClick={() => { setCancelTarget(l); setCancelReason(""); }}>Cancel</button>}
                 </td>
               </tr>))}</tbody>
           </table></div>
         )}
       </div>
+      {cancelTarget && (
+        <div className="hr-modal" role="dialog" aria-modal="true" aria-label="Cancel leave request">
+          <div className="hr-modal__box" style={{ maxWidth: 460 }}>
+            <div className="hr-modal__head">
+              <strong>Cancel {cancelTarget.number}</strong>
+              <button className="btn btn--ghost btn--sm" onClick={() => setCancelTarget(null)} aria-label="Close"><X size={14} /></button>
+            </div>
+            <p className="hr-muted hr-small" style={{ marginTop: 8 }}>
+              Cancelling this leave for <strong>{cancelTarget.employee?.name}</strong> ({cancelTarget.from}{cancelTarget.to !== cancelTarget.from ? ` → ${cancelTarget.to}` : ""}) will also clear any leave attendance rows.
+            </p>
+            <label className="hr-field" style={{ marginTop: 12 }}>
+              <span>Reason for cancellation</span>
+              <input className="input" value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="e.g. Employee returned early / plan changed" autoFocus />
+            </label>
+            <div className="hr-modal__actions">
+              <button className="btn" onClick={() => setCancelTarget(null)} disabled={cancelBusy}>Keep leave</button>
+              <button className="btn btn--primary" onClick={submitCancel} disabled={cancelBusy}>{cancelBusy ? "Cancelling…" : "Confirm cancel"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -401,7 +521,7 @@ export function HrMe() {
       <header className="hr-head"><div><h1>{e.name}</h1><p className="hr-muted"><span className="hr-mono">{e.code}</span> · {e.designation || "—"} · {e.department?.name || "—"} · {e.plant?.code}{e.reportingManager ? ` · reports to ${e.reportingManager.name}` : ""}</p></div></header>
       {/* The coming holidays, directly under the person's details. */}
       <UpcomingHolidays limit={6} />
-      <div className="hr-grid hr-grid--stats">{data.balances.map((b) => <div key={b.type._id} className="hr-stat"><div className="hr-stat__label">{b.type.name}</div><div className="hr-stat__value">{b.type.paid ? b.available : b.used}</div><div className="hr-stat__hint">{b.type.paid ? `available of ${b.entitled + b.adjusted}` : "days taken"}{b.pending ? ` · ${b.pending} pending` : ""}</div></div>)}</div>
+      <div className="hr-grid hr-grid--4">{data.balances.map((b) => <div key={b.type._id} className="hr-stat"><div className="hr-stat__label">{b.type.name}</div><div className="hr-stat__value">{b.type.paid ? b.available : b.used}</div><div className="hr-stat__hint">{b.type.paid ? `available of ${b.entitled + b.adjusted}` : "days taken"}{b.pending ? ` · ${b.pending} pending` : ""}</div></div>)}</div>
       <h2 className="hr-h2">Apply for leave</h2>
       <LeaveForm self types={types || []} employees={[]} onDone={reload} />
       <div className="hr-card"><h2>My requests</h2>{!data.requests.length ? <p className="hr-muted">None yet.</p> : (

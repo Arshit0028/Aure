@@ -9,13 +9,17 @@
 .ms-link:hover { text-decoration: underline; }
 
 /* Profile */
-.ms-profile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.ms-profile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 12px; align-items: center; }
+.ms-aside .ms-profile { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.ms-aside .ms-profile__open { grid-column: 1 / -1; justify-self: start; padding-left: 0; margin-top: 2px; }
 .ms-profile__photo { border-radius: 50%; outline: none; }
 .ms-profile__photo:focus-visible { box-shadow: 0 0 0 2px var(--color-iris-500); }
+.ms-profile__who { min-width: 0; }
 .ms-profile__name { font-weight: 700; font-size: 15px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ms-profile__role { color: var(--text-2); font-size: 12.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ms-profile__meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; font-size: 12px; color: var(--text-2); min-width: 0; }
-.ms-profile__meta span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ms-profile__role { color: var(--text-2); font-size: 12.5px; margin-top: 2px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-profile__meta { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--text-2); min-width: 0; }
+.ms-profile__meta span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.ms-profile__meta svg { flex: none; }
 .ms-profile__mail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 
 /* Holidays */

@@ -46,11 +46,17 @@ const MODULE_LABEL = {
   purchase: "Purchase",
   production: "Production",
   inventory: "Store",
+  gate: "Gate",
   quality: "Quality",
   design: "Design",
+  costing: "Costing",
   dispatch: "Dispatch",
   accounts: "Finance",
+  hr: "HR",
+  projects: "Projects",
+  maintenance: "Maintenance",
   admin: "Administration",
+  other: "General",
 };
 
 const POLL_MS = 60_000;
@@ -297,6 +303,7 @@ function PersonalBell({user}) {
                   <span className="bell__body">
                     <span className="bell__title">
                       {PRIORITY[row.priority] && <span className={`bell__prio ${PRIORITY[row.priority].cls}`}>{PRIORITY[row.priority].label}</span>}
+                      {row.reasonLabel && <span className="nf-reason">{row.reasonLabel}</span>}
                       {row.title}
                       {row.repeatCount > 1 && <span className="bell__repeat" title="The same event happened again before you read it">×{row.repeatCount}</span>}
                     </span>
@@ -309,9 +316,14 @@ function PersonalBell({user}) {
               );
             })}
           </div>
-          <button className="bell__all" onClick={() => { setOpen(false); navigate("/notifications"); }}>
-            See all notifications
-          </button>
+          <div className="bell__foot">
+            <button className="bell__all" onClick={() => { setOpen(false); navigate("/notifications"); }}>
+              See all notifications
+            </button>
+            <button className="bell__all" onClick={() => { setOpen(false); navigate("/notifications?tab=routing"); }}>
+              Who gets what?
+            </button>
+          </div>
         </motion.div>
       )}
     </div>

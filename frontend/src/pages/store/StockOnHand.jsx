@@ -7,7 +7,6 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { DataTable } from "../../components/DataTable.jsx";
 import { GroupTabs } from "../../components/GroupTabs.jsx";
 import { PageHeader, Drawer, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState } from "../../components/primitives.jsx";
-import ItemCell from "../../components/ItemCell.jsx";
 import { StockBalances } from "../StockScreens.jsx";
 import "../../styles/stock.css";
 
@@ -87,8 +86,11 @@ export default function StockOnHand() {
   const columns = useMemo(() => [
     { key: "name", header: "Item", render: (r) => (
       <div className="soh-item">
-        <ItemCell sku={r.sku} name={r.name} />
-        {r.materialGroup && <span className="grp-tag"><b>{r.materialGroup.code}</b></span>}
+        <span className="item-cell__name">{r.name || r.sku || "—"}</span>
+        <span className="soh-item__meta">
+          {r.sku && <span className="item-cell__code">{r.sku}</span>}
+          {r.materialGroup && <span className="grp-tag"><b>{r.materialGroup.code}</b></span>}
+        </span>
       </div>
     ) },
     { key: "status", header: "Status", render: (r) => (
@@ -97,18 +99,20 @@ export default function StockOnHand() {
         {r.low && <span className="pill pill--warn" title={`Reorder level ${fmtNum(r.reorderLevel, 3)}`}>Low</span>}
       </span>
     ) },
-    { key: "onHand", header: "On hand", align: "right", mono: true, render: (r) => <span className={r.onHand < 0 ? "soh-neg" : ""}>{fmtNum(r.onHand, 3)} <span className="muted">{r.uom}</span></span> },
-    { key: "reserved", header: "Reserved", align: "right", mono: true, render: (r) => (r.reserved ? fmtNum(r.reserved, 3) : <span className="muted">—</span>) },
-    { key: "available", header: "Available", align: "right", mono: true, render: (r) => <strong className={r.available < 0 ? "soh-neg" : r.available === 0 ? "muted" : ""}>{fmtNum(r.available, 3)}</strong> },
-    { key: "reorderLevel", header: "Reorder at", align: "right", mono: true, render: (r) => (r.reorderLevel ? fmtNum(r.reorderLevel, 3) : <span className="muted">—</span>) },
-    { key: "onOrder", header: "On order", align: "right", mono: true, render: (r) => (r.onOrder ? fmtNum(r.onOrder, 3) : <span className="muted">—</span>) },
-    { key: "issued", header: "Issued", align: "right", mono: true, render: (r) => (r.issued ? fmtNum(r.issued, 3) : <span className="muted">—</span>) },
-    { key: "value", header: "Value", align: "right", mono: true, render: (r) => fmtMoney(r.value) },
+    { key: "onHand", header: "On hand", align: "right", mono: true, render: (r) => <span className={`soh-nowrap${r.onHand < 0 ? " soh-neg" : ""}`}>{fmtNum(r.onHand, 3)} <span className="muted">{r.uom}</span></span> },
+    { key: "reserved", header: "Reserved", align: "right", mono: true, render: (r) => <span className="soh-nowrap">{r.reserved ? fmtNum(r.reserved, 3) : <span className="muted">—</span>}</span> },
+    { key: "available", header: "Available", align: "right", mono: true, render: (r) => <strong className={`soh-nowrap${r.available < 0 ? " soh-neg" : r.available === 0 ? " muted" : ""}`}>{fmtNum(r.available, 3)}</strong> },
+    { key: "reorderLevel", header: "Reorder at", align: "right", mono: true, render: (r) => <span className="soh-nowrap">{r.reorderLevel ? fmtNum(r.reorderLevel, 3) : <span className="muted">—</span>}</span> },
+    { key: "onOrder", header: "On order", align: "right", mono: true, render: (r) => <span className="soh-nowrap">{r.onOrder ? fmtNum(r.onOrder, 3) : <span className="muted">—</span>}</span> },
+    { key: "issued", header: "Issued", align: "right", mono: true, render: (r) => <span className="soh-nowrap">{r.issued ? fmtNum(r.issued, 3) : <span className="muted">—</span>}</span> },
+    { key: "value", header: "Value", align: "right", mono: true, render: (r) => <span className="soh-nowrap">{fmtMoney(r.value)}</span> },
     { key: "stores", header: "Stores", render: (r) => (r.stores.length
       ? <span className="soh-stores">{r.stores.slice(0, 3).map((s) => <span key={s.warehouse?._id} className={`soh-store${s.quantity < 0 ? " is-neg" : ""}`} title={s.warehouse?.name}>{s.warehouse?.code} {fmtNum(s.quantity, 3)}</span>)}{r.stores.length > 3 && <span className="muted">+{r.stores.length - 3}</span>}</span>
       : <span className="muted">—</span>) },
-    { key: "lastMovementAt", header: "Last moved", mono: true, render: (r) => (r.lastMovementAt ? fmtDate(r.lastMovementAt) : <span className="muted">never</span>) },
+    { key: "lastMovementAt", header: "Last moved", mono: true, render: (r) => <span className="soh-nowrap">{r.lastMovementAt ? fmtDate(r.lastMovementAt) : <span className="muted">never</span>}</span> },
   ], []);
+
+  const allCount = Number(counts.all || 0);
 
   return (
     <>
@@ -139,10 +143,15 @@ export default function StockOnHand() {
           <div className="soh-tiles" role="tablist" aria-label="Stock filter">
             {FILTERS.map((f) => {
               const Icon = f.icon;
+              const n = counts[f.key];
+              const pct = f.key !== "all" && allCount > 0 && n != null ? Math.round((Number(n) / allCount) * 100) : null;
               return (
                 <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={`soh-tile soh-tile--${f.tone}${filter === f.key ? " is-on" : ""}`} onClick={() => setFilter(f.key)} title={HINT[f.key]}>
-                  <span className="soh-tile__label"><Icon size={14} aria-hidden="true" /> {f.label}</span>
-                  <span className="soh-tile__n">{counts[f.key] == null ? "…" : fmtNum(counts[f.key], 0)}</span>
+                  <span className="soh-tile__top">
+                    <span className="soh-tile__label"><Icon size={14} aria-hidden="true" /> {f.label}</span>
+                    {pct != null && <span className="soh-tile__pct">{pct}%</span>}
+                  </span>
+                  <span className="soh-tile__n">{n == null ? "…" : fmtNum(n, 0)}</span>
                 </button>
               );
             })}

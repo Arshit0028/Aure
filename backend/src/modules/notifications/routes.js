@@ -4,6 +4,7 @@ import { authenticate, requirePermission } from "../../middleware/auth.js";
 import { asyncHandler, ok } from "../../utils/http.js";
 import nc from "../../services/notificationCentre.js";
 import { eventKeys } from "../../services/notifications/events.js";
+import { buildRoutingDirectory } from "../../services/notifications/routingDirectory.js";
 
 /**
  * The bell, for every module.
@@ -36,6 +37,11 @@ router.get("/unread-count", asyncHandler(async (req, res) => {
   const { unread, byModule } = await nc.unreadCounts(req.user._id);
   ok(res, { unread, byModule });
 }));
+
+// authz:exempt — shows each user what notifications their own role receives; live plant roster is gated to admin.read / hr.read
+router.get("/routing", asyncHandler(async (req, res) =>
+  ok(res, await buildRoutingDirectory(req.user, { desk: req.query.desk || undefined })),
+));
 
 // authz:exempt — marks the caller's own notifications read; no other rows are reachable
 router.post("/read", asyncHandler(async (req, res) => {

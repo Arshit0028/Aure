@@ -1051,6 +1051,222 @@ export async function buildContext(user, topics = []) {
 }
 
 
+export async function operationalHealthAudit(args, user) {
+  if (!hasAnyDbPerm(user)) throw E(403, 'Operational health audit requires read access to at least one ERP module.');
+  const now = new Date();
+  const twoDaysAgo = new Date(now.getTime() - 2 * 864e5);
+  const threeDaysAgo = new Date(now.getTime() - 3 * 864e5);
+  const thirtyDaysAgo = new Date(now.getTime() - 30 * 864e5);
+  const today = istDay(now);
+
+  const findings = [];
+  const metrics = {};
+  const tasks = [];
+
+  if (has(user, 'accounts.read', 'purchase.read', 'admin.read') && M('VendorBill')) {
+    tasks.push((async () => {
+      const [overdueBills, draftBills] = await Promise.all([
+        M('VendorBill').find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 }, dueDate: { $lt: now } })
+          .select('number dueDate outstanding supplier').populate('supplier', 'name').sort({ outstanding: -1 }).limit(10).lean(),
+        M('VendorBill').countDocuments({ status: { $in: ['DRAFT', 'PENDING_APPROVAL'] }, createdAt: { $lt: threeDaysAgo } }),
+      ]);
+      const overdueTotal = r2(overdueBills.reduce((s, b) => s + Number(b.outstanding || 0), 0));
+      metrics.payables = { overdueCount: overdueBills.length, overdueTotal, staleDraftsOver3d: draftBills };
+      if (overdueBills.length) {
+        findings.push({
+          area: 'Finance · Payables', severity: 'HIGH',
+          signal: `${overdueBills.length} posted vendor bill(s) are overdue totalling ₹${overdueTotal.toLocaleString('en-IN')}.`,
+          examples: overdueBills.slice(0, 4).map((b) => `${b.number} (${b.supplier?.name || 'Supplier'} · ₹${r2(b.outstanding)})`),
+          suggestion: 'Prioritise supplier payments by critical material dependency and attach UTR receipts on each Vendor Bill so Supplier Ledgers stay audit-ready.',
+        });
+      }
+      if (draftBills > 0) {
+        findings.push({
+          area: 'Finance · Vendor Bills', severity: 'MEDIUM',
+          signal: `${draftBills} draft vendor bill(s) have been sitting unposted for over 3 days.`,
+          suggestion: 'Review forwarded bills in the Accounts Inbox and clear any rate/match exceptions to keep payable aging accurate.',
+        });
+      }
+    })());
+  }
+
+  if (has(user, 'purchase.read', 'accounts.read', 'admin.read') && M('PurchaseOrder')) {
+    tasks.push((async () => {
+      const { listPoPaymentTerms } = await import('./procurement/poPaymentTerms.js');
+      const [terms, stuckApprovalPos] = await Promise.all([
+        listPoPaymentTerms({ view: 'due', limit: 25 }).catch(() => ({ rows: [], summary: {} })),
+        M('PurchaseOrder').countDocuments({ status: 'PENDING_APPROVAL', createdAt: { $lt: twoDaysAgo } }),
+      ]);
+      metrics.procurement = {
+        dueMilestones: terms.summary?.dueMilestones || 0,
+        overduePoCount: terms.summary?.overduePos || 0,
+        unbilledPoBalance: terms.summary?.balanceToBill || 0,
+        posWaitingApprovalOver2d: stuckApprovalPos,
+      };
+      if ((terms.summary?.dueMilestones || 0) > 0) {
+        findings.push({
+          area: 'Purchase · PO Payment Terms', severity: terms.summary?.overduePos ? 'HIGH' : 'MEDIUM',
+          signal: `${terms.summary.dueMilestones} PO payment-term milestone(s) are due now (${terms.summary.overduePos || 0} overdue), with ₹${r2(terms.summary.balanceToBill).toLocaleString('en-IN')} unbilled balance across issued POs.`,
+          examples: (terms.rows || []).slice(0, 4).map((r) => `${r.purchaseOrder.number} (${r.purchaseOrder.supplier?.name || 'Supplier'} · next ₹${r.nextDue?.amount || 0})`),
+          suggestion: 'Use the PO Payment Terms Tracker on Vendor Bills or PO Detail to auto-create milestone bills and email accounts@nemrgroup.com before suppliers hold dispatches.',
+        });
+      }
+      if (stuckApprovalPos > 0) {
+        findings.push({
+          area: 'Purchase · Approvals', severity: 'MEDIUM',
+          signal: `${stuckApprovalPos} purchase order(s) have waited over 48 hours for approval.`,
+          suggestion: 'Tighten approval turnaround SLA or assign backup approvers so raw-material lead times do not slip.',
+        });
+      }
+    })());
+  }
+
+  if (has(user, 'sales.read', 'accounts.read', 'admin.read') && M('SalesInvoice')) {
+    tasks.push((async () => {
+      const [overdueInv, lateSos] = await Promise.all([
+        M('SalesInvoice').find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 }, dueDate: { $lt: now } })
+          .select('number dueDate outstanding customer').populate('customer', 'name').sort({ outstanding: -1 }).limit(10).lean(),
+        M('SalesOrder') ? M('SalesOrder').countDocuments({ status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] }, promisedDate: { $lt: now } }) : 0,
+      ]);
+      const overdueRecv = r2(overdueInv.reduce((s, i) => s + Number(i.outstanding || 0), 0));
+      metrics.salesAndCashIn = { overdueInvoiceCount: overdueInv.length, overdueReceivables: overdueRecv, salesOrdersPastPromisedDate: lateSos };
+      if (overdueInv.length) {
+        findings.push({
+          area: 'Sales & Finance · Receivables', severity: 'HIGH',
+          signal: `${overdueInv.length} customer invoice(s) are overdue totalling ₹${overdueRecv.toLocaleString('en-IN')}.`,
+          examples: overdueInv.slice(0, 4).map((i) => `${i.number} (${i.customer?.name || 'Customer'} · ₹${r2(i.outstanding)})`),
+          suggestion: 'Schedule automated payment follow-ups on the top overdue accounts and require advance/milestone payments on repeat slow payers.',
+        });
+      }
+      if (lateSos > 0) {
+        findings.push({
+          area: 'Sales · On-Time Delivery', severity: 'HIGH',
+          signal: `${lateSos} open sales order(s) are past their promised delivery date.`,
+          suggestion: 'Review blocked material shortages or work-order stages on late orders and proactively communicate revised dates to customers.',
+        });
+      }
+    })());
+  }
+
+  if (has(user, 'inventory.read', 'admin.read') && M('Item') && M('StockBalance')) {
+    tasks.push((async () => {
+      const [negCount, openGatesOld, zeroReorderMissing, overdueRgp] = await Promise.all([
+        M('StockBalance').countDocuments({ quantity: { $lt: 0 } }),
+        M('GateEntry') ? M('GateEntry').countDocuments({ gateStatus: { $in: ['OPEN', 'RECEIVED'] }, createdAt: { $lt: twoDaysAgo } }) : 0,
+        M('Item').countDocuments({ isActive: { $ne: false }, $or: [{ reorderLevel: { $exists: false } }, { reorderLevel: 0 }] }),
+        M('GatePass') ? M('GatePass').countDocuments({ type: 'RGP', status: { $in: ['DISPATCHED', 'OUT', 'PARTIAL_RETURN'] }, expectedReturnDate: { $lt: now } }) : 0,
+      ]);
+      metrics.storeAndGate = {
+        negativeStockLines: negCount,
+        gateEntriesPendingOver2d: openGatesOld,
+        itemsWithoutReorderLevel: zeroReorderMissing,
+        overdueReturnableGatePasses: overdueRgp,
+      };
+      if (negCount > 0) {
+        findings.push({
+          area: 'Store · Inventory Accuracy', severity: 'CRITICAL',
+          signal: `${negCount} stock balance line(s) are negative.`,
+          suggestion: 'Run Store › Stock check to trace unposted GRNs or excess issues and reconcile with a physical cycle count.',
+        });
+      }
+      if (openGatesOld > 0) {
+        findings.push({
+          area: 'Gate & Store · Receiving Bottleneck', severity: 'MEDIUM',
+          signal: `${openGatesOld} gate entr(ies) have been open for more than 2 days without full GRN closure.`,
+          suggestion: 'Clear pending GRNs or close short deliveries on partial trucks so stock and PO receivable balances stay accurate.',
+        });
+      }
+      if (overdueRgp > 0) {
+        findings.push({
+          area: 'Gate & Store · Returnable Material', severity: 'MEDIUM',
+          signal: `${overdueRgp} returnable gate pass(es) (RGP) are past their expected return date.`,
+          suggestion: 'Follow up with vendors/job-workers on overdue RGPs in Store › Overdue returns to avoid material loss.',
+        });
+      }
+      if (zeroReorderMissing > 20) {
+        findings.push({
+          area: 'Store · Reorder Planning', severity: 'LOW',
+          signal: `${zeroReorderMissing} active items have no reorder level configured (so Low Stock alerts stay at 0).`,
+          suggestion: 'Configure reorder levels on your top A-class / fast-moving materials so automated low-stock alerts prevent production stoppages.',
+        });
+      }
+    })());
+  }
+
+  if (has(user, 'production.read', 'admin.read') && M('WorkOrder')) {
+    tasks.push((async () => {
+      const [lateWo, qcFails] = await Promise.all([
+        M('WorkOrder').countDocuments({ status: { $in: ['RELEASED', 'PARTIAL', 'IN_PROGRESS'] }, plannedEnd: { $lt: now } }),
+        has(user, 'quality.read', 'admin.read') && M('Inspection')
+          ? M('Inspection').countDocuments({ verdict: { $in: ['FAIL', 'PARTIAL'] }, createdAt: { $gte: thirtyDaysAgo } })
+          : 0,
+      ]);
+      metrics.productionAndQuality = { overdueWorkOrders: lateWo, qcRejectionsLast30d: qcFails };
+      if (lateWo > 0) {
+        findings.push({
+          area: 'Production', severity: 'HIGH',
+          signal: `${lateWo} active work order(s) are past their planned completion date.`,
+          suggestion: 'Check WO material shortages and machine breakdowns first, then re-sequence shifts on critical customer orders.',
+        });
+      }
+      if (qcFails > 0) {
+        findings.push({
+          area: 'Quality', severity: 'MEDIUM',
+          signal: `${qcFails} QC inspection(s) failed or partially passed in the last 30 days.`,
+          suggestion: 'Group failures by supplier or work center to fix root causes rather than reworking repeatedly.',
+        });
+      }
+    })());
+  }
+
+  if (has(user, 'hr.read', 'admin.read') && M('Employee')) {
+    tasks.push((async () => {
+      const [activeEmps, markedToday, pendingLeave, joinVerify, missingStatutory] = await Promise.all([
+        M('Employee').countDocuments({ status: { $in: ['ACTIVE', 'ON_NOTICE'] } }),
+        M('AttendanceDay') ? M('AttendanceDay').countDocuments({ day: today }) : 0,
+        M('LeaveRequest') ? M('LeaveRequest').countDocuments({ status: 'PENDING' }) : 0,
+        M('Employee').countDocuments({ 'onboarding.status': 'SUBMITTED' }),
+        M('Employee').countDocuments({ status: { $in: ['ACTIVE', 'ON_NOTICE'] }, $or: [{ 'statutory.pan': null }, { 'statutory.pan': '' }, { 'bank.accountLast4': null }] }),
+      ]);
+      metrics.hr = {
+        activeHeadcount: activeEmps,
+        attendanceMarkedToday: markedToday,
+        unmarkedToday: Math.max(0, activeEmps - markedToday),
+        pendingLeaveRequests: pendingLeave,
+        joinersAwaitingVerification: joinVerify,
+        employeesMissingPanOrBank: missingStatutory,
+      };
+      if (activeEmps > 0 && markedToday === 0) {
+        findings.push({
+          area: 'HR · Attendance', severity: 'MEDIUM',
+          signal: `0 of ${activeEmps} employees have attendance marked in HR today (${today}).`,
+          suggestion: 'Sync Biometric punches into HR Attendance or use "Mark visible unmarked as present" so daily headcount and payroll muster stay accurate.',
+        });
+      }
+      if (joinVerify > 0 || missingStatutory > 0) {
+        findings.push({
+          area: 'HR · Onboarding & Compliance', severity: 'LOW',
+          signal: `${joinVerify} joiner(s) awaiting HR verification; ${missingStatutory} employee(s) missing PAN or bank details.`,
+          suggestion: 'Complete onboarding verification and statutory KYC fields early to prevent month-end payroll delays.',
+        });
+      }
+    })());
+  }
+
+  await Promise.all(tasks);
+  const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+  findings.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
+
+  return {
+    auditedAt: now.toISOString(),
+    todayIst: today,
+    currency: 'INR',
+    findingCount: findings.length,
+    metrics,
+    findings,
+  };
+}
+
 /* -------------------------------------------------------------------------- *
  * Registry
  * -------------------------------------------------------------------------- */
@@ -1090,6 +1306,12 @@ export const TOOLS = [
     description: 'Live MongoDB overview of counts and financial totals (₹) across all ERP collections the caller is permitted to read: Purchase Orders, Vendor Bills/Payables, Sales Orders, Sales Invoices/Receivables, Inventory, Work Orders, National Projects, and Pending Approvals.',
     parameters: { type: 'object', properties: {} },
     run: databaseOverview,
+  },
+  {
+    name: 'operational_health_audit',
+    description: 'Run a live operational health & bottleneck audit across all permitted ERP modules (overdue payables/receivables, due PO payment-term milestones, stale approvals, negative stock, missing reorder levels, slow gate entries, overdue RGPs, late work orders, QC failures, HR attendance & compliance gaps). Call this whenever the user asks for ideas, improvements, bottlenecks, audit, or how to optimize the business.',
+    parameters: { type: 'object', properties: {} },
+    run: operationalHealthAudit,
   },
   {
     name: 'query_database',
@@ -1162,7 +1384,7 @@ export function toolsFor(user) {
   return TOOLS.filter((t) => {
     if (t.name === 'find_people' || t.name === 'team_activity') return canSeePeople(user);
     if (t.name === 'list_reports' || t.name === 'run_report') return has(user, 'reports.read');
-    if (t.name === 'query_database' || t.name === 'database_overview') return hasAnyDbPerm(user);
+    if (t.name === 'query_database' || t.name === 'database_overview' || t.name === 'operational_health_audit') return hasAnyDbPerm(user);
     if (t.name === 'po_payment_terms') return has(user, 'purchase.read', 'accounts.read', 'admin.read');
     if (t.name === 'party_ledger_summary') return has(user, 'accounts.read', 'purchase.read', 'sales.read', 'admin.read');
     if (t.name === 'inventory_lookup') return has(user, 'inventory.read', 'admin.read');
@@ -1187,5 +1409,5 @@ export async function runTool(name, args, user) {
 
 export default {
   TOOLS, toolsFor, runTool, resolvePeriod, personActivity, teamActivity, istDay,
-  queryDatabase, poPaymentTermsTool, partyLedgerSummary, inventoryLookup, databaseOverview,
+  queryDatabase, poPaymentTermsTool, partyLedgerSummary, inventoryLookup, databaseOverview, operationalHealthAudit,
 };
