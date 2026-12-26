@@ -7,6 +7,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, StatusPill, fmtNum } from "../../components/primitives.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
 import "../../styles/order-folder.css";
+import "../../styles/easy-workspace.css";
 
 /**
  * The order folder (round 113). A sales order opened like a folder: one sub-folder per product
@@ -30,6 +31,7 @@ export function OrderFolderList() {
   const params = useMemo(() => ({ q: q.trim() || undefined, limit: 100 }), [q]);
   const { data, loading } = useResource("/order-packages/orders", params, { live: ["OrderPackage", "WorkOrder"] });
   const rows = data || [];
+  const pct = (a, b) => (b ? Math.round((Math.min(a, b) / b) * 100) : 0);
   return (
     <Panel padded={false}>
       <div className="opk-filters">
@@ -40,22 +42,38 @@ export function OrderFolderList() {
       {loading && !data ? <div className="stack" style={{ padding: 12 }}>{[0, 1, 2].map((i) => <Skeleton key={i} height={40} />)}</div>
         : !rows.length ? <EmptyState title="No order folders" body={q ? "Nothing matches that search." : "An order gets its folder when the first work order or package is raised on it."} />
           : (
-            <ul className="ofo-orders" aria-label="Orders">
+            <div className="prod-card-grid" aria-label="Orders">
               {rows.map((r) => (
-                <li key={r.salesOrder._id}>
-                  <Link className="ofo-order" to={`/engineering/packages/order/${r.salesOrder._id}`}>
-                    <Folder size={20} aria-hidden="true" className="ofo-order__icon" />
-                    <span className="ofo-order__main"><b className="mono">{r.salesOrder.number}</b><span>{r.customerName || "—"}</span></span>
-                    <span className="ofo-order__facts">
-                      <span><b>{r.products}</b> product{r.products === 1 ? "" : "s"}</span>
-                      <span><b>{r.withBom}</b>/{r.packages} with BOM</span>
-                      <span><b>{r.withDesign}</b>/{r.packages} with drawing</span>
-                      <span><b>{r.workOrders}</b> work order{r.workOrders === 1 ? "" : "s"}</span>
-                    </span>
-                  </Link>
-                </li>
+                <Link key={r.salesOrder._id} className="prod-card prod-card--click" to={`/engineering/packages/order/${r.salesOrder._id}`}>
+                  <div className="prod-card__head">
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                      <Folder size={20} aria-hidden="true" style={{ color: "var(--accent)", flex: "none" }} />
+                      <div style={{ minWidth: 0 }}>
+                        <div className="prod-card__id">{r.salesOrder.number}</div>
+                        <div className="prod-card__sub">{r.customerName || "—"}</div>
+                      </div>
+                    </div>
+                    <span className="prod-card__floor">{r.products} product{r.products === 1 ? "" : "s"}</span>
+                  </div>
+                  <div className="prod-card__metrics">
+                    <div className="prod-card__metric">
+                      <small>With BOM</small>
+                      <strong>{r.withBom}/{r.packages}</strong>
+                      <div className="prod-card__bar"><i style={{ width: `${pct(r.withBom, r.packages)}%` }} /></div>
+                    </div>
+                    <div className="prod-card__metric">
+                      <small>With drawing</small>
+                      <strong>{r.withDesign}/{r.packages}</strong>
+                      <div className="prod-card__bar"><i style={{ width: `${pct(r.withDesign, r.packages)}%` }} /></div>
+                    </div>
+                  </div>
+                  <div className="prod-card__foot">
+                    <span className="muted" style={{ fontSize: 12 }}><strong>{r.workOrders}</strong> work order{r.workOrders === 1 ? "" : "s"}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--accent)" }}>Open folder →</span>
+                  </div>
+                </Link>
               ))}
-            </ul>
+            </div>
           )}
     </Panel>
   );

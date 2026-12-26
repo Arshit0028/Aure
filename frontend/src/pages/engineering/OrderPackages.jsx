@@ -1,7 +1,7 @@
 import { lineHandoff } from "./lineHandoff.js";
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Layers, PencilRuler, Factory, Search, AlertTriangle, Info, Star, Plus, GitBranch } from "lucide-react";
+import { Layers, PencilRuler, Factory, Search, AlertTriangle, Info, Star, Plus, GitBranch, LayoutGrid, List, ArrowRight } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -9,6 +9,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, StatusPill, Select, Field, fmtDate, fmtNum, fmtDateTime } from "../../components/primitives.jsx";
 import "../../styles/order-packages.css";
 import "../../styles/tower.css";
+import "../../styles/easy-workspace.css";
 import NewFullPackageDialog from "../../components/NewFullPackageDialog.jsx";
 import { OrderFolderList } from "./OrderFolder.jsx";
 
@@ -48,6 +49,7 @@ function Handoff({ pkg }) {
 
 export function OrderPackageList() {
   const [q, setQ] = useState("");
+  const [layout, setLayout] = useState("cards");
   /* Round 102: a new full package (BOM + drawing) — production and design only. */
   const { can } = useAuth();
   const mayCreate = can("production.create", "design.update");
@@ -76,15 +78,55 @@ export function OrderPackageList() {
       </div>
       {view === "orders" ? <OrderFolderList /> : (
       <Panel padded={false}>
-        <div className="opk-filters">
+        <div className="opk-filters" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <label className="opk-search"><Search size={14} aria-hidden="true" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Reference, order, customer or product" aria-label="Search packages" />
           </label>
+          <div className="prod-view-toggle" role="group" aria-label="View layout">
+            <button type="button" className={layout === "cards" ? "is-on" : ""} onClick={() => setLayout("cards")}><LayoutGrid size={13} /> Cards</button>
+            <button type="button" className={layout === "list" ? "is-on" : ""} onClick={() => setLayout("list")}><List size={13} /> List</button>
+          </div>
         </div>
         {loading && !data ? (
           <div className="stack" style={{ padding: 12 }}>{[0, 1, 2].map((i) => <Skeleton key={i} height={40} />)}</div>
         ) : !rows.length ? (
           <EmptyState title="No packages" body={q ? "Nothing matches that search." : "A package opens when the first work order is raised on an order line."} />
+        ) : layout === "cards" ? (
+          <div className="prod-card-grid">
+            {rows.map((r) => (
+              <article key={r._id} className="prod-card">
+                <div className="prod-card__head">
+                  <div style={{ minWidth: 0 }}>
+                    <Link to={`/engineering/packages/${r._id}`} className="prod-card__id">{r.ref}</Link>
+                    <div className="prod-card__sub">{r.salesOrder?.number} · line {r.lineNo}{r.customer?.name ? ` · ${r.customer.name}` : ""}</div>
+                  </div>
+                  <span className="prod-card__floor">Qty {fmtNum(r.quantity, 0)}</span>
+                </div>
+                <div className="prod-card__product">
+                  <strong>{r.item?.name || "—"}</strong>
+                  {r.item?.sku && <span className="mono-xs">{r.item.sku}</span>}
+                </div>
+                <div className="prod-card__metrics">
+                  <div className="prod-card__metric">
+                    <small>BOMs</small>
+                    <strong>{r.boms.count ? `${r.boms.approved}/${r.boms.count} approved` : "None yet"}</strong>
+                  </div>
+                  <div className="prod-card__metric">
+                    <small>Drawings</small>
+                    <strong>{r.designs.count || "None yet"}</strong>
+                  </div>
+                </div>
+                <div className="prod-card__foot">
+                  <div className="prod-card__chips">
+                    {r.workOrders.length ? r.workOrders.map((w) => (
+                      <Link key={w._id} className="prod-card__chip" to={`/production/work-orders/${w._id}`} title={stage(w.stage)}>{w.number}</Link>
+                    )) : <span className="muted" style={{ fontSize: 12 }}>No WO yet</span>}
+                  </div>
+                  <Link className="btn btn--ghost btn--sm" to={`/engineering/packages/${r._id}`}>Open <ArrowRight size={12} /></Link>
+                </div>
+              </article>
+            ))}
+          </div>
         ) : (
           <div className="table-wrap">
             <table className="grid-table grid-table--stack">

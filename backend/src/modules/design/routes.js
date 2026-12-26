@@ -30,7 +30,7 @@ router.get('/packages/:id', requirePermission('design.read'), asyncHandler(async
     .populate({
       path: 'currentRevision',
       populate: [
-        { path: 'drawings photos cadFiles', select: 'originalName secureUrl mimeType bytes createdAt uploadedBy' },
+        { path: 'drawings photos cadFiles', select: 'originalName secureUrl mimeType format bytes createdAt uploadedBy' },
       ],
     })
     .lean();
@@ -43,7 +43,7 @@ router.get('/packages/:id', requirePermission('design.read'), asyncHandler(async
    */
   const revisions = await DesignRevision.find({ package: pkg._id })
     .sort({ sequence: -1 })
-    .populate('drawings photos cadFiles', 'originalName secureUrl mimeType bytes createdAt uploadedBy')
+    .populate('drawings photos cadFiles', 'originalName secureUrl mimeType format bytes createdAt uploadedBy')
     .populate('comments.by', 'name')
     .lean();
   ok(res, { ...pkg, revisions });
@@ -220,6 +220,20 @@ router.post('/revisions/:id/files', requirePermission('design.create', 'design.u
   }
 
   await rev.save();
+
+  if (added > 0) {
+    try {
+      const pkg = await DesignPackage.findById(rev.package).select('orderPackage code number').lean();
+      if (pkg?.orderPackage) {
+        const opkg = await import('../../services/orderPackages.js');
+        await opkg.noteDesign(pkg.orderPackage, pkg._id, { source: 'ORDER', actor: req.user, silent: true });
+        await mongoose.models.OrderPackage?.updateOne(
+          { _id: pkg.orderPackage },
+          { $push: { events: { by: req.user?._id, byName: req.user?.name || req.user?.email || '', kind: 'DESIGN', text: `${added} drawing file(s) uploaded to ${pkg.number || pkg.code} ${rev.revisionNo}` } } },
+        );
+      }
+    } catch { /* non-blocking package sync */ }
+  }
 
   await recordAudit({
     action: 'UPLOAD', module: 'design', entityType: 'DesignRevision',

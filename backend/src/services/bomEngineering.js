@@ -441,7 +441,22 @@ export async function decideWoBom({ changeId, approve, note, actor }) {
       before: { components: change.before }, after: { components: approve ? change.after : change.before, decision: status, note: why },
     }, session);
     if (!logged) throw conflict('Unable to record the decision. No changes were saved.');
-    return approve ? { status, components: components.length } : { status };
+    return { status, components: approve ? components.length : undefined, woId: wo._id, woNumber: wo.number, orderPackage: wo.orderPackage, salesOrder: wo.salesOrder, bom: wo.bom };
+  }).then(async (out) => {
+    if (out.status === 'APPLIED') {
+      try {
+        const opkg = await import('./orderPackages.js');
+        const pkgId = out.orderPackage || (out.salesOrder ? (await opkg.linkWorkOrderSafe(out.woId, { actor }))?._id : null);
+        if (pkgId) {
+          if (out.bom) await opkg.noteBom(pkgId, out.bom, { source: 'WORK_ORDER', actor, silent: true });
+          await M('OrderPackage')?.updateOne(
+            { _id: pkgId },
+            { $push: { events: { by: actor?._id, byName: name(actor), kind: 'BOM', text: `Work order ${out.woNumber} BOM updated (${out.components} component(s))` } } },
+          );
+        }
+      } catch { /* non-blocking package sync */ }
+    }
+    return out.status === 'APPLIED' ? { status: out.status, components: out.components } : { status: out.status };
   });
 }
 

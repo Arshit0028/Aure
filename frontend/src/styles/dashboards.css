@@ -33,11 +33,14 @@
 .dsh-range { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .dsh-range .input { flex: 1 1 120px; min-width: 0; }
 .dsh-clear { align-self: center; }
-/* The working-plant picker inside the filter row: icon beside the select, not above it. */
-.dsh-filter .hr-plant { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* The working-plant picker inside the filter row: icon beside the select, not above it.
+   Explicitly override hr.css sidebar light-on-dark colors so the PLANT select is legible in both themes. */
+.dsh-filter .hr-plant { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0; background: transparent; color: var(--text-1); border-radius: 8px; }
 .dsh-filter .hr-plant > svg { flex: none; color: var(--text-3); }
-.dsh-filter .hr-plant .input { flex: 1 1 auto; min-width: 0; }
-.dsh-filter span.hr-plant:not(.hr-plant--pick) { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; font-weight: 600; }
+.dsh-filter .hr-plant .input,
+.dsh-filter .hr-plant--pick select.input { flex: 1 1 auto; min-width: 0; min-height: 36px; background: var(--surface); color: var(--text-1); border: 1px solid var(--line-strong); border-radius: 8px; font-size: 13px; font-weight: 500; }
+.dsh-filter .hr-plant--pick select.input option { background: var(--surface); color: var(--text-1); }
+.dsh-filter span.hr-plant:not(.hr-plant--pick) { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; font-weight: 600; background: var(--surface); color: var(--text-1); }
 
 /* Top: KPI row with the attention panel */
 .dsh-top { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; }

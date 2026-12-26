@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, LayoutGrid, List } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
 import { GroupTabs } from '../components/GroupTabs.jsx';
 import { DataTable } from '../components/DataTable.jsx';
 import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState, TableSkeleton } from '../components/primitives.jsx';
 import ItemCell from '../components/ItemCell.jsx';
+import '../styles/easy-workspace.css';
 
 /** The stock ledger: every movement, immutable, with the balance it produced. */
 export function StockLedger() {
@@ -191,6 +192,7 @@ export function ReorderSuggestions() {
 
 /** MRP netting: demand from sales and released work orders against free stock. */
 export function MrpPlanner() {
+  const [viewMode, setViewMode] = useState('cards');
   const { data, loading, refreshing, error, reload } = useResource(
     '/production/mrp/suggestions', undefined, { reportLiveError: true },
   );
@@ -211,6 +213,10 @@ export function MrpPlanner() {
         title="MRP planner"
         subtitle="Net requirement from open sales orders and released work orders. Suggestions only — a planner decides."
         actions={<>
+          <div className="prod-view-toggle" role="group" aria-label="View layout">
+            <button type="button" className={viewMode === 'cards' ? 'is-on' : ''} onClick={() => setViewMode('cards')}><LayoutGrid size={13} /> Cards</button>
+            <button type="button" className={viewMode === 'list' ? 'is-on' : ''} onClick={() => setViewMode('list')}><List size={13} /> Table</button>
+          </div>
           <button className="btn" disabled={refreshing} onClick={reload}>{refreshing ? "Recalculating…" : "Recalculate"}</button>
           <Link className="btn btn--primary" to="/production/mrp/coverage">Review supply coverage</Link>
         </>}
@@ -222,12 +228,12 @@ export function MrpPlanner() {
       )}
 
       {rows.length > 0 && (
-        <div className="grid grid-2">
+        <div className="stack" style={{ gap: 14 }}>
           <Panel title={`Buy — ${buy.length} item${buy.length === 1 ? '' : 's'}`} padded={false}>
-            <SuggestionTable rows={buy} />
+            <SuggestionList rows={buy} action="Buy" viewMode={viewMode} />
           </Panel>
           <Panel title={`Make — ${make.length} item${make.length === 1 ? '' : 's'}`} padded={false}>
-            <SuggestionTable rows={make} />
+            <SuggestionList rows={make} action="Make" viewMode={viewMode} />
           </Panel>
         </div>
       )}
@@ -235,8 +241,44 @@ export function MrpPlanner() {
   );
 }
 
-function SuggestionTable({ rows }) {
+function SuggestionList({ rows, action, viewMode }) {
   if (!rows.length) return <div className="empty">Nothing in this bucket.</div>;
+  if (viewMode === 'cards') {
+    return (
+      <div className="prod-card-grid">
+        {rows.map((r) => (
+          <article key={r.item.id} className="prod-card">
+            <div className="prod-card__head">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 650, fontSize: 14, overflowWrap: 'anywhere' }}>{r.item?.name || '—'}</div>
+                <div className="mono-xs muted">{r.item?.sku}</div>
+              </div>
+              <StatusPill value={action} tone={action === 'Buy' ? 'warn' : 'info'} />
+            </div>
+
+            <div className="prod-card__metrics prod-card__metrics--4">
+              <div className="prod-card__metric"><small>Required</small><strong>{fmtNum(r.required, 2)}</strong></div>
+              <div className="prod-card__metric"><small>Free</small><strong>{fmtNum(r.free, 2)}</strong></div>
+              <div className="prod-card__metric"><small>Shortage</small><strong style={{ color: 'var(--alert)' }}>{fmtNum(r.shortage, 2)}</strong></div>
+              <div className="prod-card__metric"><small>Suggested</small><strong>{fmtNum(r.suggestedQty, 2)}</strong></div>
+            </div>
+
+            {r.sources?.length > 0 && (
+              <div style={{ display: 'grid', gap: 4 }}>
+                <span className="muted" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.03em' }}>Driven by</span>
+                <div className="prod-card__chips">
+                  {r.sources.slice(0, 4).map((s) => (
+                    <span key={s} className="prod-card__chip">{s}</span>
+                  ))}
+                  {r.sources.length > 4 && <span className="prod-card__chip">+{r.sources.length - 4} more</span>}
+                </div>
+              </div>
+            )}
+          </article>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="table-wrap">
       <table className="grid-table">

@@ -3,6 +3,7 @@ import { DesignPackage, DesignRevision } from "../models/design.js";
 import { WorkOrder, Bom, Item } from "../models/index.js";
 import { recordAudit } from "./audit.js";
 import { announceAsync } from "./notificationCentre.js";
+import { inferFileMeta } from "./fileService.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 
 /**
@@ -112,22 +113,33 @@ const flattenFiles = (rev) =>
     ...(rev?.drawings || []).map((f) => ({ ...f, kind: "DRAWING" })),
     ...(rev?.cadFiles || []).map((f) => ({ ...f, kind: "CAD" })),
     ...(rev?.photos || []).map((f) => ({ ...f, kind: "PHOTO" })),
-  ].map((f) => ({
-    _id: f._id,
-    kind: f.kind,
-    /* An entry is either a populated FileAsset (how revisions store files) or
-       an older { file, name } entry. */
-    name: f.name || f.originalName || f.file?.originalName || "file",
-    mimeType: f.mimeType || f.file?.mimeType,
-    size: f.size || f.bytes || f.file?.bytes,
-    url: f.secureUrl || f.file?.secureUrl || null,
-    fileId: f.file?._id || f.file || f._id,
-    uploadedBy: f.uploadedBy?.name,
-    uploadedAt: f.uploadedAt,
-    /* Cloudinary serves images over a URL the browser can render inline; a CAD
-       file or a raw PDF cannot be thumbnailed and gets an icon instead. */
-    previewable: /^image\//i.test(f.mimeType || f.file?.mimeType || ""),
-  }));
+  ].map((f) => {
+    const fileId = f.file?._id || f.file || f._id;
+    const name = f.name || f.originalName || f.file?.originalName || "file";
+    const meta = inferFileMeta({
+      originalName: name,
+      mimeType: f.mimeType || f.file?.mimeType,
+      format: f.format || f.file?.format,
+    });
+    return {
+      _id: f._id,
+      kind: f.kind,
+      /* An entry is either a populated FileAsset (how revisions store files) or
+         an older { file, name } entry. */
+      name,
+      mimeType: meta.mimeType,
+      isPdf: meta.mimeType === "application/pdf",
+      size: f.size || f.bytes || f.file?.bytes,
+      url: f.secureUrl || f.file?.secureUrl || null,
+      downloadUrl: fileId ? `/api/files/${fileId}/download` : null,
+      fileId,
+      uploadedBy: f.uploadedBy?.name,
+      uploadedAt: f.uploadedAt,
+      /* Cloudinary serves images over a URL the browser can render inline; a CAD
+         file or a raw PDF cannot be thumbnailed and gets an icon instead. */
+      previewable: /^image\//i.test(meta.mimeType || ""),
+    };
+  });
 
 /* -------------------------------------------------------------------------- *
  * Finding or making the package
@@ -435,6 +447,32 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
   if (wo.engineeringStatus === "PENDING") wo.engineeringStatus = "IN_PROGRESS";
   await wo.save({ session });
 
+  /* Always keep OrderPackage synced whenever design files are uploaded on a WO. */
+  try {
+    const opkg = await import("./orderPackages.js");
+    const orderPkgId = wo.orderPackage || (wo.salesOrder ? (await opkg.linkWorkOrderSafe(wo, { actor }))?._id : null);
+    if (orderPkgId) {
+      await opkg.noteDesign(orderPkgId, pkg._id, {
+        source: String(pkg.orderPackage || "") === String(orderPkgId) ? "ORDER" : "WORK_ORDER",
+        actor,
+        silent: true,
+      });
+      await mongoose.models.OrderPackage?.updateOne(
+        { _id: orderPkgId },
+        {
+          $push: {
+            events: {
+              by: actor?._id,
+              byName: actor?.name || actor?.email || "",
+              kind: "DESIGN",
+              text: `${files.length} design file(s) uploaded on ${wo.number} (${pkg.number || pkg.code} ${revision.revisionNo})${changeReason ? ` — ${changeReason}` : ""}`,
+            },
+          },
+        },
+      );
+    }
+  } catch { /* non-blocking package sync */ }
+
   await recordAudit({
     action: "UPLOAD", module: "design", entityType: "WorkOrder",
     entityId: wo._id, entityNumber: wo.number, actor,
@@ -476,7 +514,7 @@ export async function designUsage(packageId) {
     .select("revisionNo sequence status changeReason approval drawings photos cadFiles createdAt")
     .populate("approval.approvedBy", "name")
     /* Revisions store FileAsset references directly (models/design.js). */
-    .populate("drawings photos cadFiles", "originalName secureUrl mimeType bytes provider uploadedBy createdAt")
+    .populate("drawings photos cadFiles", "originalName secureUrl mimeType format bytes provider uploadedBy createdAt")
     .sort({ sequence: -1 })
     .lean();
 

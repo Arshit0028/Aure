@@ -15,6 +15,7 @@ import {
   FileCode2,
 } from "lucide-react";
 import { api, get, post } from "../api/client.js";
+import { openFileAsset } from "../lib/openFileAsset.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import {
@@ -480,6 +481,9 @@ const readableSize = (bytes) => {
  * removing evidence of what was there.
  */
 function FileGrid({ files = [] }) {
+  const toast = useToast();
+  const [openingId, setOpeningId] = useState(null);
+
   if (!files.length) {
     return (
       <p className="muted" style={{ fontSize: 13, margin: 0 }}>
@@ -488,22 +492,34 @@ function FileGrid({ files = [] }) {
     );
   }
 
+  const handleOpen = async (f, { download = false } = {}) => {
+    const key = `${f.fileId || f._id}:${download ? "dl" : "view"}`;
+    setOpeningId(key);
+    try {
+      await openFileAsset(f, { download });
+    } catch (err) {
+      toast.error(err?.message || "Could not open this file.");
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
   return (
     <ul className="file-grid">
       {files.map((f) => {
         const meta = KIND_META[f.kind] || KIND_META.DRAWING;
         const Icon = meta.icon;
+        const hasTarget = Boolean(f.fileId || f._id || f.url);
+        const busy = openingId === `${f.fileId || f._id}:view` || openingId === `${f.fileId || f._id}:dl`;
         return (
-          <li key={f._id}>
-            <a
+          <li key={f._id} style={{ display: "grid", gap: 4 }}>
+            <button
+              type="button"
               className="file-tile"
-              href={f.url || undefined}
-              target="_blank"
-              rel="noreferrer"
-              /* No URL means the asset record is there but the file is not —
-                 worth saying rather than offering a dead link. */
-              aria-disabled={!f.url}
-              onClick={(e) => { if (!f.url) e.preventDefault(); }}
+              style={{ textAlign: "left", cursor: hasTarget ? "pointer" : "default", width: "100%" }}
+              disabled={!hasTarget || busy}
+              onClick={() => hasTarget && handleOpen(f, { download: false })}
+              title={f.isPdf ? `Open ${f.name}` : `Open or download ${f.name}`}
             >
               <span className="file-tile__preview">
                 {f.previewable && f.url ? (
@@ -516,12 +532,24 @@ function FileGrid({ files = [] }) {
               <span className="file-tile__meta">
                 {meta.label}
                 {f.size ? ` · ${readableSize(f.size)}` : ""}
-                {!f.url && " · unavailable"}
+                {!hasTarget && " · unavailable"}
+                {busy && " · loading…"}
               </span>
               {f.uploadedBy && (
                 <span className="file-tile__by">{f.uploadedBy}</span>
               )}
-            </a>
+            </button>
+            {hasTarget && (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={busy}
+                onClick={() => handleOpen(f, { download: true })}
+                style={{ justifyContent: "center", fontSize: 11.5 }}
+              >
+                <Download size={12} /> Download
+              </button>
+            )}
           </li>
         );
       })}

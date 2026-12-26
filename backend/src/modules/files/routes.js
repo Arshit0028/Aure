@@ -6,7 +6,7 @@ import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
 import { badRequest, notFound, forbidden } from '../../utils/errors.js';
-import { uploadFile, destroyFile, signedUploadParams, LOCAL_UPLOAD_DIR } from '../../services/fileService.js';
+import { uploadFile, destroyFile, signedUploadParams, readFileAsset, LOCAL_UPLOAD_DIR } from '../../services/fileService.js';
 
 
 /* local-files-hardened */
@@ -68,6 +68,28 @@ router.get('/', requirePermission('files.read'), asyncHandler(async (req, res) =
 
 router.get('/signature', requirePermission('files.create'), asyncHandler(async (req, res) =>
   ok(res, signedUploadParams({ category: req.query.category }))));
+
+/*
+ * Authenticated proxy download/preview for stored FileAssets (design drawings, PDFs, CAD, etc.).
+ * Ensures proper Content-Type (e.g. application/pdf), real filename extension, and automatic
+ * server-signed Cloudinary fallback when public raw/PDF delivery is blocked.
+ */
+const INLINE_SAFE_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+router.get('/:id/download', requirePermission('files.read', 'design.read', 'production.read'), asyncHandler(async (req, res) => {
+  const { buffer, mimeType, filename } = await readFileAsset(req.params.id);
+  const wantInline = req.query.inline === '1' || req.query.inline === 'true';
+  const disposition = wantInline && INLINE_SAFE_MIME.has(mimeType) ? 'inline' : 'attachment';
+  const asciiName = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader('Content-Length', String(buffer.length));
+  res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (disposition === 'inline') {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'");
+  }
+  res.send(buffer);
+}));
 
 router.get('/:id', requirePermission('files.read'), asyncHandler(async (req, res) => {
   const asset = await FileAsset.findById(req.params.id).populate('uploadedBy', 'name').lean();

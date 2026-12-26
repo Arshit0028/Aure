@@ -60,24 +60,42 @@ function StillWithDesign() {
       ) : loading && !data ? (
         <TableSkeleton rows={3} cols={5} />
       ) : (
-        <div className="table-wrap">
-          <table className="grid-table o2c-table">
-            <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Qty</th><th>Needed by</th></tr></thead>
-            <tbody>{rows.map((w) => (
-              <tr key={w._id} className="o2c-row" tabIndex={0}
-                onClick={() => navigate(`/production/work-orders/${w._id}`)}
-                onKeyDown={(e) => { if (e.key === "Enter") navigate(`/production/work-orders/${w._id}`); }}>
-                <td data-label="Work order">
-                  <Link to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}><b>{w.number}</b></Link>
-                  <div className="o2c-muted o2c-small">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div>
-                </td>
-                <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
-                <td data-label="Floor">{w.shopfloorLabel}</td>
-                <td data-label="Qty" className="num">{fmtNum(w.quantity, 6)}</td>
-                <td data-label="Needed by" className="o2c-small">{w.requiredBy ? fmtDate(w.requiredBy) : "—"}<div className="o2c-muted">{words(w.productionStage)}</div></td>
-              </tr>
-            ))}</tbody>
-          </table>
+        <div className="prod-card-grid prod-card-grid--compact">
+          {rows.map((w) => (
+            <article
+              key={w._id}
+              className="prod-card prod-card--click"
+              tabIndex={0}
+              onClick={() => navigate(`/production/work-orders/${w._id}`)}
+              onKeyDown={(e) => { if (e.key === "Enter") navigate(`/production/work-orders/${w._id}`); }}
+            >
+              <div className="prod-card__head">
+                <div style={{ minWidth: 0 }}>
+                  <Link className="prod-card__id" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{w.number}</Link>
+                  <div className="prod-card__sub">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div>
+                </div>
+                {w.shopfloorLabel && <span className="prod-card__floor">{w.shopfloorLabel}</span>}
+              </div>
+              <div className="prod-card__product">
+                <strong>{w.item?.name || "—"}</strong>
+                {w.item?.sku && <span className="mono-xs">{w.item.sku}</span>}
+              </div>
+              <div className="prod-card__metrics">
+                <div className="prod-card__metric">
+                  <small>Quantity</small>
+                  <strong>{fmtNum(w.quantity, 6)}</strong>
+                </div>
+                <div className="prod-card__metric">
+                  <small>Needed by</small>
+                  <strong>{w.requiredBy ? fmtDate(w.requiredBy) : "—"}</strong>
+                </div>
+              </div>
+              <div className="prod-card__foot">
+                <StatusPill value={words(w.productionStage)} />
+                <Link className="btn btn--ghost btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>Open WO</Link>
+              </div>
+            </article>
+          ))}
         </div>
       )}
       {meta?.total > rows.length && <p className="o2c-muted o2c-small" style={{ padding: "8px 12px" }}>Showing {rows.length} of {meta.total}.</p>}

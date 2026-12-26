@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CircleAlert, Factory, ArrowRight, RefreshCw } from "lucide-react";
+import { CircleAlert, Factory, ArrowRight, RefreshCw, LayoutGrid, List, Calendar } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { put, getWorkingPlant } from "../../api/client.js";
@@ -20,7 +20,7 @@ import "../../styles/easy-workspace.css";
  * Production's work orders, by shop floor: HT Panel | LT Panel | Transformer | Medical Equipment |
  * Other (GET /api/production/floor/work-orders). A sales order's work orders appear here once Design
  * has handed the order over; each person sees the floors assigned to them on Setup › Access.
- * Rows open the work order, where material, production entries, WIP and completion are booked.
+ * Cards open the work order, where material, AI BOM/design upload, production entries, WIP and completion are booked.
  */
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
@@ -30,6 +30,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const plantAccess = usePlantAccess();
   const isNational = Boolean(plantAccess?.plants?.some(p => isNationalCode(p.code) && String(p._id) === getWorkingPlant()));
   const [planning, setPlanning] = useState(null);
+  const [viewMode, setViewMode] = useState("cards");
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const floor = sp.get("floor") || "";
@@ -56,7 +57,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   return (
     <>
       {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
-        subtitle="Work orders Design has handed over, by shop floor. Open one to issue material, book production, track WIP and complete it for Quality."
+        subtitle="Work orders Design has handed over, by shop floor. Open one to upload BOM/design, issue material, book production, track WIP and complete it for Quality."
         actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
       <section className="easy-surface">
         <div className="easy-heading">
@@ -87,7 +88,16 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
       {scope && assigned && meta.floors.length === 0 &&
         <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
-      <div className="focus-section-heading"><h2>Work Order queue</h2><p>Plan incoming work and continue existing jobs from one queue.</p></div>
+      <div className="prod-queue-bar">
+        <div>
+          <h2>Work Order queue</h2>
+          <p>Plan incoming work and continue existing jobs from one queue.</p>
+        </div>
+        <div className="prod-view-toggle" role="group" aria-label="View layout">
+          <button type="button" className={viewMode === "cards" ? "is-on" : ""} onClick={() => setViewMode("cards")}><LayoutGrid size={13} /> Cards</button>
+          <button type="button" className={viewMode === "list" ? "is-on" : ""} onClick={() => setViewMode("list")}><List size={13} /> List</button>
+        </div>
+      </div>
       {scope && rows.length > 0 && (
         <section className="easy-page-summary" aria-label="Current page summary">
           <div><strong>{total}</strong><small>Matching jobs in this view</small></div>
@@ -108,7 +118,80 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
           : (loading || refreshing) ? <TableSkeleton rows={4} cols={6} />
             : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Orders arrive here when Design hands them over to Production." : "Nothing here."} />
-              : (
+              : viewMode === "cards" ? (
+                <div className="prod-card-grid">
+                  {rows.map((w) => {
+                    const needsPlan = canPlan(w) && (!w.plannedStart || !w.plannedEnd);
+                    const act = productionAction(w);
+                    const builtPct = Number(w.quantity) > 0 ? Math.min(100, Math.round((Number(w.producedQty || 0) / Number(w.quantity)) * 100)) : 0;
+                    return (
+                      <article
+                        key={w._id}
+                        className="prod-card prod-card--click"
+                        tabIndex={0}
+                        onClick={() => navigate(`/production/work-orders/${w._id}`)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) navigate(`/production/work-orders/${w._id}`); }}
+                      >
+                        <div className="prod-card__head">
+                          <div style={{ minWidth: 0 }}>
+                            <Link className="prod-card__id" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{w.number}</Link>
+                            <div className="prod-card__sub">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div>
+                          </div>
+                          <div className="prod-card__badges">
+                            {w.shopfloorLabel && <span className="prod-card__floor">{w.shopfloorLabel}</span>}
+                            <StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} />
+                          </div>
+                        </div>
+
+                        <div className="prod-card__product">
+                          <strong>{w.item?.name || "—"}</strong>
+                          {w.item?.sku && <span className="mono-xs">{w.item.sku}</span>}
+                        </div>
+
+                        <div className="prod-card__metrics">
+                          <div className="prod-card__metric">
+                            <small>Built progress</small>
+                            <strong>{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</strong>
+                            <div className="prod-card__bar"><i style={{ width: `${builtPct}%` }} /></div>
+                          </div>
+                          <div className="prod-card__metric">
+                            <small>Stage</small>
+                            <strong>{needsPlan ? "Awaiting planning" : act.stage}</strong>
+                            <div style={{ fontSize: 11.5, color: "var(--text-2)", marginTop: 2 }}>{needsPlan ? "Set production schedule" : act.detail}</div>
+                          </div>
+                        </div>
+
+                        <div className="prod-card__meta">
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <Calendar size={12} aria-hidden="true" />
+                            {w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}
+                          </span>
+                          {w.requiredBy && <span>Due <strong>{fmtDate(w.requiredBy)}</strong></span>}
+                        </div>
+
+                        <div className="prod-card__foot" onClick={(e) => e.stopPropagation()}>
+                          {needsPlan ? (
+                            <button type="button" className="btn btn--primary btn--sm" disabled={busy || refreshing} onClick={() => setPlanning(w._id)}>
+                              Plan WO <ArrowRight size={13} />
+                            </button>
+                          ) : (
+                            <>
+                              <Link className="btn btn--primary btn--sm" to={`/production/work-orders/${w._id}`}>
+                                {act.action} <ArrowRight size={13} />
+                              </Link>
+                              {canPlan(w) && (
+                                <button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={() => setPlanning(w._id)}>
+                                  Re-plan
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
                 <div className="table-wrap">
                   <table className="grid-table o2c-table">
                     <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th><th>Next action</th></tr></thead>
