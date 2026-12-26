@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { GitBranch, Upload, Check, X, Plus, Trash2, ListChecks } from "lucide-react";
+import { GitBranch, Check, X, Plus, Trash2, ListChecks, Sparkles, CheckCircle2, AlertTriangle, Layers } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { api } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
-import { Panel, Skeleton } from "./primitives.jsx";
+import { Panel, Skeleton, fmtNum } from "./primitives.jsx";
 import ItemSearch from "./ItemSearch.jsx";
 import ItemChooser from "./ItemChooser.jsx";
 import ItemCell from "./ItemCell.jsx";
@@ -15,12 +15,25 @@ import "../styles/costing.css";
  * This work order's BOM against the BOM revision it was planned from (round 99: it used to be the
  * product's default BOM — for a work order on a customer's own BOM, somebody else's BOM).
  *
- * Changing it changes THIS work order only: propose (edit, or upload the
- * customer-specific BOM as Excel) → an approver applies it → logged. Material
- * already issued cannot be dropped. "Make it the standard" turns it into the
- * product's next draft BOM version, which goes through normal BOM approval.
+ * Supports both:
+ *   1. AI Free-Format BOM Upload (any Excel / CSV / PDF — no rigid template): AI reads the file,
+ *      auto-matches every line against the active plant's Item Master by SKU and item name,
+ *      handles duplicates cleanly, attaches to the WO in one step, and auto-syncs OrderPackage.
+ *   2. Manual editing / change-order proposal & approval workflow.
  */
 const BADGE = { ADDED: ["Added", "cr-pill--new"], CHANGED: ["Changed", "cr-pill--warn"], REMOVED: ["Removed", "cr-pill--bad"], SAME: ["As planned", "cr-pill--muted"] };
+
+const MATCH_LABEL = {
+  EXACT_SKU: ["Exact SKU", "cr-pill--ok"],
+  NORMALISED_SKU: ["Code Match", "cr-pill--ok"],
+  EXACT_NAME: ["Item Name", "cr-pill--ok"],
+  EXACT_NAME_DEDUPED: ["Name · Deduped", "cr-pill--new"],
+  PLANT_ALIAS: ["Plant Alias", "cr-pill--ok"],
+  FUZZY_NAME: ["Name Match", "cr-pill--new"],
+  AI_NAME_MATCH: ["AI Matched", "cr-pill--new"],
+  MANUAL_PICK: ["Selected", "cr-pill--ok"],
+  UNMATCHED: ["Unmatched", "cr-pill--warn"],
+};
 
 /**
  * `bar`: the compact form shown above the work order's Components table — the
@@ -38,11 +51,14 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
   const loading = fromPage ? Boolean(viewLoading) && !view : !view && own.loading;
   const reload = view ? () => {} : own.reload;
   const [edit, setEdit] = useState(null); // { rows:[{item, sku, name, requiredQty}], reason, source }
+  const [aiPreview, setAiPreview] = useState(null); // { file, summary, mergedDuplicates, skipped, rows, autoCreateMissing, qtyMode, lastFile }
   const [busy, setBusy] = useState(false);
+  const [aiUploading, setAiUploading] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [note, setNote] = useState("");
-  /* Only production changes what a work order is made from; approval is unchanged. */
+  /* Production & design can upload/attach a BOM on a work order. */
   const mayPropose = can("production.create");
+  const mayAiUpload = can("production.create", "design.create", "design.update");
   const mayApprove = can("production.approve") || can("design.approve");
 
   const call = async (fn, ok) => {
@@ -58,30 +74,106 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
     : ({ children }) => <Panel title={<><GitBranch size={15} /> Work-order BOM {v.workOrder.customised && <span className="cr-pill cr-pill--warn">Customised for this order</span>}</>}>{children}</Panel>;
   const closed = ["COMPLETED", "CLOSED", "CANCELLED"].includes(v.workOrder.status);
   const startEdit = () => setEdit({ source: "MANUAL", reason: "", rows: v.lines.filter((l) => l.woQty > 0).map((l) => ({ item: l.item, sku: l.sku, name: l.name, requiredQty: String(l.woQty), issued: l.issuedQty || 0 })) });
-  const upload = async (file) => {
+
+  const uploadAiBom = async (file, qtyMode = "PER_UNIT") => {
+    if (!file) return;
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("quantity", String(v.workOrder.quantity));
+    fd.append("qtyMode", qtyMode);
+    setAiUploading(true);
+    try {
+      const res = await api.post(`/bom-engineering/work-orders/${woId}/ai-bom-preview`, fd);
+      const p = res.data?.data ?? res.data;
+      setEdit(null);
+      setAiPreview({
+        file: p.file,
+        summary: p.summary,
+        mergedDuplicates: p.mergedDuplicates || [],
+        skipped: p.skipped || [],
+        qtyMode,
+        lastFile: file,
+        autoCreateMissing: false,
+        rows: (p.lines || []).map((l, idx) => ({
+          key: `${l.row}-${idx}-${l.item?._id || l.rawName}`,
+          row: l.row,
+          sourceRows: l.sourceRows || [l.row],
+          rawSku: l.rawSku || "",
+          rawName: l.rawName || "",
+          rawUom: l.rawUom || "",
+          match: l.match || "UNMATCHED",
+          matchReason: l.matchReason || "",
+          confidence: l.confidence || 0,
+          item: l.item || null,
+          candidates: l.candidates || [],
+          masterDuplicates: l.masterDuplicates || [],
+          quantity: l.quantity,
+          requiredQty: String(l.requiredQty ?? l.quantity ?? 1),
+          scrapPct: l.scrapPct || 0,
+          rate: l.rate ?? null,
+          remarks: l.remarks || "",
+          freeQty: l.freeQty,
+          shortageQty: l.shortageQty,
+          uomWarning: l.uomWarning || null,
+        })),
+      });
+      const dupMsg = p.summary?.duplicatesMerged ? ` · ${p.summary.duplicatesMerged} duplicate row(s) merged` : "";
+      toast.success(`AI read ${p.summary?.rows || 0} component(s) from ${file.name} (${p.summary?.resolved || 0} matched on plant Item Master${dupMsg}).`);
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || "Could not read that BOM file.");
+    } finally {
+      setAiUploading(false);
+    }
+  };
+
+  const attachAiBom = async () => {
+    if (!aiPreview?.rows?.length) return;
+    const valid = aiPreview.rows.filter((r) => Number(r.requiredQty) > 0 && (r.item?._id || (aiPreview.autoCreateMissing && r.rawName)));
+    if (!valid.length) {
+      toast.error("Match at least one item to the plant Item Master (or allow adding missing items) before attaching.");
+      return;
+    }
     setBusy(true);
     try {
-      const res = await api.post("/bom-engineering/upload-preview", fd);
-      const p = res.data?.data ?? res.data;
-      if (p.template?.productSku && v.workOrder.item?.sku && p.template.productSku !== String(v.workOrder.item.sku).toUpperCase()) {
-        toast.error(`This file is for ${p.template.productSku}, not ${v.workOrder.item.sku}. Nothing was loaded.`);
-        return;
-      }
-      if (p.template?.workOrder && p.template.workOrder !== v.workOrder.number) {
-        toast.error(`This file was exported from ${p.template.workOrder}. Check it is meant for ${v.workOrder.number} before sending it for approval.`);
-      }
-      const bad = p.lines.filter((l) => !l.resolved);
-      setEdit({ source: "UPLOAD", reason: "", rows: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, requiredQty: String(l.requiredQty) })) });
-      /* Headings and totals the reader set aside (round 113) — said, so nothing goes missing silently. */
-      const aside = (p.skipped || []).length ? ` ${p.skipped.length} heading/total row(s) set aside (${p.skipped.slice(0, 3).map((x) => `row ${x.row} “${x.text}”`).join(", ")}${p.skipped.length > 3 ? " …" : ""}).` : "";
-      if (bad.length) toast.error(`${bad.length} row(s) not taken: ${bad.slice(0, 5).map((l) => `${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")} — fix the file or add them by hand.${aside}`);
-      else toast.success(`${p.lines.length} component(s) read${p.file?.sheet ? ` from “${p.file.sheet}”` : ""}.${aside} Check the quantities, then send for approval.`);
-    } catch (err) { toast.error(err.response?.data?.error?.message || err.message); }
-    finally { setBusy(false); }
+      const res = await api.post(`/bom-engineering/work-orders/${woId}/ai-bom-attach`, {
+        filename: aiPreview.file?.name || "",
+        autoCreateMissing: Boolean(aiPreview.autoCreateMissing),
+        components: valid.map((r) => ({
+          item: r.item?._id || null,
+          rawName: r.rawName,
+          rawSku: r.rawSku,
+          rawUom: r.rawUom,
+          requiredQty: Number(r.requiredQty),
+          scrapPct: Number(r.scrapPct || 0),
+          rate: r.rate,
+          remarks: r.remarks,
+        })),
+      });
+      const out = res.data?.data ?? res.data;
+      const syncText = out?.orderPackage?.synced ? ` and Order Package ${out.orderPackage.ref} auto-updated` : "";
+      const createdText = out?.createdItems?.length ? ` (${out.createdItems.length} new raw material(s) added to Item Master)` : "";
+      toast.success(`BOM attached to ${v.workOrder.number}${out?.bom?.label ? ` (${out.bom.label})` : ""}${syncText}${createdText}.`);
+      setAiPreview(null);
+      reload();
+      onChanged?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || "Could not attach BOM to this work order.");
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const updateAiRow = (idx, patch) => {
+    setAiPreview((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+      };
+    });
+  };
+
+  const matchedCount = aiPreview ? aiPreview.rows.filter((r) => Boolean(r.item?._id)).length : 0;
+  const unmatchedCount = aiPreview ? aiPreview.rows.filter((r) => !r.item?._id).length : 0;
 
   return (
     <Wrap>
@@ -90,8 +182,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
         <span>
           {v.bom ? <strong className="mono">{v.bom.label}</strong> : <strong>No BOM attached</strong>}
           {" · "}{v.workOrder.customised ? "changed for this order" : "as planned"}
-          {!v.bom ? " · attach one from this order's package to compare" : ""} · for {v.workOrder.quantity} unit(s).
-          Changes here apply to this work order only and attach once approved.
+          {!v.bom ? " · upload any Excel/CSV/PDF BOM — AI auto-matches your plant Item Master & updates the Order Package" : ""} · for {v.workOrder.quantity} unit(s).
         </span>
       </div>
 
@@ -109,7 +200,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
         </div>
       )}
 
-      {!edit && (
+      {!edit && !aiPreview && (
         <>
           {!bar && <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="grid-table">
@@ -127,20 +218,204 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
               </tbody>
             </table>
           </div>}
-          {!closed && mayPropose && !v.pending && (
-            <div className="cr-row">
-              <button className="btn btn--ghost btn--sm" onClick={startEdit}>Change for this order</button>
-              <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/work-orders/${woId}/bom/export`).catch((e) => toast.error(e.message))}>Export this order's BOM (Excel)</button>
-              <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template?workOrder=${woId}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
-              <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Upload this order's BOM (Excel)
-                <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
-              </label>
+          {!closed && (mayAiUpload || mayPropose) && !v.pending && (
+            <div className="cr-row" style={{ flexWrap: "wrap", gap: 8 }}>
+              {mayAiUpload && (
+                <label className="btn btn--primary btn--sm" style={{ cursor: aiUploading ? "wait" : "pointer" }}>
+                  <Sparkles size={13} /> {aiUploading ? "AI reading BOM & matching Item Master…" : "AI Upload BOM (Any Excel / CSV / PDF)"}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.pdf"
+                    hidden
+                    disabled={aiUploading || busy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) uploadAiBom(f, "PER_UNIT");
+                    }}
+                  />
+                </label>
+              )}
+              {mayPropose && <button className="btn btn--ghost btn--sm" onClick={startEdit}>Edit BOM lines</button>}
+              <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/work-orders/${woId}/bom/export`).catch((e) => toast.error(e.message))}>Export BOM (Excel)</button>
               {v.workOrder.customised && (can("production.create") || can("design.create")) && (
                 <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => { if (window.confirm("Create the product's next DRAFT BOM version from this work order's BOM? It still needs BOM approval before it becomes the standard.")) call(() => api.post(`/bom-engineering/work-orders/${woId}/promote`, { reason: "Customer change adopted as standard" }), "Draft standard BOM created — submit it for approval under Bills of material"); }}>Make it the standard BOM</button>
               )}
             </div>
           )}
         </>
+      )}
+
+      {aiPreview && (
+        <div className="ai-bom-preview" style={{ marginTop: 12 }}>
+          <div className="ai-bom-preview__head">
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <Sparkles size={15} style={{ color: "var(--accent)" }} />
+                <strong>AI BOM Match Preview</strong>
+                <span className="mono-xs muted">{aiPreview.file?.name}{aiPreview.file?.sheet ? ` · ${aiPreview.file.sheet}` : ""}</span>
+              </div>
+              <div className="ai-bom-pills" style={{ marginTop: 6 }}>
+                <span className="cr-pill cr-pill--ok"><CheckCircle2 size={11} /> {matchedCount} matched to Plant Item Master</span>
+                {aiPreview.summary?.aiMatched > 0 && <span className="cr-pill cr-pill--new">{aiPreview.summary.aiMatched} matched by AI name check</span>}
+                {aiPreview.mergedDuplicates.length > 0 && <span className="cr-pill cr-pill--new">{aiPreview.mergedDuplicates.length} duplicate row(s) merged</span>}
+                {aiPreview.summary?.masterDuplicatesHandled > 0 && <span className="cr-pill cr-pill--new">{aiPreview.summary.masterDuplicatesHandled} Item Master duplicate(s) auto-resolved</span>}
+                {unmatchedCount > 0 && <span className="cr-pill cr-pill--warn"><AlertTriangle size={11} /> {unmatchedCount} unmatched</span>}
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <label className="muted cr-small" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                File quantities are:
+                <select
+                  className="select"
+                  style={{ height: 30, fontSize: 12 }}
+                  value={aiPreview.qtyMode}
+                  disabled={aiUploading || busy}
+                  onChange={(e) => aiPreview.lastFile && uploadAiBom(aiPreview.lastFile, e.target.value)}
+                >
+                  <option value="PER_UNIT">Per 1 unit (× {v.workOrder.quantity})</option>
+                  <option value="TOTAL">Total for this WO</option>
+                </select>
+              </label>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAiPreview(null)} disabled={busy}>Cancel</button>
+            </div>
+          </div>
+
+          {aiPreview.mergedDuplicates.length > 0 && (
+            <div className="banner info" style={{ margin: "8px 0", fontSize: 12.5 }}>
+              <strong>Duplicate lines merged automatically:</strong>{" "}
+              {aiPreview.mergedDuplicates.slice(0, 4).map((d) => `${d.sku || d.name} (rows ${d.rows.join(" + ")} → ${d.combinedQty})`).join("; ")}
+              {aiPreview.mergedDuplicates.length > 4 ? ` +${aiPreview.mergedDuplicates.length - 4} more` : ""}.
+            </div>
+          )}
+
+          <div className="ai-bom-cards">
+            {aiPreview.rows.map((r, i) => {
+              const badge = MATCH_LABEL[r.match] || MATCH_LABEL.UNMATCHED;
+              const altOptions = [...(r.masterDuplicates || []), ...(r.candidates || [])].filter(
+                (c, idx, arr) => c?._id && String(c._id) !== String(r.item?._id || "") && arr.findIndex((x) => String(x._id) === String(c._id)) === idx,
+              );
+              return (
+                <div key={r.key} className={`ai-bom-card${r.item?._id ? "" : " is-unmatched"}`}>
+                  <div className="ai-bom-card__top">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ai-bom-card__source">
+                        <span className="mono-xs muted">Row {r.sourceRows.join("+")}</span>
+                        {r.rawSku && <span className="mono-xs">{r.rawSku}</span>}
+                        <strong>{r.rawName || r.rawSku}</strong>
+                        {r.rawUom && <span className="muted cr-small">({r.rawUom})</span>}
+                      </div>
+                      {r.matchReason && <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{r.matchReason}</div>}
+                    </div>
+                    <span className={`cr-pill ${badge[1]}`}>{badge[0]}</span>
+                  </div>
+
+                  <div className="ai-bom-card__body">
+                    <div className="ai-bom-card__match">
+                      {r.item?._id ? (
+                        <div className="ai-bom-matched-item">
+                          <div>
+                            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.item.name}</div>
+                            <div className="mono-xs muted">
+                              {r.item.sku}{r.item.uom ? ` · ${r.item.uom}` : ""}
+                              {r.freeQty != null ? ` · Free stock: ${fmtNum(r.freeQty, 2)}` : ""}
+                              {r.shortageQty > 0 ? <span style={{ color: "var(--alert)", fontWeight: 600 }}> · Short {fmtNum(r.shortageQty, 2)}</span> : ""}
+                            </div>
+                            {r.uomWarning && <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 2 }}>{r.uomWarning}</div>}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            style={{ fontSize: 11 }}
+                            onClick={() => updateAiRow(i, { item: null, match: "UNMATCHED", matchReason: "Choose another item from Plant Item Master" })}
+                          >
+                            Change
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: "grid", gap: 6 }}>
+                          <ItemSearch
+                            placeholder="Search Plant Item Master to match…"
+                            onPick={(it) => updateAiRow(i, {
+                              item: { _id: it._id, sku: it.sku, name: it.name, uom: it.uom?.code || it.uom || null },
+                              match: "MANUAL_PICK",
+                              matchReason: "Matched manually to plant Item Master",
+                            })}
+                          />
+                        </div>
+                      )}
+                      {altOptions.length > 0 && (
+                        <div className="ai-bom-alts">
+                          <span className="muted" style={{ fontSize: 11 }}>{r.masterDuplicates?.length ? "Other master duplicate:" : "Suggestions:"}</span>
+                          {altOptions.slice(0, 3).map((c) => (
+                            <button
+                              key={c._id}
+                              type="button"
+                              className="ai-bom-alt-chip"
+                              onClick={() => updateAiRow(i, { item: c, match: "MANUAL_PICK", matchReason: `Switched to ${c.sku}` })}
+                            >
+                              {c.sku} · {c.name}{c.uom ? ` (${c.uom})` : ""}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="ai-bom-card__qty">
+                      <label className="muted" style={{ fontSize: 11, display: "block", marginBottom: 3 }}>WO Req. Qty</label>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          className="input num-input"
+                          style={{ width: 96, height: 32 }}
+                          inputMode="decimal"
+                          value={r.requiredQty}
+                          onChange={(e) => updateAiRow(i, { requiredQty: e.target.value })}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          aria-label={`Remove ${r.rawName || r.rawSku}`}
+                          onClick={() => setAiPreview((prev) => ({ ...prev, rows: prev.rows.filter((_, j) => j !== i) }))}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="ai-bom-preview__foot">
+            <div style={{ display: "grid", gap: 4 }}>
+              {unmatchedCount > 0 && (
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(aiPreview.autoCreateMissing)}
+                    onChange={(e) => setAiPreview((prev) => ({ ...prev, autoCreateMissing: e.target.checked }))}
+                  />
+                  <span>Auto-add {unmatchedCount} unmatched item(s) to this plant&apos;s Item Master (checked for duplicates first)</span>
+                </label>
+              )}
+              <span className="muted" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Layers size={12} /> Attaches directly to {v.workOrder.number} and automatically updates the linked Order Package BOM.
+              </span>
+            </div>
+            <div className="cr-row" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={busy || (matchedCount === 0 && !aiPreview.autoCreateMissing)}
+                onClick={attachAiBom}
+              >
+                <Check size={14} /> {busy ? "Attaching & syncing…" : `Attach BOM (${aiPreview.autoCreateMissing ? aiPreview.rows.length : matchedCount} items) & Sync Order Package`}
+              </button>
+              <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => setAiPreview(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {edit && (

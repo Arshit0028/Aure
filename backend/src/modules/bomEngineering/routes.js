@@ -17,10 +17,11 @@ import * as svc from '../../services/bomEngineering.js';
  *                                                          its documents and missing data — profit.read only
  */
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10 } }).single('file');
+const aiBomUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 10 } }).single('file');
 
 export function createBomEngineeringRouter({ authenticate, requirePermission, service = svc }) {
   const r = Router();
-  const json = express.json({ limit: '1mb' });
+  const json = express.json({ limit: '2mb' });
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const send = (res, data, status = 200) => res.status(status).json({ data, meta: null, error: null });
   const can = (...p) => requirePermission(...p);
@@ -41,6 +42,33 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
       catch { throw Object.assign(new Error('Invalid column mapping.'), { status:400, expose:true }); }
     }
     send(res, await service.previewUpload({ buffer: req.file.buffer, filename: req.file.originalname, quantity: Number(req.body?.quantity) || 1, sheet: req.body?.sheet, mapping }));
+  }));
+
+  /* Free-format AI BOM import (any Excel, CSV, or PDF) -> auto-matches plant Item Master & merges duplicates. */
+  r.post('/work-orders/:id/ai-bom-preview', can('production.create', 'design.create', 'design.update'), run(async (req, res) => {
+    await new Promise((ok, no) => aiBomUpload(req, res, (e) => (e ? no(Object.assign(e, { status: 400, expose: true })) : ok())));
+    if (!req.file) throw Object.assign(new Error('Attach a BOM file (Excel, CSV, or PDF) in the "file" field.'), { status: 400, expose: true });
+    const { previewAiWoBom } = await import('../../services/aiWorkOrderBom.js');
+    send(res, await previewAiWoBom({
+      woId: req.params.id,
+      buffer: req.file.buffer,
+      filename: req.file.originalname,
+      qtyMode: req.body?.qtyMode === 'TOTAL' ? 'TOTAL' : 'PER_UNIT',
+      actor: req.user,
+    }));
+  }));
+
+  /* One-step attach AI-matched BOM to WO and automatically sync OrderPackage. */
+  r.post('/work-orders/:id/ai-bom-attach', can('production.create', 'design.create', 'design.update'), json, run(async (req, res) => {
+    const { attachAiWoBom } = await import('../../services/aiWorkOrderBom.js');
+    send(res, await attachAiWoBom({
+      woId: req.params.id,
+      components: req.body?.components,
+      autoCreateMissing: req.body?.autoCreateMissing === true,
+      filename: req.body?.filename,
+      reason: req.body?.reason,
+      actor: req.user,
+    }), 201);
   }));
 
   r.get('/work-orders/:id/bom', can('production.read', 'design.read'), run(async (req, res) => send(res, await service.woBomView(req.params.id))));

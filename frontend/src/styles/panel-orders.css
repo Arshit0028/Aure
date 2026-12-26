@@ -33,8 +33,8 @@
 .pnl-chip { border: 1px solid var(--line); background: var(--surface, #fff); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; color: var(--text-2); white-space: nowrap; }
 .pnl-chip b { font-variant-numeric: tabular-nums; margin-left: 3px; }
 .pnl-chip[aria-pressed="true"] { background: var(--color-iris-600, #4f46e5); border-color: var(--color-iris-600, #4f46e5); color: #fff; }
-.pnl-search { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong, var(--line)); border-radius: 10px; color: var(--text-3); margin-left: auto; min-width: 200px; }
-.pnl-search input { border: 0; outline: none; background: transparent; flex: 1; min-width: 0; font-size: 14px; color: var(--text-1); }
+.pnl-search { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 1px solid var(--line-strong, var(--line)); border-radius: 10px; color: var(--text-3); margin-left: auto; min-width: 280px; max-width: 100%; background: var(--surface); }
+.pnl-search input { border: 0; outline: none; background: transparent; flex: 1; min-width: 0; font-size: 13.5px; color: var(--text-1); }
 
 .pnl-bulk { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px;
   background: var(--surface, #fff); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(15, 23, 42, .06); }

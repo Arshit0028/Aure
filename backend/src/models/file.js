@@ -74,6 +74,7 @@ export const FileAsset = model(
     },
     resourceType: { type: String, default: "raw" },
     format: String,
+    mimeType: String,
     bytes: Number,
     originalName: String,
     category: {

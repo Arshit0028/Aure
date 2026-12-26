@@ -303,7 +303,7 @@ export default function WorkOrderDetail() {
           onChanged={refreshAll} context={<WorkOrderSteps workOrderId={id} inline />} />
       </section>
       <nav className="wo-section-nav" aria-label="Work order sections">
-        <a href="#wo-actions">Workflow actions</a><a href="#wo-readiness">Job readiness</a><a href="#wo-bom">BOM &amp; materials</a><a href="#wo-production">Production records</a><a href="#wo-controls">Approvals &amp; documents</a>
+        <a href="#wo-actions">Workflow actions</a><a href="#wo-readiness">Job readiness</a><a href="#wo-bom">BOM &amp; materials</a><a href="#wo-design">Design &amp; drawings</a><a href="#wo-production">Production records</a><a href="#wo-controls">Costing &amp; documents</a>
       </nav>
       <section id="wo-readiness" className="wo-section">
         {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={refreshAll} />}
@@ -312,6 +312,10 @@ export default function WorkOrderDetail() {
           <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
             <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); reloadAvailability(); reloadFlow(); }} />
           </WorkOrderLineBom>
+      </section>
+      <section id="wo-design" className="wo-section" style={{ marginBottom: 16 }}>
+        <DesignControl key={id} workOrderId={id} onChanged={refreshAll} />
+        {wo.salesOrder && can("production.read") && <div style={{ marginTop: 12 }}><ApprovedOrderDocuments workOrderId={id} /></div>}
       </section>
       <div className="wo-workspace-sections">
         <div className="stack wo-section" id="wo-production">
@@ -451,9 +455,6 @@ export default function WorkOrderDetail() {
 
         <div className="stack wo-section" id="wo-controls">
           {wo.salesOrder && <ProductSerialPanel kind="work" id={id} canEdit={can("production.update")} onChanged={refreshAll}/> }
-          <details className="wo-fold"><summary>Design, drawings &amp; engineering release</summary>
-            <div className="wo-fold-body"><DesignControl key={id} workOrderId={id} onChanged={refreshAll} />{wo.salesOrder && can("production.read") && <ApprovedOrderDocuments workOrderId={id} />}</div>
-          </details>
           <details className="wo-fold"><summary>Planning, costing &amp; financial information</summary>
             <div className="wo-fold-body stack">
               <WorkOrderProfit woId={id} />

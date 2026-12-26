@@ -1,11 +1,10 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import {
   uploadFile,
   destroyFile,
   validateFile,
+  readFileAsset,
+  inferFileMeta,
   MAX_BYTES,
-  LOCAL_UPLOAD_DIR,
 } from "./fileService.js";
 import { FileAsset } from "../models/index.js";
 import { badRequest, notFound } from "../utils/errors.js";
@@ -44,20 +43,15 @@ import { badRequest, notFound } from "../utils/errors.js";
  * Nothing but this file should know that.
  */
 
-/** Cloudinary keeps the bytes; this reads them back when we need them locally. */
-async function fetchRemote(url) {
-  const res = await fetch(url);
-  if (res.status === 401 || res.status === 403) {
-    throw Object.assign(new Error(`File storage (Cloudinary) refused to deliver the stored file (${res.status}). If it is a PDF: Cloudinary › Settings › Security › allow delivery of PDF and ZIP files.`), { status: 502, statusCode: 502, expose: true, code: 'STORAGE_REFUSED' });
-  }
-  if (!res.ok) throw badRequest(`Could not fetch the stored file (${res.status}).`);
-  return Buffer.from(await res.arrayBuffer());
-}
-
 /** Everything a caller might reasonably read, under the names they use. */
 function normalise(asset) {
   if (!asset) return null;
   const plain = asset.toObject ? asset.toObject() : asset;
+  const meta = inferFileMeta({
+    originalName: plain.originalName,
+    mimeType: plain.mimeType,
+    format: plain.format,
+  });
   return {
     ...plain,
     _id: plain._id,
@@ -66,7 +60,8 @@ function normalise(asset) {
     name: plain.originalName,
     url: plain.secureUrl,
     secureUrl: plain.secureUrl,
-    mimeType: plain.mimeType || plain.format,
+    downloadUrl: plain._id ? `/api/files/${plain._id}/download` : null,
+    mimeType: meta.mimeType,
     size: plain.bytes,
     bytes: plain.bytes,
   };
@@ -133,36 +128,12 @@ export async function get(fileId) {
 /**
  * The bytes.
  *
- * Cloudinary is remote, so this fetches over HTTPS; the local driver reads off
- * disk. Callers — PDF merging, the quotation package, attachment download —
- * only want a Buffer and should not have to know which driver is live.
+ * Delegates to `readFileAsset` so Cloudinary signed fallback and PDF verification
+ * apply consistently across PDF merging, email attachments, and downloads.
  */
 export async function readBuffer(fileId) {
-  const asset = await FileAsset.findById(fileId).lean();
-  if (!asset) throw notFound("That file is no longer on record.");
-
-  if (asset.provider === "cloudinary") {
-    if (!asset.secureUrl) throw badRequest("That file has no URL on record.");
-    return fetchRemote(asset.secureUrl);
-  }
-
-  /* The local driver stores `/files/local/<folder>/<name>`; strip the route
-     prefix to get back to the path on disk. */
-  const relative = String(asset.secureUrl || "").replace(/^\/files\/local\//, "");
-  if (!relative) throw badRequest("That file has no path on record.");
-
-  const full = path.join(LOCAL_UPLOAD_DIR, relative);
-  /* Refuse anything resolving outside the upload directory — a stored path is
-     data, and data from the database is still input. */
-  if (!full.startsWith(path.resolve(LOCAL_UPLOAD_DIR))) {
-    throw badRequest("That file path is not inside the upload directory.");
-  }
-
-  try {
-    return await fs.readFile(full);
-  } catch {
-    throw notFound(`The stored file is missing from disk: ${relative}`);
-  }
+  const { buffer } = await readFileAsset(fileId);
+  return buffer;
 }
 
 /** Removes the asset from the provider and the record from Mongo. */

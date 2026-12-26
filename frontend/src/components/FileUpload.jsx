@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Paperclip, Upload, FileText, Trash2, Download } from 'lucide-react';
 import { upload as uploadFile, del } from '../api/client.js';
+import { openFileAsset } from '../lib/openFileAsset.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { fmtDateTime } from './primitives.jsx';
 
@@ -15,6 +16,7 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
   const uploading=useRef(false);
   const toast = useToast();
   const [progress, setProgress] = useState(null);
+  const [openingId, setOpeningId] = useState(null);
   /*
    * Two shapes arrive here, and only one used to render.
    *
@@ -34,6 +36,7 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
       _id: f._id || asset?._id || f.file,
       fileId: asset?._id || (typeof f.file === "string" ? f.file : f._id),
       name: f.originalName || f.name || asset?.originalName || asset?.filename || "file",
+      mimeType: f.mimeType || asset?.mimeType || null,
       url: f.secureUrl || f.url || asset?.secureUrl || null,
       bytes: f.bytes ?? f.size ?? asset?.bytes,
       createdAt: f.createdAt || f.uploadedAt || asset?.createdAt,
@@ -95,6 +98,18 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
     } catch (err) { toast.error(err); }
   };
 
+  const handleOpen = async (f, { download = false } = {}) => {
+    const key = `${f.fileId || f._id}:${download ? 'dl' : 'view'}`;
+    setOpeningId(key);
+    try {
+      await openFileAsset(f, { download });
+    } catch (err) {
+      toast.error(err?.message || 'Could not open this file.');
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
   return (
     <div className="stack" style={{ gap: 10 }}>
       <div
@@ -131,13 +146,21 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
 
       {files.length > 0 && (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}>
-          {files.map((f) => (
+          {files.map((f) => {
+            const hasTarget = Boolean(f.fileId || f._id || f.url);
+            const isBusy = openingId === `${f.fileId || f._id}:view` || openingId === `${f.fileId || f._id}:dl`;
+            return (
             <li key={f._id} className="row" style={{ border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 10px' }}>
               <FileText size={15} className="muted" />
-              {f.url ? (
-                <a href={f.url} target="_blank" rel="noreferrer" style={{ fontSize: 13, textDecoration: 'underline' }}>
+              {hasTarget ? (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => handleOpen(f, { download: false })}
+                  style={{ fontSize: 13, textDecoration: 'underline', background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'inherit', textAlign: 'left' }}
+                >
                   {f.name}
-                </a>
+                </button>
               ) : (
                 /* Stored, but the URL did not come through — usually a parent
                    that returned the file as a bare id. Saying so beats a link
@@ -150,17 +173,16 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
                 {f.bytes ? `${Math.round(f.bytes / 1024)} KB` : ''}
                 {f.createdAt ? ` · ${fmtDateTime(f.createdAt)}` : ''}
               </span>
-              {f.url && (
-                <a
+              {hasTarget && (
+                <button
+                  type="button"
                   className="btn btn-ghost btn-sm"
-                  href={f.url}
-                  download={f.name}
-                  target="_blank"
-                  rel="noreferrer"
+                  disabled={isBusy}
+                  onClick={() => handleOpen(f, { download: true })}
                   title="Download"
                 >
                   <Download size={14} />
-                </a>
+                </button>
               )}
               {canDelete && (
                 <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => remove(f.fileId || f._id)} title="Remove">
@@ -168,7 +190,8 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
                 </button>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>
