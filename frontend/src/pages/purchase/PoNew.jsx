@@ -268,7 +268,7 @@ export default function PoNew() {
 
       <div className="po-layout">
         <div className="po-main">
-          <ProjectPoLink link={projectLink}/>
+          <ProjectPoLink link={projectLink} draftSubTotal={preview?.subTotal ?? lines.reduce((s, l) => s + (Number(l._qty || 0) * Number(l.rate || 0) * (1 - (Number(l.discountPct || 0) / 100))), 0)} />
           <Panel title={<span className="po-section-title"><Truck size={17} /> Supplier and delivery</span>}>
             <div className="po-fields po-supplier-fields">
               <Field label="Supplier *">

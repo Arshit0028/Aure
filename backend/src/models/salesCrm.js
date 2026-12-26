@@ -538,6 +538,7 @@ const notificationSchema = new Schema({
 }, { timestamps: true });
 
 notificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index({ recipient: 1, plant: 1, isRead: 1, createdAt: -1 });
 /* The bell lists a person's latest notifications, read or not, newest first: without this the
    database sorts all of that person's history on every screen (it grows every day). */
 notificationSchema.index({ recipient: 1, createdAt: -1 });

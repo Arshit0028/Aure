@@ -34,7 +34,7 @@ const ModuleRail = memo(function ModuleRail({
   const navigate = useNavigate();
 
   return (
-    <div className="ms-rail flex h-full w-[88px] shrink-0 flex-col items-center">
+    <div className="ms-rail flex h-full w-[74px] shrink-0 flex-col items-center">
       <button
         onClick={() => { navigate("/", { state: { module: "overview" } }); onClose?.(); }}
         type="button"

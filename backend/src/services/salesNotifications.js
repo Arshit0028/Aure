@@ -31,7 +31,9 @@ export async function notify({ recipients, type, title, body, severity = 'INFO',
   try {
     if(privateOutcome){const {resolveRecipients}=await import("./notifications/recipients.js");const audience=await resolveRecipients({to:ids,privateOutcome:true},{plant});ids=audience.to.map(u=>String(u._id)).filter(Boolean);if(!ids.length)return [];}
     return await writeNotifications(ids.map((recipient) => ({
-      recipient, type, title, body, severity, entityType, entityId, entityNumber, link, lead, dedupeKey,
+      recipient,
+      ...(plant ? { plant: plant?._id || plant } : {}),
+      type, title, body, severity, entityType, entityId, entityNumber, link, lead, dedupeKey,
       module: module || MODULE_OF(type),
       createdBy: createdBy?._id || createdBy
     })));
@@ -71,26 +73,26 @@ export async function usersWithPermission(permissionKey) {
 
 export const salesNotify = {
   quotationSubmitted: (quote, approvers, actor) => notify({
-    recipients: approvers, type: 'QUOTATION_APPROVAL', severity: 'WARNING',
+    recipients: approvers, plant: quote.plant, type: 'QUOTATION_APPROVAL', severity: 'WARNING',
     title: `${quote.number} needs your approval`,
     body: `${quote.customerName || 'Customer'} — ${fmt(quote.grandTotal)}`,
     entityType: 'Quotation', entityId: quote._id, entityNumber: quote.number,
     link: `/sales/quotations/${quote._id}`, lead: quote.lead, createdBy: actor
   }),
   quotationApproved: (quote, actor) => notify({
-    recipients: [quote.owner], type: 'QUOTATION_APPROVED', severity: 'SUCCESS',
+    recipients: [quote.owner], plant: quote.plant, type: 'QUOTATION_APPROVED', severity: 'SUCCESS',
     title: `${quote.number} approved`, body: 'You can send it to the customer now.',
     entityType: 'Quotation', entityId: quote._id, entityNumber: quote.number,
     link: `/sales/quotations/${quote._id}`, lead: quote.lead, createdBy: actor
   }),
   quotationRejected: (quote, reason, actor) => notify({
-    recipients: [quote.owner], type: 'QUOTATION_REJECTED', severity: 'CRITICAL',
+    recipients: [quote.owner], plant: quote.plant, type: 'QUOTATION_REJECTED', severity: 'CRITICAL',
     title: `${quote.number} was rejected`, body: reason || 'Open the quotation to see the approver comments.',
     entityType: 'Quotation', entityId: quote._id, entityNumber: quote.number,
     link: `/sales/quotations/${quote._id}`, lead: quote.lead, createdBy: actor
   }),
   customerResponded: (quote, response, recipients) => notify({
-    recipients, type: `CUSTOMER_${response.action}`,
+    recipients, plant: quote.plant, type: `CUSTOMER_${response.action}`,
     severity: response.action === 'ACCEPTED' ? 'SUCCESS' : response.action === 'REJECTED' ? 'CRITICAL' : 'WARNING',
     title: `Customer ${response.action.toLowerCase().replace('_', ' ')} ${quote.number}`,
     body: response.comments || '',
@@ -98,20 +100,20 @@ export const salesNotify = {
     link: `/sales/quotations/${quote._id}`, lead: quote.lead
   }),
   handoffRaised: (handoff, recipients) => notify({
-    recipients, type: `HANDOFF_${handoff.target}`, severity: 'WARNING',
+    recipients, plant: handoff.plant, type: `HANDOFF_${handoff.target}`, severity: 'WARNING',
     title: `${handoff.target === 'PRODUCTION' ? 'Production' : 'Store'} handoff ${handoff.number}`,
     body: `Against order ${handoff.salesOrderNumber}${handoff.requiredBy ? ` — required by ${new Date(handoff.requiredBy).toLocaleDateString('en-IN')}` : ''}`,
     entityType: 'Handoff', entityId: handoff._id, entityNumber: handoff.number,
     link: `/sales/handoffs/${handoff._id}`, lead: handoff.lead
   }),
   followUpDue: (followUp) => notify({
-    recipients: [followUp.owner], type: 'FOLLOW_UP_DUE', severity: 'WARNING',
+    recipients: [followUp.owner], plant: followUp.plant, type: 'FOLLOW_UP_DUE', severity: 'WARNING',
     title: `Follow-up due: ${followUp.subject}`,
     entityType: 'FollowUp', entityId: followUp._id, entityNumber: followUp.number,
     link: `/sales/leads/${followUp.lead}`, lead: followUp.lead
   }),
   quotationExpiring: (quote, days) => notify({
-    recipients: [quote.owner], type: 'QUOTATION_EXPIRING', severity: 'WARNING',
+    recipients: [quote.owner], plant: quote.plant, type: 'QUOTATION_EXPIRING', severity: 'WARNING',
     title: `${quote.number} expires in ${days} day${days === 1 ? '' : 's'}`,
     entityType: 'Quotation', entityId: quote._id, entityNumber: quote.number,
     link: `/sales/quotations/${quote._id}`, lead: quote.lead

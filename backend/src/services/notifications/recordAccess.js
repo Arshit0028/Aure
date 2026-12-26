@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { currentPlantScope,getRequestStore } from '../../tenancy/plantScope.js';
 import { OWNED, individualLevels, conditionFor, teamOf, effectiveLevel } from '../../tenancy/ownerScope.js';
 import { expand, withImplied } from '../../utils/permissions.js';
+import { shopfloorPlantIds } from '../shopfloorPlants.js';
 
 const id=v=>String(v?._id||v||'');
 const valid=v=>mongoose.isValidObjectId(id(v));
@@ -61,20 +62,57 @@ export async function filterNewNotifications(rows){
  });
  return out.filter(Boolean);
 }
+
+/** Pure, tested plant-parallel filter for notifications so Plant 1 never leaks into Plant 2. */
+export function buildPlantNotificationCondition({ scopeIds = null, canReadProjects = false, nemrPlantId = null, nationalPlantId = null } = {}) {
+ const notProject = { $and: [{ type: { $ne: 'PROJECT_BG_EXPIRY' } }, { entityType: { $ne: 'NationalProject' } }] };
+ if (!Array.isArray(scopeIds) || scopeIds.length === 0) {
+   return canReadProjects ? {} : notProject;
+ }
+ const hasNemr = Boolean(nemrPlantId && scopeIds.some(x => String(x) === String(nemrPlantId)));
+ const hasNational = Boolean(nationalPlantId && scopeIds.some(x => String(x) === String(nationalPlantId)));
+
+ if (scopeIds.length === 1) {
+   const active = scopeIds[0];
+   if (!hasNemr) {
+     return canReadProjects ? { plant: active } : { $and: [{ plant: active }, notProject] };
+   }
+   const nemrMatch = { $or: [{ plant: active }, { plant: { $exists: false } }, { plant: null }] };
+   return { $and: [nemrMatch, notProject] };
+ }
+
+ const plantMatch = hasNemr
+   ? { $or: [{ plant: { $in: scopeIds } }, { plant: { $exists: false } }, { plant: null }] }
+   : { plant: { $in: scopeIds } };
+ if (!canReadProjects || !hasNational) return { $and: [plantMatch, notProject] };
+ return plantMatch;
+}
+
 /** For historical rows, match before pagination and before counts, without deleting history.
- * Inside a $lookup pipeline the `let` variables are $$kind / $$subject; a single $ would read a field
- * of the joined document instead, so no subject would ever match and the person's own history would vanish.
- * Lookup is only enabled for the explicitly restricted models. */
+ * Enforces parallel per-plant notification isolation based on the active working plant (X-Plant). */
 export async function projectNotificationCondition(userId){
- const actor=getRequestStore()?.req?.user;
- const scope=actor&&String(actor._id)===String(userId)&&actor.permissionSet?.has('projects.read')?await currentPlantScope():null;
- const notProject={$and:[{type:{$ne:'PROJECT_BG_EXPIRY'}},{entityType:{$ne:'NationalProject'}}]};
- return scope?.ids?.length===1?{$or:[notProject,{type:'PROJECT_BG_EXPIRY',plant:scope.ids[0]},{entityType:'NationalProject',plant:scope.ids[0]}]}:notProject;
+ const store=getRequestStore();
+ const actor=store?.req?.user;
+ if(!actor||String(actor._id)!==String(userId)){
+   return {$and:[{type:{$ne:'PROJECT_BG_EXPIRY'}},{entityType:{$ne:'NationalProject'}}]};
+ }
+ const [scope,plants]=await Promise.all([
+   currentPlantScope(),
+   shopfloorPlantIds(store).catch(()=>({nemr:null,national:null})),
+ ]);
+ const canReadProjects=Boolean(actor.permissionSet?.has('projects.read')||actor.permissionSet?.has('*'));
+ return buildPlantNotificationCondition({
+   scopeIds:scope?.ids||null,
+   canReadProjects,
+   nemrPlantId:plants?.nemr||null,
+   nationalPlantId:plants?.national||null,
+ });
 }
 export async function notificationVisibilityStages(userId){
  const access=await notificationAccess(userId);
  if(access.deny)return [{$match:{_id:null}}];
- const stages=[{$match:await projectNotificationCondition(userId)}];
+ const plantCond=await projectNotificationCondition(userId);
+ const stages=Object.keys(plantCond).length?[{$match:plantCond}]:[];
  const approvalModel=mongoose.models.ApprovalRequest;
  if(Object.keys(access.restricted).length){
    if(!approvalModel) stages.push({$match:{entityType:{$ne:'ApprovalRequest'}}});

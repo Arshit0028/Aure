@@ -77,7 +77,7 @@ body:has(.pot-dialog[open]) { overflow:hidden; }
 .po-receipt-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
 .po-detail-grid .po-receipt-totals { grid-template-columns:repeat(4,minmax(0,1fr)); margin:0 0 8px; gap:8px; font-variant-numeric:tabular-nums; }
 .po-receipt-totals dd { overflow-wrap:anywhere; }
-.po-detail-grid .po-receipts .p2p-scroll, .po-detail-grid .po-order-lines { max-height:min(52dvh,500px); overflow:auto; }
+.po-detail-grid .po-receipts .p2p-scroll, .po-detail-grid .po-order-lines { max-height:min(74dvh,780px); overflow:auto; }
 .po-detail-grid :is(.po-receipts .p2p-scroll,.po-order-lines) thead th { position:sticky; top:0; background:var(--surface-2); z-index:1; }
 @media(max-width:740px) {
   .pot-bar { padding:12px; gap:10px; }
