@@ -1426,3 +1426,117 @@
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* Complete dark-mode parity, responsive tab scroll, table polish & skeletons for National portal */
+.np-workspace .np-head > div:first-child { max-width: 780px; }
+.np-workspace th { border-bottom: 1px solid var(--np-border); }
+.np-workspace tbody tr:hover td { background: var(--np-surface-subtle); }
+.np-workspace .np-btn:focus-visible,
+.np-workspace .np-tabs button:focus-visible,
+.np-workspace .np-chip:focus-visible,
+.np-workspace .np-subnav-link:focus-visible { outline: 2px solid var(--np-accent); outline-offset: 2px; }
+.np-workspace .np-search:focus-within { border-color: var(--np-accent); box-shadow: 0 0 0 3px var(--np-accent-soft); }
+
+@media (max-width: 760px) {
+  .np-tabs {
+    width: 100%;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .np-tabs::-webkit-scrollbar { display: none; }
+  .np-tabs button { flex: 0 0 auto; white-space: nowrap; }
+}
+
+.np-skel-wrap { display: flex; flex-direction: column; gap: 18px; }
+.np-skel {
+  border-radius: 18px;
+  background: var(--np-surface-soft);
+  border: 1px solid var(--np-border);
+  animation: np-pulse 1.4s ease-in-out infinite;
+}
+.np-skel-head { height: 74px; max-width: 520px; }
+.np-skel-metric { height: 96px; }
+.np-skel-panel { height: 240px; border-radius: 22px; }
+@keyframes np-pulse { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .np-skel { animation: none; } }
+
+[data-theme="dark"] .np-workspace {
+  --np-ink: var(--text-1, #f1f0fa);
+  --np-muted: var(--text-2, #a6a2cb);
+  --np-accent: #4da3ff;
+  --np-accent-hover: #6bb4ff;
+}
+[data-theme="dark"] .np-subnav-link:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--np-ink);
+}
+[data-theme="dark"] .np-status {
+  background: rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .np-subcontract,
+[data-theme="dark"] .np-channel-handover {
+  background: rgba(139, 92, 246, 0.22);
+  color: #d8b4fe;
+}
+[data-theme="dark"] .np-in_house,
+[data-theme="dark"] .np-channel-email {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+[data-theme="dark"] .np-channel-badge {
+  background: rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .np-progress,
+[data-theme="dark"] .np-cost-bar {
+  background: rgba(255, 255, 255, 0.1);
+}
+[data-theme="dark"] .np-notice {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.34);
+}
+[data-theme="dark"] .np-notice-info {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+[data-theme="dark"] .np-notice-success {
+  background: var(--np-green-bg);
+  color: var(--np-green);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+[data-theme="dark"] .np-error {
+  background: var(--np-red-bg);
+  color: var(--np-red);
+  border-color: rgba(248, 113, 113, 0.36);
+}
+[data-theme="dark"] .np-stage-pill.is-pending {
+  background: rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .np-ai-panel {
+  background: rgba(10, 132, 255, 0.1);
+  border-color: rgba(77, 163, 255, 0.3);
+}
+[data-theme="dark"] .tp-rounding {
+  background: rgba(10, 132, 255, 0.12);
+}
+[data-theme="dark"] .np-workspace .np-sop-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+[data-theme="dark"] .np-workspace .np-sop-pill {
+  background: rgba(255, 255, 255, 0.11);
+}
+[data-theme="dark"] .np-btn-primary {
+  background: #0a84ff;
+  color: #ffffff;
+}
+[data-theme="dark"] .np-btn-primary:hover:not(:disabled) {
+  background: #2b96ff;
+}
+

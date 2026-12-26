@@ -6,10 +6,10 @@
 .civil-import .civil-metrics strong{font-size:1.15rem;font-variant-numeric:tabular-nums}
 .civil-import .civil-form label{display:flex;flex-direction:column;gap:6px;font-weight:600}
 .civil-import .civil-form input,.civil-import .civil-form select{border:1px solid var(--border,#dce3ea);border-radius:8px;padding:10px;color:inherit;background:transparent;min-width:0}
-.civil-import .civil-ok{color:#17834a;display:flex;align-items:center;gap:8px}.civil-import .civil-problem,.civil-import .civil-alert{color:#b42318}.civil-import .civil-alert{display:flex;align-items:center;gap:8px;padding:12px;border:1px solid currentColor;border-radius:10px}
+.civil-import .civil-ok{color:var(--emerald-600,#17834a);display:flex;align-items:center;gap:8px}.civil-import .civil-problem,.civil-import .civil-alert{color:var(--rose-600,#b42318)}.civil-import .civil-alert{display:flex;align-items:center;gap:8px;padding:12px;border:1px solid currentColor;border-radius:10px}
 .civil-import .civil-confirm{display:flex;align-items:flex-start;gap:9px;margin:16px 0;line-height:1.5}.civil-import .so-table td{white-space:normal}.civil-import .so-table td:nth-child(1){min-width:260px}.civil-import .so-table td:nth-child(7){min-width:190px}
 @media(max-width:600px){.civil-import .civil-card{padding:14px}.civil-import .civil-form,.civil-import .civil-metrics{grid-template-columns:1fr}}
-.civil-import .civil-card .so-table-scroll{max-height:560px;overflow:auto;margin-top:12px}
+.civil-import .civil-card .so-table-scroll{max-height:min(72dvh,760px);overflow:auto;margin-top:12px}
 .civil-import .civil-card .so-table thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}
 .civil-import .civil-card .so-table td:last-child{min-width:230px}
 .civil-import .civil-card details summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:6px}

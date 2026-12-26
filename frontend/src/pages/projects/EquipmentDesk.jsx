@@ -223,7 +223,13 @@ export default function EquipmentDesk() {
       </div>
 
       {error && <div className="np-notice np-error"><AlertTriangle size={17} /><span>{error}</span></div>}
-      {loading && <p role="status">Loading SS & Clean Room pipeline…</p>}
+      {loading && (
+        <div className="np-skel-wrap" role="status" aria-label="Loading SS and Clean Room pipeline">
+          <span className="sr-only">Loading SS & Clean Room pipeline…</span>
+          <div className="np-skel np-skel-panel" />
+          <div className="np-skel np-skel-panel" />
+        </div>
+      )}
 
       {/* Active Sales Order Tracker across all 7 Departments */}
       {!loading && (

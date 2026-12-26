@@ -214,7 +214,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   }, [toggleSidebar]);
 
   return (
-    <div className="ms-shell flex min-h-dvh">
+    <div className="ms-shell flex min-h-dvh" data-portal={national ? "national" : "nemr"}>
       <a
         href="#main-content"
         className="sr-only rounded-lg bg-ink-900 px-3 py-2 text-[13px] font-semibold text-white focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-80"
@@ -283,6 +283,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
           sidebarShortcut={SIDEBAR_SHORTCUT}
           module={active}
           currentPlant={currentPlant}
+          national={national}
         />
         <main id="main-content" tabIndex={-1} className="shell-main min-w-0 flex-1 outline-none">
           <NoPlantBanner plantAccess={plantAccess} />

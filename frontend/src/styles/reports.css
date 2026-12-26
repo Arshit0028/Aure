@@ -1,9 +1,9 @@
 /* Reports */
 .rp-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 960px) { .rp-layout { grid-template-columns: 1fr; } }
-.rp-catalogue { position: sticky; top: 12px; max-height: calc(100vh - 120px); overflow: auto; }
+.rp-catalogue { position: sticky; top: 12px; max-height: calc(100dvh - 104px); overflow: auto; }
 .rp-search { display: flex; align-items: center; gap: 6px; margin: 8px 10px; padding: 6px 9px; border: 1px solid var(--line, #e2e8f0); border-radius: 8px; }
-.rp-search input { border: 0; outline: 0; font: inherit; font-size: 13px; width: 100%; background: transparent; }
+.rp-search input { border: 0; outline: 0; font: inherit; font-size: 13px; width: 100%; background: transparent; color: inherit; }
 .rp-group { padding: 4px 6px 8px; }
 .rp-group__label { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3, #94a3b8); padding: 6px 8px 4px; }
 .rp-item { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: inherit; }
@@ -24,7 +24,7 @@
 .rp-warn--ok { background: var(--emerald-50, #ecfdf5); color: var(--emerald-800, #065f46); border-color: var(--emerald-200, #a7f3d0); }
 .rp-warn--bad { background: var(--rose-50, #fff1f2); color: var(--rose-800, #9f1239); border-color: var(--rose-200, #fecdd3); }
 .rp-empty { padding: 32px 16px; text-align: center; color: var(--text-3, #64748b); font-size: 13px; }
-.rp-table-wrap { overflow: auto; max-height: 64vh; margin-top: 10px; }
+.rp-table-wrap { overflow: auto; max-height: min(74dvh, 800px); margin-top: 10px; }
 .rp-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .rp-table th, .rp-table td { padding: 8px 12px; white-space: nowrap; border-bottom: 1px solid var(--line, #eef2f7); }
 .rp-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface, #fff); }

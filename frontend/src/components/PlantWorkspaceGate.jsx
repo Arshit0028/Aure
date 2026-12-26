@@ -39,8 +39,31 @@ export default function PlantWorkspaceGate({children,choose=false}){
  useEffect(()=>{if(!choose&&access&&!current&&access.plants?.length===1)select(access.plants[0]);},[access,current,choose]);
  if(!access&&!error)return <WorkspaceSkeleton />;
  if(!choose&&current)return <VerifiedPlant.Provider value={access}>{children}</VerifiedPlant.Provider>;
- return <main className="min-h-dvh flex items-center justify-center p-6" style={{background:'var(--page-bg,#f2f5fb)'}}><section className="w-full max-w-xl rounded-3xl border border-line surface p-7 shadow-sm">
- <h1 className="text-2xl font-bold text-primary">Choose your workspace</h1><p className="text-sm text-secondary mt-2 mb-5">Work in one authorized plant at a time. Your selected workspace determines what records are shown.</p>
- {error?<><p role="alert" className="text-red-600">{error}</p><button className="btn btn--primary mt-4" onClick={()=>setReload(x=>x+1)}>Retry</button></>:!access?<p>Verifying plant access…</p>:!access.plants?.length?<p role="alert">You have no active plant assignment. Ask an administrator to assign your plant.</p>:<div className="grid gap-3">{access.plants.map(p=><button key={p._id} type="button" className="flex gap-4 items-center text-left rounded-2xl border border-line surface p-4 hover:border-blue-500" onClick={()=>select(p)}>{isNationalCode(p.code)?<img src="/national-logo.png" loading="lazy" width="48" height="36" alt="" className="h-9 w-12 object-contain rounded-lg bg-white"/>:<Factory size={25} className="text-blue-600"/>}<span className="flex-1"><strong className="block text-primary">{p.name}</strong><small className="text-secondary">{p.code}</small></span><ArrowUpRight size={18}/></button>)}</div>}
- {choose&&current&&<a href="/" className="btn btn--secondary mt-5">Return to current workspace</a>}</section></main>;
+ return <main className="min-h-dvh flex items-center justify-center p-5 sm:p-8" style={{background:'var(--canvas)',backgroundImage:'var(--grad-canvas)'}}>
+  <section className="w-full max-w-xl rounded-3xl border border-line surface p-6 sm:p-8 shadow-md">
+   <div className="eyebrow mb-2">Workspace Access</div>
+   <h1 className="text-2xl font-bold text-primary tracking-tight">Choose your workspace</h1>
+   <p className="text-[13.5px] text-secondary mt-2 mb-6 leading-relaxed">Work in one authorized plant at a time. Your selected workspace scopes all records, approvals, and notifications.</p>
+   {error?<><div role="alert" className="banner banner--risk mb-4">{error}</div><button className="btn btn--primary" onClick={()=>setReload(x=>x+1)}>Retry</button></>:!access?<p className="text-sm text-secondary">Verifying plant access…</p>:!access.plants?.length?<p role="alert" className="banner banner--warn">You have no active plant assignment. Ask an administrator to assign your plant.</p>:<div className="grid gap-3">{access.plants.map(p=>{
+    const nat=isNationalCode(p.code);
+    const isCurrent=current&&String(current._id)===String(p._id);
+    return <button key={p._id} type="button" className="group flex gap-4 items-center text-left rounded-2xl border border-line surface p-4 transition-all duration-150 hover:-translate-y-0.5 hover:border-iris-400 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-500" onClick={()=>select(p)}>
+     <span className="grid h-11 w-13 shrink-0 place-items-center rounded-xl border border-line bg-white p-1.5 shadow-xs">
+      {nat?<img src="/national-logo.png" loading="lazy" width="48" height="36" alt="" className="h-8 w-11 object-contain"/>:<Factory size={22} className="text-iris-600"/>}
+     </span>
+     <span className="min-w-0 flex-1">
+      <strong className="flex items-center gap-2 text-[15px] font-semibold text-primary">
+       <span className="truncate">{p.name}</span>
+       {isCurrent&&<span className="pill pill--ok">Current</span>}
+      </strong>
+      <small className="mt-0.5 block text-[12px] text-secondary">
+       <span className="mono">{p.code}</span> · {nat?'Turnkey EPC Projects & Clean Room Equipment':'Manufacturing & Operations ERP'}
+      </small>
+     </span>
+     <ArrowUpRight size={18} className="shrink-0 text-tertiary transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary"/>
+    </button>;
+   })}</div>}
+   {choose&&current&&<div className="mt-6 flex justify-end"><a href="/" className="btn">Return to current workspace</a></div>}
+  </section>
+ </main>;
 }

@@ -39,7 +39,21 @@ export default function NationalHub() {
     return () => { alive = false; };
   }, []);
 
-  if (loading) return <p role="status">Loading National Industries command center…</p>;
+  if (loading) {
+    return (
+      <div className="np-skel-wrap" role="status" aria-label="Loading National Industries command center">
+        <span className="sr-only">Loading National Industries command center…</span>
+        <div className="np-skel np-skel-head" />
+        <div className="np-metrics">
+          {[0, 1, 2, 3].map(i => <div key={i} className="np-skel np-skel-metric" />)}
+        </div>
+        <div className="np-two-col">
+          <div className="np-skel np-skel-panel" />
+          <div className="np-skel np-skel-panel" />
+        </div>
+      </div>
+    );
+  }
   if (error) return <div className="np-notice np-error"><AlertTriangle size={17} /><span>{error}</span></div>;
 
   const proj = summary?.projects || {};

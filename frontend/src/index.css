@@ -294,29 +294,41 @@
     --color-iris-50: #1E1943;
     --color-iris-100: #272057;
     --color-iris-200: #3B2F80;
+    --color-iris-300: #5B4BB0;
+    --color-iris-400: #7A69E0;
     --color-iris-500: #8B78FF;
     --color-iris-600: #9C8CFF;
-    --color-iris-700: #B6ABFF;
+    --color-iris-700: #C4BAFF;
     --color-teal-50: #0C2B29;
+    --color-teal-100: #113C38;
     --color-teal-200: #17544D;
     --color-teal-500: #3ED9C6;
     --color-teal-600: #56E2D0;
+    --color-teal-700: #8AF0E2;
     --color-amber-50: #2E2411;
+    --color-amber-100: #3D2F15;
     --color-amber-200: #55411A;
     --color-amber-500: #F0B454;
     --color-amber-600: #F5C173;
+    --color-amber-700: #FCD68E;
     --color-rose-50: #2F1520;
+    --color-rose-100: #421B2B;
     --color-rose-200: #5A2333;
     --color-rose-500: #F5808D;
     --color-rose-600: #FA97A2;
+    --color-rose-700: #FDB5BE;
     --color-cyan-50: #10263C;
+    --color-cyan-100: #153654;
     --color-cyan-200: #1B4A72;
     --color-cyan-500: #5CBBF5;
     --color-cyan-600: #7AC9F8;
+    --color-cyan-700: #A5DBFA;
     --color-emer-50: #0D2A1E;
+    --color-emer-100: #113B29;
     --color-emer-200: #155238;
     --color-emer-500: #3FCE8C;
     --color-emer-600: #5BDCA0;
+    --color-emer-700: #8CEAC0;
 
     --grad-rail: linear-gradient(168deg, #1B1740 0%, #14122F 60%, #100E26 100%);
     --grad-canvas:
@@ -577,7 +589,15 @@
 
 @layer base {
   :root {
-    /* Variable names the old inline styles reference */
+    /* Variable names the old inline styles and domain stylesheets reference */
+    --border: var(--line);
+    --bg: var(--canvas);
+    --page-bg: var(--canvas);
+    --card: var(--surface);
+    --panel: var(--surface);
+    --muted: var(--text-2);
+    --text-primary: var(--text-1);
+    --text-secondary: var(--text-2);
     --alert: var(--color-rose-600);
     --alert-soft: var(--color-rose-50);
     --ok: var(--color-emer-600);
@@ -590,6 +610,40 @@
     --text: var(--text-1);
     --ink: var(--text-1);
     --ink-muted: var(--text-2);
+    --iris-50: var(--color-iris-50);
+    --iris-100: var(--color-iris-100);
+    --iris-200: var(--color-iris-200);
+    --iris-300: var(--color-iris-300);
+    --iris-400: var(--color-iris-400);
+    --iris-500: var(--color-iris-500);
+    --iris-600: var(--color-iris-600);
+    --iris-700: var(--color-iris-700);
+    --emerald-50: var(--color-emer-50);
+    --emerald-100: var(--color-emer-100);
+    --emerald-200: var(--color-emer-200);
+    --emerald-600: var(--color-emer-600);
+    --emerald-700: var(--color-emer-700);
+    --emerald-800: var(--color-emer-700);
+    --emerald-900: var(--color-emer-700);
+    --color-emerald-50: var(--color-emer-50);
+    --color-emerald-200: var(--color-emer-200);
+    --color-emerald-600: var(--color-emer-600);
+    --color-emer-800: var(--color-emer-700);
+    --amber-50: var(--color-amber-50);
+    --amber-100: var(--color-amber-100);
+    --amber-200: var(--color-amber-200);
+    --amber-300: var(--color-amber-200);
+    --amber-700: var(--color-amber-700);
+    --amber-800: var(--color-amber-700);
+    --amber-900: var(--color-amber-700);
+    --color-amber-800: var(--color-amber-700);
+    --rose-50: var(--color-rose-50);
+    --rose-100: var(--color-rose-100);
+    --rose-200: var(--color-rose-200);
+    --rose-600: var(--color-rose-600);
+    --rose-700: var(--color-rose-700);
+    --rose-800: var(--color-rose-700);
+    --color-rose-800: var(--color-rose-700);
     --radius: 16px;
     --radius-sm: 9px;
     --shadow-1: var(--shadow-xs);
@@ -620,9 +674,12 @@
   .grid { display: grid; gap: 16px; }
   .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .grid-kpi { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  @media (max-width: 1100px) { .grid-kpi, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 760px) { .grid-2, .grid-3, .grid-kpi { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 1200px) { .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 1100px) { .grid-kpi, .grid-3, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 760px) { .grid-2, .grid-3, .grid-4, .grid-5, .grid-kpi { grid-template-columns: minmax(0, 1fr); } }
 
   .kv {
     display: grid;
@@ -657,6 +714,10 @@
     transition: background-color 0.15s, border-color 0.15s, color 0.15s, filter 0.15s, transform 0.12s;
   }
   .btn:hover { background: var(--color-iris-50); border-color: var(--color-iris-200); color: var(--color-iris-700); }
+  .btn:focus-visible, .tab:focus-visible, .kpi:focus-visible, .palette-item:focus-visible {
+    outline: 2px solid var(--color-iris-500);
+    outline-offset: 2px;
+  }
   .btn:active { transform: translateY(0.5px) scale(0.99); }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
   .btn svg { flex: none; }
@@ -681,7 +742,7 @@
   .btn-danger, .btn--danger { background: var(--color-rose-600); border-color: var(--color-rose-600); color: #fff; }
   .btn-danger:hover, .btn--danger:hover { background: var(--color-rose-700); border-color: var(--color-rose-700); color: #fff; }
 
-  .btn-sm, .btn--sm { height: 29px; padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
+  .btn-sm, .btn--sm { height: 31px; padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
   .btn--icon { width: 35px; padding: 0; }
 
   /* --- Pills: dot + tone. Old modifiers and BEM modifiers both work ------- */
@@ -740,7 +801,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 10px 12px;
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
   }
@@ -788,8 +850,8 @@
     top: 0;
     z-index: 1;
     padding: 10px 14px;
-    background: linear-gradient(180deg, var(--color-iris-50), var(--surface-2));
-    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line-strong);
     white-space: nowrap;
     font-family: var(--font-display);
     font-size: 10.5px;
@@ -798,7 +860,6 @@
     text-transform: uppercase;
     color: var(--text-2);
     text-align: left;
-    white-space: nowrap;
   }
   .grid-table tbody td, .table tbody td {
     padding: 11px 14px;
@@ -807,7 +868,7 @@
     vertical-align: middle;
   }
   .grid-table tbody tr, .table tbody tr { transition: background-color 0.12s; }
-  .grid-table tbody tr:hover, .table tbody tr:hover { background: var(--color-iris-50); }
+  .grid-table tbody tr:hover, .table tbody tr:hover { background: color-mix(in srgb, var(--color-iris-500) 5%, transparent); }
   .grid-table tbody tr:last-child td, .table tbody tr:last-child td { border-bottom: 0; }
   .grid-table th.right, .grid-table td.right { text-align: right; }
 
@@ -816,9 +877,52 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 12px 14px;
+    padding: 11px 14px;
     border-bottom: 1px solid var(--line);
   }
+  .table-search-form { display: flex; align-items: center; gap: 6px; flex: 0 1 340px; min-width: min(100%, 220px); }
+  .table-search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+    height: 33px;
+    padding: 0 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .table-search-box:focus-within {
+    border-color: var(--color-iris-500);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-iris-500) 20%, transparent);
+  }
+  .table-search-box input {
+    border: 0;
+    outline: none;
+    height: 100%;
+    width: 100%;
+    min-width: 0;
+    background: transparent;
+    color: var(--text-1);
+    font-size: 13px;
+  }
+  .table-search-box input::placeholder { color: var(--text-3); }
+  .table-search-clear {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    flex: none;
+  }
+  .table-search-clear:hover { background: var(--surface-3); color: var(--text-1); }
   .table-refresh {
     position: absolute;
     inset: 0 0 auto 0;
@@ -1905,7 +2009,7 @@
   .flow-col__action { font-size: 11px; color: var(--text-3); margin-top: 1px; }
   .flow-col__stuck { font-size: 11px; color: var(--color-amber-700); margin-top: 4px; font-weight: 500; }
 
-  .flow-col__cards { display: flex; flex-direction: column; gap: 6px; padding: 8px; max-height: 62vh; overflow-y: auto; }
+  .flow-col__cards { display: flex; flex-direction: column; gap: 6px; padding: 8px; max-height: min(74dvh, 780px); overflow-y: auto; }
 
   .flow-card {
     display: flex; flex-direction: column; gap: 1px;
@@ -2201,7 +2305,7 @@
 .batch-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 
 /* One fluid page gutter for every screen in the shell, utilizing full viewport width and height. */
-.shell-main { padding: 16px 20px 40px; min-height: calc(100dvh - 52px); width: 100%; }
+.shell-main { padding: 16px 20px 40px; min-height: calc(100dvh - 56px); width: 100%; }
 @media (max-width: 1023px) { .shell-main { padding: 14px 16px 36px; } }
 @media (max-width: 640px) { .shell-main { padding: 12px 14px 32px; } }
 .shell-main .hr-page, .shell-main .pf-page, .shell-main .np-workspace { padding: 0 0 12px; max-width: none; width: 100%; }

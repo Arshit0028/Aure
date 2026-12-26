@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
@@ -115,8 +115,10 @@ const Topbar = memo(function Topbar({
   sidebarShortcut,
   module,
   currentPlant,
+  national,
 }) {
   const navigate = useNavigate();
+  const activeTitle = crumbs[crumbs.length - 1] || module?.label || "";
 
   return (
     <header className="ms-topbar sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 px-2 sm:gap-3 sm:px-4 lg:px-6">
@@ -157,14 +159,20 @@ const Topbar = memo(function Topbar({
         </Button>
       )}
 
-      <nav className="hidden items-center gap-1.5 text-xs text-secondary sm:flex">
+      {activeTitle && (
+        <span className="min-w-0 truncate text-[13.5px] font-semibold text-primary sm:hidden">
+          {activeTitle}
+        </span>
+      )}
+
+      <nav className="hidden min-w-0 items-center gap-1.5 text-xs text-secondary sm:flex">
         {crumbs.map((c, i) => (
-          <span key={c} className="flex items-center gap-1.5">
+          <span key={c} className="flex min-w-0 items-center gap-1.5">
             {i > 0 && <span className="text-tertiary">/</span>}
             {i === 0 && sidebarHidden && module && crumbs.length > 1 ? (
               <ModuleMenu module={module} current={crumbs[crumbs.length - 1]} />
             ) : (
-              <span className={i === crumbs.length - 1 ? "font-semibold text-primary" : undefined}>
+              <span className={cn("truncate", i === crumbs.length - 1 && "font-semibold text-primary")}>
                 {c}
               </span>
             )}
@@ -175,9 +183,19 @@ const Topbar = memo(function Topbar({
       <div className="flex-1" />
 
       {currentPlant && (
-        <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-secondary" title={currentPlant.name}>
-          <Factory size={14} />{currentPlant.code}
-        </span>
+        <Link
+          to="/choose-plant"
+          className="ms-plant-pill hidden sm:inline-flex"
+          title={`${currentPlant.name} — switch workspace`}
+          aria-label={`Active workspace: ${currentPlant.name} (${currentPlant.code}). Switch workspace`}
+        >
+          <span className="ms-plant-pill__dot" aria-hidden="true" />
+          <Factory size={13} className="opacity-70" />
+          <span>{currentPlant.code}</span>
+          <span className="hidden text-[11px] font-normal text-secondary xl:inline">
+            · {national ? "National" : "NEMR"}
+          </span>
+        </Link>
       )}
 
       <button
