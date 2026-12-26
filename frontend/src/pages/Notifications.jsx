@@ -12,9 +12,10 @@ import {
   ShieldCheck,
   Mail,
 } from "lucide-react";
-import { get, post } from "../api/client.js";
+import { get, post, getWorkingPlant } from "../api/client.js";
 import { onRealtime, onRealtimeStatus, realtimeStatus } from "../api/realtime.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { usePlantAccess } from "../components/PlantSwitcher.jsx";
 import "../styles/notifications-enterprise.css";
 import {
   PageHeader,
@@ -27,8 +28,8 @@ import {
 
 /**
  * Notification Centre — Two clean tabs:
- *  1. My Inbox: personal alerts with per-desk unread counters, clear "Why you got this"
- *     reason badges, priority filtering, search, and live updates.
+ *  1. My Inbox: personal alerts scoped strictly to your active working plant, with per-desk
+ *     unread counters, clear "Why you got this" reason badges, priority filtering, search, and live updates.
  *  2. Who Gets What (Routing Map): complete, transparent map of every ERP notification
  *     event, who receives it (exact permission/rule + live plant people for Admins/HR),
  *     and whether you receive it.
@@ -71,11 +72,15 @@ const PAGE = 40;
 
 export default function Notifications() {
   const { user } = useAuth();
-  return user ? <NotificationCentre key={String(user.id || user._id)} /> : null;
+  const plantId = getWorkingPlant() || "all";
+  return user ? <NotificationCentre key={`${String(user.id || user._id)}:${plantId}`} /> : null;
 }
 
 function NotificationCentre() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const plantAccess = usePlantAccess();
+  const workingPlantId = getWorkingPlant();
+  const currentPlant = (plantAccess?.plants || []).find((p) => String(p._id) === String(workingPlantId)) || null;
   const tab = searchParams.get("tab") === "routing" ? "routing" : "inbox";
   const setTab = (next) => {
     const p = new URLSearchParams(searchParams);
@@ -94,7 +99,7 @@ function NotificationCentre() {
           className={`nf-tab${tab === "inbox" ? " is-on" : ""}`}
           onClick={() => setTab("inbox")}
         >
-          <Bell size={14} /> My inbox
+          <Bell size={14} /> My inbox{currentPlant ? ` · ${currentPlant.code}` : ""}
         </button>
         <button
           type="button"
@@ -107,12 +112,12 @@ function NotificationCentre() {
         </button>
       </div>
 
-      {tab === "routing" ? <RoutingMap /> : <PersonalInbox onOpenRouting={() => setTab("routing")} />}
+      {tab === "routing" ? <RoutingMap /> : <PersonalInbox currentPlant={currentPlant} onOpenRouting={() => setTab("routing")} />}
     </>
   );
 }
 
-function PersonalInbox({ onOpenRouting }) {
+function PersonalInbox({ currentPlant, onOpenRouting }) {
   const navigate = useNavigate();
   const [state, setState] = useState("all");
   const [priority, setPriority] = useState("");
@@ -234,7 +239,8 @@ function PersonalInbox({ onOpenRouting }) {
   };
 
   const markAll = async () => {
-    if (saving || !window.confirm("Mark all your notifications as read?")) return;
+    const scopeLabel = currentPlant ? `${currentPlant.name} ` : "";
+    if (saving || !window.confirm(`Mark all your ${scopeLabel}notifications as read?`)) return;
     setSaving(true);
     try {
       await post("/notifications/read", {}, { silent: true });
@@ -268,9 +274,13 @@ function PersonalInbox({ onOpenRouting }) {
   return (
     <>
       <PageHeader
-        eyebrow="Overview"
+        eyebrow={currentPlant ? `${currentPlant.name} · Parallel plant inbox` : "Overview"}
         title="Notifications"
-        subtitle={`Everything sent to you, newest first.${unread ? ` ${unread} unread.` : ""}`}
+        subtitle={
+          currentPlant
+            ? `Only notifications for ${currentPlant.name} (${currentPlant.code}) appear here.${unread ? ` ${unread} unread.` : ""}`
+            : `Everything sent to you, newest first.${unread ? ` ${unread} unread.` : ""}`
+        }
         actions={
           <div className="ne-toolbar">
             <button type="button" className="btn btn--ghost" onClick={onOpenRouting}>
@@ -290,8 +300,12 @@ function PersonalInbox({ onOpenRouting }) {
 
       <div className="ne-summary">
         <div>
-          <small>Personal inbox</small>
+          <small>{currentPlant ? `${currentPlant.code} inbox` : "Personal inbox"}</small>
           <strong>{unread} unread</strong>
+        </div>
+        <div>
+          <small>Plant isolation</small>
+          <strong>{currentPlant ? `${currentPlant.name} only` : "All assigned plants"}</strong>
         </div>
         <div>
           <small>Connection</small>

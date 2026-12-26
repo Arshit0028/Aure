@@ -4,9 +4,11 @@ import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
 import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert, RefreshCw, X } from "lucide-react";
-import { get, post } from "../api/client.js";
+import { get, post, getWorkingPlant } from "../api/client.js";
 import "../styles/notifications-enterprise.css";
 import { onRealtime, onRealtimeStatus, realtimeStatus } from "../api/realtime.js";
+import { usePlantAccess } from "./PlantSwitcher.jsx";
+import { isNationalCode } from "../lib/plantCodes.js";
 
 /**
  * One bell for the whole plant.
@@ -86,10 +88,17 @@ function when(date) {
 
 export default function NotificationBell() {
   const {user}=useAuth();
-  return user ? <PersonalBell key={String(user.id||user._id)} user={user}/> : null;
+  const plantAccess = usePlantAccess();
+  const workingPlant = getWorkingPlant() || (plantAccess?.plants?.length === 1 ? String(plantAccess.plants[0]._id) : "all");
+  return user ? <PersonalBell key={`${String(user.id||user._id)}:${workingPlant}`} user={user} workingPlant={workingPlant} plantAccess={plantAccess}/> : null;
 }
-function PersonalBell({user}) {
+function PersonalBell({user, workingPlant, plantAccess}) {
   const navigate = useNavigate();
+  const currentPlant = useMemo(
+    () => (plantAccess?.plants || []).find((p) => String(p._id) === String(workingPlant)) || null,
+    [plantAccess, workingPlant],
+  );
+  const national = Boolean(currentPlant && isNationalCode(currentPlant.code));
   const [open, setOpen] = useState(false);
   /* Only the app can buzz a phone; on the web this stays hidden. */
   const [phoneOn, setPhoneOn] = useState(true);
@@ -125,7 +134,7 @@ function PersonalBell({user}) {
       const { data: d } = await get(full?"/notifications":"/notifications/unread-count", full?{limit:40}:undefined,{silent:true});
       if(active.current&&id===request.current){setData(prev=>full?(d||{rows:[],unread:0,byModule:{}}):{...prev,unread:d?.unread||0,byModule:d?.byModule||{}});setError(false);}
     } catch { if(active.current&&id===request.current)setError(true); } finally { if(active.current&&id===request.current)setLoading(false); }
-  }, [uid]);
+  }, [uid, workingPlant]);
 
   useEffect(() => {
     if (!user) { setData({ rows: [], unread: 0, byModule: {} }); return; }
@@ -138,14 +147,23 @@ function PersonalBell({user}) {
   const [live, setLive] = useState(realtimeStatus() === "live");
   useEffect(() => onRealtimeStatus((st) => setLive(st === "live")), []);
 
-  /* Live delivery: a new or repeated notification, and count changes from other tabs. */
+  /* Live delivery: strictly scoped to the active working plant so Plant 1 never leaks into Plant 2. */
   useEffect(() => {
     if (!user) return undefined;
     let refreshTimer=null;
     const scheduleRefresh=()=>{if(opened.current&&!document.hidden&&refreshTimer===null)refreshTimer=setTimeout(()=>{refreshTimer=null;load(true);},500);};
+    const matchesActivePlant = (row) => {
+      if (!workingPlant || workingPlant === "all") return true;
+      const rowPlant = row?.plant ? String(row.plant?._id || row.plant) : "";
+      if (rowPlant) return rowPlant === String(workingPlant);
+      // Untagged legacy notifications belong to NEMR only, never National.
+      if (national) return false;
+      return row?.entityType !== "NationalProject" && row?.type !== "PROJECT_BG_EXPIRY";
+    };
     const offNew = onRealtime("notification:new", (row) => {
       /* /auth/me returns `id` (not `_id`). The server only sends a person their own rows; this is a second check. */
       if (!row?._id || String(row.recipient) !== String(user.id || user._id)) return;
+      if (!matchesActivePlant(row)) return;
       request.current++; setLoading(false); scheduleRefresh();
       setData((d) => {
         const known = d.rows.find((r) => r._id === row._id);
@@ -154,12 +172,15 @@ function PersonalBell({user}) {
         return { rows: mergeRow(d.rows, row), unread, byModule };
       });
     });
-    const offCount = onRealtime("notification:count", ({ unread, read } = {}) => {
-      if (read) load(opened.current); else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
+    const offCount = onRealtime("notification:count", ({ unread, read, refresh, plant, plants } = {}) => {
+      if (plant && workingPlant !== "all" && String(plant) !== String(workingPlant)) return;
+      if (Array.isArray(plants) && plants.length && workingPlant !== "all" && !plants.map(String).includes(String(workingPlant))) return;
+      if (read || refresh) load(opened.current);
+      else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
     });
     const offResync = onRealtime("realtime:resync", ()=>load(opened.current));
     return () => { offNew(); offCount(); offResync(); clearTimeout(refreshTimer); };
-  }, [uid, load]);
+  }, [uid, load, workingPlant, national]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -197,7 +218,8 @@ function PersonalBell({user}) {
   );
 
   const markAll = async () => {
-    if(saving||!window.confirm("Mark all your notifications as read?"))return;
+    const scopeLabel = currentPlant ? `${currentPlant.name} ` : "";
+    if(saving||!window.confirm(`Mark all your ${scopeLabel}notifications as read?`))return;
     setSaving(true);try{await post("/notifications/read", {}, { silent: true });await load(true);}catch{setError(true);}finally{setSaving(false);}
   };
 
@@ -225,7 +247,7 @@ function PersonalBell({user}) {
         <motion.div className="bell__panel" role="dialog" aria-label="Notifications"
           initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}>
           <header className="bell__head">
-            <div><strong>Notifications</strong><small className="ne-subtitle">Your personal inbox</small></div>
+            <div><strong>Notifications</strong><small className="ne-subtitle">{currentPlant ? `${currentPlant.name} inbox (isolated)` : "Your personal inbox"}</small></div>
             {data.unread > 0 && (
               <button className="bell__mark" disabled={saving} onClick={markAll}>
                 <Check size={12} aria-hidden="true" /> Mark all read

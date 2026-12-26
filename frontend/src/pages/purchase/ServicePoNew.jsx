@@ -122,7 +122,7 @@ export default function ServicePoNew() {
 
       <div className="pc-grid">
         <div className="stack">
-          <ProjectPoLink link={projectLink}/>
+          <ProjectPoLink link={projectLink} draftSubTotal={preview?.subTotal ?? payloadLines.reduce((s, l) => s + (l.quantity * l.rate * (1 - (l.discountPct / 100))), 0)} />
           <Panel title="Supplier and timing">
             <div className="dsk-form-grid">
               <Field label="Supplier *">

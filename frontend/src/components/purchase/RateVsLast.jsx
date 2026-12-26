@@ -34,7 +34,7 @@ export const trendClass = (trend) => (trend === "HIGHER" ? "pt-row--higher" : tr
  */
 export default function RateVsLast({ rate, last, trend: given, deltaPct: givenPct, compact = false, mini = false }) {
   const t = given ? { trend: given, deltaPct: givenPct } : rateTrend(rate, last);
-  if (!last) return <span className="pt pt--none">{mini ? "first purchase" : "No comparable earlier supplier PO"}</span>;
+  if (!last) return <span className="pt pt--none" title="No comparable earlier supplier PO">{mini || compact ? "First PO" : "No comparable earlier supplier PO"}</span>;
   const where = last.poNumber ? (last.poId ? <Link to={`/purchase/orders/${last.poId}`}>{last.poNumber}</Link> : last.poNumber) : last.reference || "goods receipt";
   const when = last.date ? fmtDate(last.date) : null;
   const tip = `Prior supplier PO net rate ${fmtMoney(last.rate)}${last.supplierName ? ` from ${last.supplierName}` : ""}${when ? ` on ${when}` : ""}`;

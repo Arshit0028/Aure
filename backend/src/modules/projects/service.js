@@ -197,24 +197,71 @@ export async function createProject({body,file,files=[file],large,actor,session}
   }));
   return createdObj;
 }
-function computeProjectFinancials(p,purchaseOrders,vendorCash){
+export function computeProjectFinancials(p,purchaseOrders,vendorCash,{linkedBills=[],paidByBill=new Map()}={}){
   const activePos=(purchaseOrders||[]).filter(o=>!['CANCELLED','REJECTED'].includes(o.status));
   const poBasic=o=>Math.round(Number(o.subTotal??o.grandTotal??0)*100);
   const poGrand=o=>Math.round(Number(o.grandTotal??o.subTotal??0)*100);
+  const poBillStats=new Map();
+  for(const b of linkedBills||[]){
+    const poKey=b.purchaseOrder?String(b.purchaseOrder):'';
+    if(!poKey)continue;
+    if(!poBillStats.has(poKey))poBillStats.set(poKey,{basic:0,grand:0,paid:0,billCount:0});
+    const st=poBillStats.get(poKey);
+    const grand=Math.round(Number(b.grandTotal||0)*100);
+    const tax=Math.round(Number(b.taxTotal||0)*100);
+    const basic=Number.isFinite(Number(b.subTotal))?Math.round(Number(b.subTotal)*100):Math.max(0,grand-tax);
+    st.basic+=basic;
+    st.grand+=grand;
+    st.paid+=paidByBill.get(String(b._id))||0;
+    st.billCount+=1;
+  }
   const poCommittedTotal=activePos.reduce((s,o)=>s+poBasic(o),0);
   const poCommittedInclGst=activePos.reduce((s,o)=>s+poGrand(o),0);
   const poMaterialTotal=activePos.filter(o=>o.poType!=='SERVICE').reduce((s,o)=>s+poBasic(o),0);
   const poServiceTotal=activePos.filter(o=>o.poType==='SERVICE').reduce((s,o)=>s+poBasic(o),0);
   const poOpenCommitment=activePos.filter(o=>o.billingStatus!=='BILLED').reduce((s,o)=>s+poBasic(o),0);
+  let totalPoBilledBasicPaise=0,totalPoBilledGrandPaise=0,totalPoPaidPaise=0;
+  for(const st of poBillStats.values()){
+    totalPoBilledBasicPaise+=st.basic;
+    totalPoBilledGrandPaise+=st.grand;
+    totalPoPaidPaise+=st.paid;
+  }
   const modeCounts={IN_HOUSE:0,SUBCONTRACT:0,MIXED:0};
   const pointFinancials=(p.points||[]).map(x=>{
     const mode=['IN_HOUSE','SUBCONTRACT','MIXED'].includes(x.executionMode)?x.executionMode:'IN_HOUSE';
     modeCounts[mode]++;
     const executedValue=extendedPaise(x.executed||0,x.rate||0);
     const billedValue=extendedPaise(x.billed||0,x.rate||0);
+    const unbilledExecutedValue=Math.max(0,executedValue-billedValue);
     const actualCost=(x.materialCost||0)+(x.expenses||0);
     const linkedPos=activePos.filter(o=>(o.projectPoint&&same(o.projectPoint,x._id))||(o.projectPointCode&&identity(o.projectPointCode)===identity(x.code)));
-    const poCommitted=linkedPos.reduce((s,o)=>s+poBasic(o),0);
+    const vendorSplits=linkedPos.map(o=>{
+      const st=poBillStats.get(String(o._id))||{basic:0,grand:0,paid:0,billCount:0};
+      return {
+        poId:String(o._id),
+        poNumber:o.number,
+        poType:o.poType||'MATERIAL',
+        supplierId:o.supplier?._id?String(o.supplier._id):String(o.supplier||''),
+        supplierName:o.supplier?.name||'Vendor',
+        status:o.status,
+        receiptStatus:o.receiptStatus,
+        billingStatus:o.billingStatus,
+        poBasicPaise:poBasic(o),
+        poGrandPaise:poGrand(o),
+        billedBasicPaise:st.basic,
+        billedGrandPaise:st.grand,
+        paidPaise:st.paid,
+        billCount:st.billCount,
+      };
+    });
+    const vendorCount=new Set(vendorSplits.map(v=>v.supplierId||v.supplierName).filter(Boolean)).size;
+    const poCommitted=vendorSplits.reduce((s,v)=>s+v.poBasicPaise,0);
+    const poCommittedInclGstLine=vendorSplits.reduce((s,v)=>s+v.poGrandPaise,0);
+    const poBilledBasicPaise=vendorSplits.reduce((s,v)=>s+v.billedBasicPaise,0);
+    const poBilledGrandPaise=vendorSplits.reduce((s,v)=>s+v.billedGrandPaise,0);
+    const poPaidPaise=vendorSplits.reduce((s,v)=>s+v.paidPaise,0);
+    const remainingBoqBudget=(x.amount||0)-poCommitted;
+    const overAllocated=poCommitted>(x.amount||0);
     const servicePoCount=linkedPos.filter(o=>o.poType==='SERVICE').length;
     const materialPoCount=linkedPos.length-servicePoCount;
     const profitOnExecuted=executedValue-actualCost;
@@ -223,6 +270,11 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
       pointId:String(x._id),
       code:x.code,
       description:x.description,
+      uom:x.uom||'',
+      boqQty:x.quantity||0,
+      executedQty:x.executed||0,
+      billedQty:x.billed||0,
+      rate:x.rate||0,
       annexure:x.annexure||'',
       scopePart:x.scopePart||'',
       source:x.source||'',
@@ -232,10 +284,19 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
       boqValue:x.amount||0,
       executedValue,
       billedValue,
+      unbilledExecutedValue,
       materialCost:x.materialCost||0,
       expenses:x.expenses||0,
       actualCost,
       poCommitted,
+      poCommittedInclGst:poCommittedInclGstLine,
+      poBilledBasicPaise,
+      poBilledGrandPaise,
+      poPaidPaise,
+      remainingBoqBudget,
+      overAllocated,
+      vendorCount,
+      vendorSplits,
       poCount:linkedPos.length,
       servicePoCount,
       materialPoCount,
@@ -249,10 +310,12 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
   const comparableBoq=p.awardTaxBasis==='EXCL_GST'?boqBasic:boqTotal;
   const unattachedScope=Number.isSafeInteger(p.awardValue)&&p.awardValue>comparableBoq?p.awardValue-comparableBoq:null;
   const executedValue=pointFinancials.reduce((s,x)=>s+x.executedValue,0);
+  const unbilledExecutedValue=pointFinancials.reduce((s,x)=>s+x.unbilledExecutedValue,0);
   const materialCost=p.totalMaterial||0;
   const expenses=p.totalExpense||0;
   const actualCost=materialCost+expenses;
   const netBilled=p.totalBilled||0;
+  const clientReceivable=Math.max(0,netBilled-(p.cashIn||0));
   const grossProfitOnBilled=netBilled-actualCost;
   const grossMarginPct=netBilled>0?Number(((grossProfitOnBilled/netBilled)*100).toFixed(1)):null;
   const executedProfit=executedValue-actualCost;
@@ -266,13 +329,14 @@ function computeProjectFinancials(p,purchaseOrders,vendorCash){
     awardValue:Number.isSafeInteger(p.awardValue)?p.awardValue:null,
     awardTaxBasis:p.awardTaxBasis||'UNSPECIFIED',
     unattachedScope,
-    executedValue,netBilled,totalDiscount:p.totalDiscount||0,
+    executedValue,unbilledExecutedValue,netBilled,clientReceivable,totalDiscount:p.totalDiscount||0,
     materialCost,expenses,actualCost,
     poCommittedTotal,poCommittedInclGst,poMaterialTotal,poServiceTotal,poOpenCommitment,
+    totalPoBilledBasicPaise,totalPoBilledGrandPaise,totalPoPaidPaise,
     grossProfitOnBilled,grossMarginPct,
     executedProfit,executedMarginPct,
     projectedCost,projectedProfitOnBoq,projectedMarginPct,
-    cashIn:p.cashIn||0,cashOut:(p.cashOut||0)+(vendorCash||0),netCashPosition,
+    cashIn:p.cashIn||0,cashOut:(p.cashOut||0)+(vendorCash||0),directCashOut:p.cashOut||0,vendorCashOut:vendorCash||0,netCashPosition,
     modeCounts,pointFinancials,
   };
 }
@@ -298,15 +362,18 @@ export async function listProjects(plant,query,actor){
 }
 export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
-  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,scopePart:x.scopePart,annexure:x.annexure,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
+  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,scopePart:x.scopePart,annexure:x.annexure,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],raBills:[],paymentEvents:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
   // Authorisation and the restricted viewer return must precede all reads.
-  const [events,allDocs,vendorLinks,purchaseOrders]=await Promise.all([
+  const [events,raBills,paymentEvents,allDocs,vendorLinks,purchaseOrders]=await Promise.all([
     Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean(),
+    Event.find({plant,project:pId,kind:'RA_BILL'}).sort({createdAt:-1,_id:-1}).limit(200).lean(),
+    Event.find({plant,project:pId,kind:'PAYMENT'}).sort({createdAt:-1,_id:-1}).limit(200).lean(),
     Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean(),
     Event.find({plant,project:pId,kind:'EXPENSE',status:'POSTED','data.vendorBill':{$exists:true}}).select('data.vendorBill point').lean(),
     permit(actor,'purchase.read')?M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPoint projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[]
   ]);
-  const refs=events.filter(e=>e.accountingRef);
+  const allRefEvents=[...events,...raBills,...paymentEvents];
+  const refs=allRefEvents.filter(e=>e.accountingRef);
   if(refs.length&&permit(actor,'accounts.read')){
     const [journals,invoices]=await Promise.all([M('JournalEntry').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='JournalEntry').map(e=>e.accountingRef)}}).select('number status reversedBy').lean(),M('SalesInvoice').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='SalesInvoice').map(e=>e.accountingRef)}}).select('number status journalEntry').lean()]);
     const invoiceJournals=await M('JournalEntry').find({plant,_id:{$in:invoices.map(i=>i.journalEntry).filter(Boolean)}}).select('status reversedBy referenceId').lean();
@@ -323,24 +390,59 @@ export async function detail(plant,id,actor,{page=1}={}){
   const approvedLatest=new Map();for(const d of allDocs)if(d.status==='APPROVED'&&!approvedLatest.has(d.kind+'|'+d.documentKey))approvedLatest.set(d.kind+'|'+d.documentKey,d);
   const docs=allDocs.filter(d=>!['GTP','DRAWING'].includes(d.kind)||manager||same(approvedLatest.get(d.kind+'|'+d.documentKey)?._id,d._id));
 
-
   // No unbounded register or hidden partial aggregate. Active commitments are shown separately.
   const purchaseTruncated=purchaseOrders.length>500;
+  const visiblePos=purchaseOrders.slice(0,500);
   const poIds=permit(actor,'purchase.read')&&!purchaseTruncated
-    ? purchaseOrders.map(order=>order._id)
+    ? visiblePos.map(order=>order._id)
     : await M('PurchaseOrder').find({plant,nationalProject:pId}).distinct('_id');
-  const linkedBills=poIds.length?await M('VendorBill').find({plant,purchaseOrder:{$in:poIds},status:'POSTED'}).select('number supplierBillNo purchaseOrder grandTotal taxTotal').lean():[];
+  const linkedBills=poIds.length?await M('VendorBill').find({plant,purchaseOrder:{$in:poIds},status:'POSTED'}).select('number supplierBillNo purchaseOrder supplier grandTotal subTotal taxTotal paidAmount date').populate('supplier','name code').lean():[];
   const billIds=[...new Set([...vendorLinks.map(e=>String(e.data.vendorBill)),...linkedBills.map(b=>String(b._id))])];
   const recordedBills=new Set(vendorLinks.map(e=>String(e.data.vendorBill)));
   const billSet=new Set(billIds);
   const pendingPurchaseBills=permit(actor,'accounts.read')?linkedBills.filter(b=>!recordedBills.has(String(b._id))):[];
-  const payments=billIds.length?await M('SupplierPayment').find({plant,status:'POSTED','allocations.bill':{$in:billIds}}).select('number date supplier allocations referenceNo').lean():[];
+  const payments=billIds.length?await M('SupplierPayment').find({plant,status:'POSTED','allocations.bill':{$in:billIds}}).select('number date supplier allocations referenceNo').populate('supplier','name code').lean():[];
+  const poById=new Map(visiblePos.map(o=>[String(o._id),o]));
+  const billById=new Map(linkedBills.map(b=>[String(b._id),b]));
+  const paidByBill=new Map();
   let vendorCash=0;const moneyFlow=[];
-  for(const pay of payments)for(const a of pay.allocations||[])if(billSet.has(String(a.bill))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
+  for(const pay of payments)for(const a of pay.allocations||[])if(billSet.has(String(a.bill))){
+    const amount=Math.round(Number(a.amount||0)*100);
+    vendorCash+=amount;
+    const bKey=String(a.bill);
+    paidByBill.set(bKey,(paidByBill.get(bKey)||0)+amount);
+    const billDoc=billById.get(bKey);
+    const poDoc=billDoc?.purchaseOrder?poById.get(String(billDoc.purchaseOrder)):null;
+    moneyFlow.push({
+      payment:pay.number,
+      date:pay.date,
+      amount,
+      bill:bKey,
+      billNumber:billDoc?.number||'',
+      supplierName:pay.supplier?.name||billDoc?.supplier?.name||poDoc?.supplier?.name||'',
+      poId:poDoc?String(poDoc._id):(billDoc?.purchaseOrder?String(billDoc.purchaseOrder):''),
+      poNumber:poDoc?.number||'',
+      pointCode:poDoc?.projectPointCode||'',
+      reference:pay.referenceNo,
+    });
+  }
   const projectObj=p.toObject();
-  const visiblePos=purchaseOrders.slice(0,500);
-  const financials=computeProjectFinancials(projectObj,visiblePos,vendorCash);
-  return {project:projectObj,events,docs,moneyFlow,vendorCash,purchaseOrders:visiblePos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
+  const financials=computeProjectFinancials(projectObj,visiblePos,vendorCash,{linkedBills,paidByBill});
+  const poBillingMap=new Map();
+  for(const b of linkedBills){
+    const k=b.purchaseOrder?String(b.purchaseOrder):'';
+    if(!k)continue;
+    if(!poBillingMap.has(k))poBillingMap.set(k,{billedGrandPaise:0,paidPaise:0,billCount:0});
+    const entry=poBillingMap.get(k);
+    entry.billedGrandPaise+=Math.round(Number(b.grandTotal||0)*100);
+    entry.paidPaise+=paidByBill.get(String(b._id))||0;
+    entry.billCount+=1;
+  }
+  const enrichedPos=visiblePos.map(o=>{
+    const st=poBillingMap.get(String(o._id))||{billedGrandPaise:0,paidPaise:0,billCount:0};
+    return {...o,billedGrandPaise:st.billedGrandPaise,paidPaise:st.paidPaise,billCount:st.billCount};
+  });
+  return {project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');

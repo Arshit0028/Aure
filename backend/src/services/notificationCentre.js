@@ -112,7 +112,7 @@ export async function announce(eventKey, doc, ctx = {}) {
   const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
   if (!Notification) return null;
 
-  let recipients = [], resolved, audience;
+  let recipients = [], resolved, audience, scope = {};
   try {
     /*
      * resolveRecipients returns { to, cc, bcc } — the email shape. This used
@@ -122,7 +122,7 @@ export async function announce(eventKey, doc, ctx = {}) {
      * archive bcc have no inbox).
      */
     audience=await eventAudience(eventKey,event,doc,ctx);
-    const scope=await notificationScope(event,doc);
+    scope=await notificationScope(event,doc) || {};
     resolved=await resolveRecipients(audience.spec,{...scope,actor:ctx.actor?._id});
     recipients = Array.isArray(resolved) ? resolved : [...(resolved.to || []), ...(resolved.cc || [])];
   } catch (err) {
@@ -138,6 +138,7 @@ export async function announce(eventKey, doc, ctx = {}) {
   const action = event.action?.(doc) || {};
   const entityType = event.entityType || doc?.constructor?.modelName || "Document";
   const severity = ctx.severity || (eventKey==="Approval.decided" ? (doc.status==="APPROVED"?"SUCCESS":"WARNING") : severityFor(eventKey));
+  const rowPlant = ctx.plant?._id || ctx.plant || scope?.plant?._id || scope?.plant || doc?.plant?._id || doc?.plant || undefined;
 
   const seen = new Set();
   const rows = recipients
@@ -145,6 +146,7 @@ export async function announce(eventKey, doc, ctx = {}) {
     .filter((r) => audience.spec.privateOutcome || String(r._id) !== String(ctx.actor?._id))
     .map((r) => ({
       recipient: r._id,
+      ...(rowPlant ? { plant: rowPlant } : {}),
       module: ctx.module || doc.module || MODULE_OF[entityType] || "admin",
       ...(audience.dedupeKey ? {dedupeKey:audience.dedupeKey}:{}),
       type: eventKey,

@@ -78,10 +78,10 @@ const ModuleSidebar = memo(function ModuleSidebar({
       inert={hidden}
       className={cn(
         "h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        hidden ? "w-0" : "w-[min(248px,calc(100vw-116px))]",
+        hidden ? "w-0" : "w-[min(224px,calc(100vw-88px))]",
       )}
     >
-      <div data-hue={module.hue || "iris"} className="ms-sidebar flex h-full w-[min(248px,calc(100vw-116px))] flex-col">
+      <div data-hue={module.hue || "iris"} className="ms-sidebar flex h-full w-[min(224px,calc(100vw-88px))] flex-col">
         <div className="ms-side-header">
           <div className="flex items-center gap-2">
             <span className="ms-module-emblem" aria-hidden="true">
