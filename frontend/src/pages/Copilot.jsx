@@ -104,8 +104,9 @@ function renderInline(text) {
             fontSize: '0.88em',
             padding: '1px 5px',
             borderRadius: 5,
-            background: 'rgba(15, 23, 42, 0.06)',
+            background: 'var(--surface-3)',
             border: '1px solid var(--line)',
+            color: 'var(--text-1)',
           }}
         >
           {part.slice(1, -1)}
@@ -333,10 +334,10 @@ export default function Copilot() {
         </div>
       )}
 
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 235px)', minHeight: 460, borderRadius: 18, overflow: 'hidden' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 210px)', minHeight: 500, borderRadius: 18, overflow: 'hidden' }}>
         <div ref={listRef} style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>
           {messages.length === 0 && (
-            <div style={{ maxWidth: 820, margin: '12px auto' }}>
+            <div style={{ maxWidth: 860, margin: '12px auto' }}>
               <div style={{ textAlign: 'center', marginBottom: 22 }}>
                 <div
                   style={{
@@ -426,9 +427,9 @@ export default function Copilot() {
                       borderRadius: m.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
                       fontSize: 13.5,
                       lineHeight: 1.6,
-                      background: m.role === 'user' ? 'var(--ink)' : m.error ? 'var(--alert-soft)' : 'var(--surface-2)',
-                      color: m.role === 'user' ? '#fff' : m.error ? '#7d1a12' : 'var(--text)',
-                      border: m.role === 'user' ? 'none' : '1px solid var(--line)',
+                      background: m.role === 'user' ? 'var(--color-iris-600)' : m.error ? 'var(--alert-soft)' : 'var(--surface-2)',
+                      color: m.role === 'user' ? '#fff' : m.error ? 'var(--color-rose-700)' : 'var(--text-1)',
+                      border: m.role === 'user' ? 'none' : m.error ? '1px solid var(--color-rose-200)' : '1px solid var(--line)',
                     }}
                   >
                     {m.role === 'assistant' && !m.error ? (

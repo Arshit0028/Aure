@@ -96,7 +96,8 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{c
   <div className="np-metrics"><Metric label="Registered projects" value={data?.count??'—'}/><Metric label="Active on this page" value={rows.filter(p=>['IN_PROGRESS','TESTING'].includes(p.status)).length}/><Metric label="Contract value on this page" value={money(rows.reduce((s,p)=>s+effectiveValue(p),0))} detail={'BOQ basic '+money(rows.reduce((s,p)=>s+p.contractValue,0))}/>{!viewer&&<Metric label="Cost & profit on this page" value={money(pageCost)} detail={pageBilled>0?`Net billed ${money(pageBilled)} · Margin ${((pageBilled-pageCost)*100/pageBilled).toFixed(1)}%`:'Materials + approved expenses'}/>}</div>
   <div className="np-search"><Search size={18}/><input placeholder="Search project, client, award, or annexure" value={q} onChange={e=>{setQ(e.target.value);setPage(1)}}/></div>
   {error&&<Notice error>{error}</Notice>}
-  {loading&&<p role="status">{q?'Searching projects…':'Loading projects…'}</p>}
+  {loading&&!rows.length&&<div className="np-project-grid" role="status" aria-label={q?'Searching projects':'Loading projects'}><span className="sr-only">{q?'Searching projects…':'Loading projects…'}</span>{[0,1,2].map(i=><div key={i} className="np-skel np-skel-panel"/>)}</div>}
+  {loading&&rows.length>0&&<p role="status" className="np-muted">{q?'Searching projects…':'Refreshing projects…'}</p>}
   <div className="np-project-grid">{rows.map(p=>{const boqGrand=boqTotalPaise(p);const hasAward=Number.isSafeInteger(p.awardValue);const primaryVal=hasAward?p.awardValue:(boqGrand??p.contractValue);const primaryLabel=hasAward?('Award / PO value'+(awardBasisLabel(p.awardTaxBasis)?' ('+awardBasisLabel(p.awardTaxBasis)+')':'')):boqGrand!==null?'Contract value (incl. GST)':'Contract BOQ value';const cost=(p.totalExpense||0)+(p.totalMaterial||0);const profit=(p.totalBilled||0)-cost;return <Link className="np-project-card" key={p._id} to={'/projects/'+p._id}><div className="np-card-top"><span className="np-icon"><FolderKanban size={21}/></span><Status status={p.status}/></div><h2>{p.name}</h2><p>{p.clientName} · {p.awardNo||p.poNo||p.tenderNo}</p><div className="np-card-money">{money(primaryVal)}<span>{primaryLabel}</span></div>{(hasAward||boqGrand!==null)&&<small>BOQ {money(boqGrand??p.contractValue)}{boqGrand!==null?' incl. GST':' excl. GST'}</small>}<div className="np-progress"><span style={{width:Math.min(100,p.contractValue?100*p.totalBilled/p.contractValue:0)+'%'}}/></div><div className="np-card-bottom"><span>Billed {money(p.totalBilled)}{!viewer&&cost>0?` · Cost ${money(cost)}`:''}</span><ArrowUpRight size={17}/></div>{!viewer&&p.totalBilled>0&&<small className={profit>=0?'np-good':'np-danger'}>Profit {money(profit)} ({((profit*100)/p.totalBilled).toFixed(1)}%)</small>}<p><CalendarDays size={13}/> Completion {date(p.completionDate)}</p>{p.bgAlerts?.length>0&&<span className="np-warning">BG expiry: review contract</span>}</Link>;})}</div>
   {data&&!rows.length&&<div className="np-empty"><FolderKanban size={34}/><h2>No projects found</h2><p>Import a tender annexure to create your first project.</p></div>}
   <div className="np-pager"><Button secondary disabled={page===1} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={16}/> Previous</Button><span>Page {page}</span><Button secondary disabled={!data||page*data.limit>=data.count} onClick={()=>setPage(p=>p+1)}>Next <ChevronRight size={16}/></Button></div>
@@ -892,7 +893,13 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
   });
  },[allPoints,docsList,p,boqAnnex,boqScope,boqQuery,pointFinMap]);
  async function run(path,body){if(!path){refresh();return true;}setBusy(true);setActionError('');try{await post('/projects/'+id+path,body,{silent:true});refresh();return true;}catch(e){setActionError(err(e));return false;}finally{setBusy(false);}}
- if(error&&!p)return <Notice error>{error}</Notice>;if(!p)return <p>Loading project…</p>;
+ if(error&&!p)return <Notice error>{error}</Notice>;
+ if(!p)return <div className="np-skel-wrap" role="status" aria-label="Loading project">
+  <span className="sr-only">Loading project…</span>
+  <div className="np-skel np-skel-head" />
+  <div className="np-metrics">{[0,1,2,3].map(i=><div key={i} className="np-skel np-skel-metric" />)}</div>
+  <div className="np-skel np-skel-panel" />
+ </div>;
  const metrics=progressFigures(p);
  const boqGrand=boqTotalPaise(p), unattached=unattachedScopePaise(p);
  const scopeParts=summarizeProjectScopeParts(p.points,p.awardBreakdown);

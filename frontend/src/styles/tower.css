@@ -107,6 +107,6 @@
 
 .ct-package-details{min-width:0;max-width:100%}.ct-package-details summary{cursor:pointer;color:var(--accent);font-weight:600}.ct-package-list{display:flex;flex-direction:column;gap:4px;max-height:160px;overflow:auto;padding:6px 0;overflow-wrap:anywhere}
 
-/* Design detail: keep the order workflow readable at real sidebar widths. */
-.design-job-grid{grid-template-columns:minmax(0,1fr);max-width:1200px;margin-inline:auto}.design-job-grid>*{min-width:0}.design-job-grid .twr-facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}.design-job-grid .twr-facts dd{overflow-wrap:anywhere}.design-job-grid .twr-table{width:100%}
+/* Design detail: keep the order workflow readable across full shell widths. */
+.design-job-grid{grid-template-columns:minmax(0,1fr);max-width:none;width:100%}.design-job-grid>*{min-width:0}.design-job-grid .twr-facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}.design-job-grid .twr-facts dd{overflow-wrap:anywhere}.design-job-grid .twr-table{width:100%}
 .design-workspace-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}.design-workspace-tabs .btn[aria-current='page']{border-color:var(--iris-500,#635bff);font-weight:700}.design-workspace-tabs .btn{white-space:normal}

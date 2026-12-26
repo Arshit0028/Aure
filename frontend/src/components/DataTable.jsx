@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search, RotateCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, RotateCw, X } from 'lucide-react';
 import { EmptyState, TableSkeleton } from './primitives.jsx';
 
 const VirtualRows = lazy(() => import('./VirtualRows.jsx'));
@@ -37,7 +37,7 @@ export function DataTable({
         )}
         {toolbar}
         {onReload && (
-          <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={onReload} title="Refresh">
+          <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={onReload} title="Refresh" aria-label="Refresh">
             <RotateCw size={14} />
           </button>
         )}
@@ -110,7 +110,7 @@ const Results = memo(function Results({ rows, columns, onRowClick }) {
   );
 
   return (
-    <div ref={scroll} className="table-wrap" style={large ? { maxHeight: 'min(70vh, 800px)' } : undefined}>
+    <div ref={scroll} className="table-wrap" style={large ? { maxHeight: 'min(76dvh, 840px)' } : undefined}>
       <table aria-rowcount={rows.length + 1} className={`grid-table${stackable ? ' grid-table--stack' : ''}`}>
         <thead>
           <tr>
@@ -150,10 +150,16 @@ function TableSearch({ query, onQueryChange, searchPlaceholder }) {
     onQueryChange?.({ ...query, q: term || undefined, page: 1 });
   };
 
+  const clearSearch = () => {
+    clearTimeout(timer.current);
+    setTerm('');
+    if (query.q) onQueryChange?.({ ...query, q: undefined, page: 1 });
+  };
+
   return (
-    <form onSubmit={submitSearch} className="row" style={{ gap: 6 }}>
-      <div className="row" style={{ gap: 6, border: '1px solid var(--line-strong)', borderRadius: 'var(--radius-sm)', padding: '0 8px', height: 32 }}>
-        <Search size={14} className="muted" />
+    <form onSubmit={submitSearch} className="table-search-form">
+      <div className="table-search-box">
+        <Search size={14} className="muted" style={{ flex: 'none' }} />
         <input
           value={term}
           onChange={(e) => {
@@ -168,8 +174,12 @@ function TableSearch({ query, onQueryChange, searchPlaceholder }) {
             }, 300);
           }}
           placeholder={searchPlaceholder}
-          style={{ border: 0, outline: 'none', height: 30, width: 200, background: 'transparent' }}
         />
+        {term && (
+          <button type="button" className="table-search-clear" onClick={clearSearch} aria-label="Clear search">
+            <X size={13} />
+          </button>
+        )}
       </div>
       <button className="btn btn-sm" type="submit">Search</button>
     </form>

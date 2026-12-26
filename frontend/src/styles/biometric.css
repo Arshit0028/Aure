@@ -101,3 +101,31 @@
   .bio-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bio-today__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+[data-theme="dark"] .bio-sync--stale { border-color: var(--color-amber-200); background: var(--color-amber-50); }
+[data-theme="dark"] .bio-warn,
+[data-theme="dark"] .bio-suggested { color: var(--color-amber-600); }
+[data-theme="dark"] .bio-banner { background: var(--color-amber-100); color: var(--color-amber-700); }
+[data-theme="dark"] .bio-banner--saved { background: var(--color-cyan-100); color: var(--color-cyan-700); }
+[data-theme="dark"] .bio-problems { background: var(--color-rose-50); color: var(--color-rose-700); }
+[data-theme="dark"] .bio-table tr.is-open td,
+[data-theme="dark"] .bio-detail td { background: var(--surface-2); }
+[data-theme="dark"] .bio-dim td,
+[data-theme="dark"] .bio-dl dt { color: var(--text-3); }
+[data-theme="dark"] .bio-kind--present { background: var(--color-teal-100); color: var(--color-teal-700); }
+[data-theme="dark"] .bio-kind--half,
+[data-theme="dark"] .bio-kind--unmapped { background: var(--color-amber-100); color: var(--color-amber-700); }
+[data-theme="dark"] .bio-kind--leave { background: var(--color-iris-100); color: var(--color-iris-700); }
+[data-theme="dark"] .bio-kind--absent,
+[data-theme="dark"] .bio-left { background: var(--color-rose-100); color: var(--color-rose-700); }
+[data-theme="dark"] .bio-kind--off,
+[data-theme="dark"] .bio-kind--nopunch { background: var(--surface-3); color: var(--text-2); }
+[data-theme="dark"] .bio-kind--punched { background: var(--color-emer-100); color: var(--color-emer-700); }
+[data-theme="dark"] .bio-today:hover { border-color: var(--color-teal-500); }
+[data-theme="dark"] .bio-today__icon { background: var(--color-teal-50); color: var(--color-teal-600); border-color: var(--color-teal-200); }
+[data-theme="dark"] .bio-today__badge { background: var(--surface-3); color: var(--text-2); }
+[data-theme="dark"] .bio-today__sync { background: var(--color-teal-50); color: var(--color-teal-600); }
+[data-theme="dark"] .bio-today__sync--stale { background: var(--color-amber-100); color: var(--color-amber-700); }
+[data-theme="dark"] .bio-today__cta { color: var(--color-teal-600); }
+[data-theme="dark"] .bio-today__metric { background: var(--surface-2); }
+
