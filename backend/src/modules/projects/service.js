@@ -10,6 +10,8 @@ import { sourceManifest } from './tenderPackage.js';
 import { reviewMasters, ensureMasters } from './import.js';
 import { verifySourceReview } from './sourceReview.js';
 import { emitProjectHandoverAsync } from './automation.js';
+import { sanitizeTerms } from './termsExtractor.js';
+import { applyInitialMaterialPlans } from './aiMaterials.js';
 const M=n=>mongoose.model(n),same=(a,b)=>String(a?._id||a)===String(b?._id||b);
 const inr=v=>'₹'+(Number(v||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 let projectBucket=null,projectBucketDb=null;
@@ -147,7 +149,11 @@ export async function createProject({body,file,files=[file],large,actor,session}
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
     return {code:r.point,description:r.description,kind:r.kind,...(r.scopePart?{scopePart:r.scopePart}:{}),...(r.annexure?{annexure:r.annexure}:{}),executionMode:r.executionMode||'IN_HOUSE',item:r.id,sku:r.sku,uom:r.uom,...(r.hsnSac?{hsnSac:r.hsnSac}:{}),quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
-  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
+  const termsAndConditions=sanitizeTerms(body.termsAndConditions);
+  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,termsAndConditions,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,...(awardValue!==undefined?{awardValue,awardTaxBasis}:{}),...(awardBreakdown?{awardBreakdown}:{}),createdBy:actor._id}],{session});
+  const aiPlanSummary=Array.isArray(body.materialPlans)&&body.materialPlans.length
+    ? await applyInitialMaterialPlans({plant:plant._id,project:p,plans:body.materialPlans,actor,session})
+    : {updatedPoints:0,addedMaterials:0,createdUoms:[],createdItems:[]};
   for(const [i,original] of files.entries()){
     const multi=files.length>1;
     const gridfsId=large?.get(i);
@@ -163,8 +169,10 @@ export async function createProject({body,file,files=[file],large,actor,session}
   if(review.newCount)createdNotes.push(review.newCount+' item master'+(review.newCount===1?'':'s'));
   if(review.newUoms?.length)createdNotes.push(review.newUoms.length+' UOM'+(review.newUoms.length===1?'':'s')+' ('+review.newUoms.map(u=>u.code).join(', ')+')');
   if(review.newTaxes?.length)createdNotes.push(review.newTaxes.length+' GST rate'+(review.newTaxes.length===1?'':'s'));
+  if(aiPlanSummary.addedMaterials)createdNotes.push(aiPlanSummary.addedMaterials+' AI raw material'+(aiPlanSummary.addedMaterials===1?'':'s')+' across '+aiPlanSummary.updatedPoints+' BOQ line'+(aiPlanSummary.updatedPoints===1?'':'s'));
+  if(termsAndConditions.length)createdNotes.push(termsAndConditions.length+' T&C clause'+(termsAndConditions.length===1?'':'s'));
   const masterSuffix=createdNotes.length?' Auto-created '+createdNotes.join(', ')+'.':'';
-  await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.'+masterSuffix,session);
+  await audit(p,actor,'CREATE','Created project and locked BOQ revision 1.'+masterSuffix,session);
   const createdObj=p.toObject();
   afterCommit(session,()=>emitProjectHandoverAsync({
     plant:plant._id,
@@ -178,8 +186,12 @@ export async function createProject({body,file,files=[file],large,actor,session}
       ['BOQ Value (excl. GST)',inr(createdObj.contractValue)],
       ...(Number.isSafeInteger(createdObj.awardValue)?[['Award / PO Value',inr(createdObj.awardValue)]]:[]),
       ['BOQ Lines',String(createdObj.points.length)],
+      ...(aiPlanSummary.addedMaterials?[['AI Raw Materials Planned',String(aiPlanSummary.addedMaterials)]]:[]),
+      ...(termsAndConditions.length?[['T&C Clauses Extracted',String(termsAndConditions.length)]]:[]),
     ],
-    nextStep:'Review raw material takeoffs (Groq AI), classify In-House vs Subcontract lines, and attach signed Award / PO & Agreement documents.',
+    nextStep:aiPlanSummary.addedMaterials
+      ?'Raw material takeoff & T&C clauses are saved. Review procurement plan, raise Vendor POs for Subcontract / raw materials, and attach signed Award / Agreement documents.'
+      :'Review raw material takeoffs (Groq AI), classify In-House vs Subcontract lines, and attach signed Award / PO & Agreement documents.',
     toPermissions:['projects.approve','purchase.read','inventory.read'],
     dedupeKey:'PRJ_CREATE:'+String(createdObj._id),
   }));
@@ -270,7 +282,7 @@ export async function listProjects(plant,query,actor){
   if(typeof query.q==='string'&&query.q.trim()){const rx=new RegExp(query.q.trim().slice(0,100).replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');condition.$or=[{name:rx},{number:rx},{clientName:rx},{awardNo:rx},{poNo:rx},{tenderNo:rx},{schedule:rx},{sourceName:rx}];}
   const publicFields='number name clientName tenderNo awardNo poNo schedule sourceName site status completionDate contractValue contractTax taxComplete awardValue awardTaxBasis totalBilled';
   const fields=!internal(actor) ? publicFields : query.view==='cards'
-    ? publicFields+' totalMaterial totalExpense' : '-points -approvalMatrix -viewers';
+    ? publicFields+' totalMaterial totalExpense' : '-points -approvalMatrix -viewers -termsAndConditions';
   const [rows,count]=await Promise.all([Project.find(condition).select(fields).sort({updatedAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),Project.countDocuments(condition)]);
   const expiry=internal(actor)&&rows.length?await Doc.find({plant,project:{$in:rows.map(r=>r._id)},kind:'BG',status:'APPROVED'}).select('project revision validityDate bgNumber').sort({revision:-1}).lean():[];
   const byProject=new Map();
