@@ -263,11 +263,15 @@ export function combineTender(parts,sourceHash){
     const grandPaise=Math.round(Number(String(out.declaredTotal).replace(/,/g,''))*100)+Math.round(Number(String(out.declaredTax).replace(/,/g,''))*100);
     if(Number.isSafeInteger(grandPaise))out.boqGrandTotal=(grandPaise/100).toFixed(2);
   }
-  // If Work Order schedules provided an order total matching BOQ basic + GST and tax basis was unspecified, infer INCL_GST accurately
+  // Infer award tax basis when the Award / Work Order total reconciles unambiguously with BOQ basic or BOQ incl. GST.
   const effectiveAwardStr=out.awardBreakdown?.combined||out.awardTotal;
-  if(!awardDocCount&&effectiveAwardStr&&out.boqGrandTotal&&out.awardTaxBasis==='UNSPECIFIED'){
-    if(Math.abs(Number(effectiveAwardStr)-Number(out.boqGrandTotal))<=0.05)out.awardTaxBasis='INCL_GST';
-    else if(out.declaredTotal&&Math.abs(Number(effectiveAwardStr)-Number(out.declaredTotal))<=0.05)out.awardTaxBasis='EXCL_GST';
+  if(effectiveAwardStr&&out.awardTaxBasis==='UNSPECIFIED'){
+    const awardNum=Number(String(effectiveAwardStr).replace(/,/g,''));
+    const grandNum=out.boqGrandTotal?Number(String(out.boqGrandTotal).replace(/,/g,'')):NaN;
+    const basicNum=out.declaredTotal?Number(String(out.declaredTotal).replace(/,/g,'')):NaN;
+    const tol=awardNum>=100000?Math.max(5,awardNum*0.002):0.05;
+    if(Number.isFinite(grandNum)&&Math.abs(awardNum-grandNum)<=tol)out.awardTaxBasis='INCL_GST';
+    else if(Number.isFinite(basicNum)&&Math.abs(awardNum-basicNum)<=tol)out.awardTaxBasis='EXCL_GST';
   }
   const extractedTerms=extractPackageTerms(parts,partAnnexId);
   out.termsAndConditions=extractedTerms.terms;

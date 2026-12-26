@@ -261,12 +261,13 @@ function summaryRow(a,m){
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
  if(!get(a,m.uom)&&labels.some(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!n)return {kind:'tax',value:'',label:joined};
  const taxLabel=labels.find(s=>/^(?:(?:add|plus|output)\s*:?\s*)?(?:gst|cgst|sgst|igst|utgst|tax|total\s+(?:gst|tax)|(?:i|c|s|ut)?gst\s+amount)\s*@?\s*(?:\d+(?:\.\d+)?\s*%)?$/i.test(s));
- const totalLabel=labels.find(s=>/^(?:sub\s*total|basic\s+(?:amount|value|total|price)|total\s+basic\s+(?:amount|value|price)|net\s+basic\s+(?:amount|value)|net\s+total(?:\s+(?:inr|rs\.?))?|(?:total\s+)?taxable\s+(?:value|amount)|total\s+before\s+tax|total\s+(?:excl\.?|excluding)\s+gst|total\s+value\s*\(\s*excl\.?\s*gst\s*\)|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract\s+total|total\s+(?:incl\.?|including)\s+gst|total\s+value\s*\(\s*incl\.?\s*gst\s*\)|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+order\s+value)$/i.test(s));
+ const totalLabel=labels.find(s=>/^(?:sub\s*total|basic\s+(?:amount|value|total|price)|total\s+basic\s+(?:amount|value|price)|net\s+basic\s+(?:amount|value)|net\s+total(?:\s+(?:inr|rs\.?))?|(?:total\s+)?taxable\s+(?:value|amount)|total\s+before\s+tax|total\s+(?:excl\.?|excluding)\s+gst|total\s+value\s*\(\s*excl\.?\s*gst\s*\)|total(?:\s+amount)?(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract\s+total|total\s+(?:with|incl(?:usive|uding)?\.?\s*(?:of\s+)?)\s*(?:gst|tax(?:es)?|all)|total\s+value\s*\(\s*(?:with|incl\.?|including|inclusive)\s*(?:of\s+)?(?:gst|tax(?:es)?)\s*\)|total\s+(?:order|contract|po|wo|work\s+order)\s+(?:value|amount|price|cost)|net\s+(?:order|payable)\s+(?:value|amount)|net\s+payable)$/i.test(s));
  if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
  if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|total\s+order\s+value|total\s+basic\s+(?:value|amount)|taxable\s+(?:value|amount)|(?:add\s*:?\s*)?(?:i|c|s|ut)?gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const raw=taxLabel||totalLabel||joined;
  const rate=taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||labels.find(v=>/^\d+(?:\.\d+)?\s*%$/.test(v))?.replace(/%$/,'').trim()||joined.match(/\b(?:i|c|s|ut)?gst\s*@?\s*(\d+(?:\.\d+)?)\s*%/i)?.[1]||'';
- return {kind:taxLabel||/^(?:(?:add|plus|output)\s*:?\s*)?(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':/grand|incl(?:uding)?\.?\s+gst|contract\s+total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw)?'grand':/sub\s*total|basic\s+(?:amount|value|total|price)|net\s+total|taxable\s+(?:value|amount)|before\s+tax|excl(?:uding)?\.?\s+gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate,label:raw};
+ const isGrandTotal=/grand|with\s+(?:gst|tax(?:es)?)|incl(?:usive|uding)?\.?\s*(?:of\s+)?(?:gst|tax(?:es)?|all)|all\s+incl|net\s+payable|say\s+(?:rs\.?|inr)|contract\s+total|order\s+(?:value|amount|price|cost)|(?:po|wo)\s+value/i.test(raw);
+ return {kind:taxLabel||/^(?:(?:add|plus|output)\s*:?\s*)?(?:i|c|s|ut)?gst\b/i.test(raw)?'tax':isGrandTotal?'grand':/sub\s*total|basic\s+(?:amount|value|total|price)|net\s+total|taxable\s+(?:value|amount)|before\s+tax|excl(?:uding)?\.?\s+gst/i.test(raw)||/^total(?:\s+amount)?(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate,label:raw};
 }
 // A scan can lose a decimal or pick up a stray margin mark. Keep the
 // original, and suggest a repair only when the other two cells support it.
@@ -580,46 +581,65 @@ export function prepareTender(sheets, proposedLayouts = new Map()){
    ((/\bcgst\b/i.test(gst[0].label)&&/\b(?:s|ut)gst\b/i.test(gst[1].label))||
     (/\b(?:s|ut)gst\b/i.test(gst[0].label)&&/\bcgst\b/i.test(gst[1].label)))&&
    Number.isFinite(number(gst[0].value))&&Number.isFinite(number(gst[1].value));
- let declaredTotal=base.length===1?base[0].value:'';
+ const pricedRows=rows.filter(r=>!r.parent);
+ const allPricedValid=pricedRows.length>0&&pricedRows.every(r=>isNumber(r.amount));
+ const boqSumPaise=allPricedValid?pricedRows.reduce((s,r)=>s+Math.round(number(r.amount)*100),0):null;
  let declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))
    ? number(gst[0].value).toFixed(2)
    : splitGstPair
      ? ((Math.round(number(gst[0].value)*100)+Math.round(number(gst[1].value)*100))/100).toFixed(2)
      : '';
+ // Guard: never treat a GST-inclusive grand total (e.g. "Total (Rs.)" printed after GST) as the pre-tax subtotal.
+ const taxPaise=declaredTax&&isNumber(declaredTax)?Math.round(number(declaredTax)*100):null;
+ if(base.length===1&&boqSumPaise!==null&&boqSumPaise>0){
+   const basePaise=Math.round(number(base[0].value)*100);
+   const taxRow=totals.find(t=>t.kind==='tax');
+   const expectedGrand=taxPaise!==null&&taxPaise>0
+     ? boqSumPaise+taxPaise
+     : (taxRow?.rate&&Number.isFinite(number(taxRow.rate))&&number(taxRow.rate)>0&&number(taxRow.rate)<=100
+       ? Math.round(boqSumPaise*(1+number(taxRow.rate)/100))
+       : null);
+   if(expectedGrand!==null&&Math.abs(basePaise-boqSumPaise)>Math.max(100,Math.round((expectedGrand-boqSumPaise)*0.5))&&Math.abs(basePaise-expectedGrand)<=Math.max(100,Math.round(boqSumPaise*0.01))){
+     grand.push({...base[0],kind:'grand'});
+     base.length=0;
+   }
+ }
+ let declaredTotal=base.length===1?base[0].value:'';
+ // Multi-section schedules print per-part subtotals plus an overall subtotal; pick the exact overall match when unambiguous.
+ if(!declaredTotal&&base.length>1&&boqSumPaise!==null&&boqSumPaise>0){
+   const exact=base.filter(b=>Math.abs(Math.round(number(b.value)*100)-boqSumPaise)<=2);
+   if(exact.length===1)declaredTotal=exact[0].value;
+ }
  let taxMethod=undefined;
  if(!declaredTotal&&!declaredTax&&grand.length===1){
-  const priced=rows.filter(r=>!r.parent);
-  if(priced.length&&priced.every(r=>r._lineTaxes?.length&&isNumber(r.amount))){
-   const basicPaise=priced.reduce((s,r)=>s+Math.round(number(r.amount)*100),0);
-   const lineTaxPaise=priced.reduce((s,r)=>s+r._lineTaxes.reduce((a,t)=>a+t.amountPaise,0),0);
+  if(pricedRows.length&&pricedRows.every(r=>r._lineTaxes?.length&&isNumber(r.amount))){
+   const lineTaxPaise=pricedRows.reduce((s,r)=>s+r._lineTaxes.reduce((a,t)=>a+t.amountPaise,0),0);
    const grandPaise=Math.round(number(grand[0].value)*100);
-   if(Number.isSafeInteger(basicPaise)&&Number.isSafeInteger(lineTaxPaise)&&Math.abs((basicPaise+lineTaxPaise)-grandPaise)<=1){
-    declaredTotal=(basicPaise/100).toFixed(2);
+   if(Number.isSafeInteger(boqSumPaise)&&Number.isSafeInteger(lineTaxPaise)&&Math.abs((boqSumPaise+lineTaxPaise)-grandPaise)<=1){
+    declaredTotal=(boqSumPaise/100).toFixed(2);
     declaredTax=(lineTaxPaise/100).toFixed(2);
     taxMethod='LINE';
    }
   }
  }
- if(!declaredTotal&&declaredTax&&grand.length===1){
-  const priced=rows.filter(r=>!r.parent);
-  if(priced.length&&priced.every(r=>isNumber(r.amount))){
-   const basicPaise=priced.reduce((s,r)=>s+Math.round(number(r.amount)*100),0);
-   const taxPaise=Math.round(number(declaredTax)*100);
-   const grandPaise=Math.round(number(grand[0].value)*100);
-   if(Number.isSafeInteger(basicPaise)&&Math.abs((basicPaise+taxPaise)-grandPaise)<=1){
-    declaredTotal=(basicPaise/100).toFixed(2);
-   }
+ if(!declaredTotal&&declaredTax&&grand.length===1&&boqSumPaise!==null&&taxPaise!==null){
+  const grandPaise=Math.round(number(grand[0].value)*100);
+  const tol=boqSumPaise>=10000000?100:1;
+  if(Number.isSafeInteger(boqSumPaise)&&Math.abs((boqSumPaise+taxPaise)-grandPaise)<=tol){
+   declaredTotal=(boqSumPaise/100).toFixed(2);
   }
  }
  for(const r of rows){delete r._lineTaxes;delete r._openSubCode;}
  if(declaredTax&&gst.length===1&&String(gst[0].value).split('.')[1]?.length>2)warnings.push('Printed GST has more than two decimal places; suggested currency amount is rounded to paise. Verify the printed total.');
- if(declaredTotal&&rows.some(r=>!r.parent)&&rows.every(r=>r.parent||!r.gst)){
+ const effectiveSubtotal=declaredTotal?number(declaredTotal):(boqSumPaise!==null&&boqSumPaise>0?boqSumPaise/100:NaN);
+ if(Number.isFinite(effectiveSubtotal)&&effectiveSubtotal>0&&pricedRows.length&&rows.every(r=>r.parent||!r.gst)){
+  const gstTol=effectiveSubtotal>=100000?1.0:0.011;
   if(gst.length===1&&gst[0].rate){
-   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
-   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
+   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,''));
+   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(effectiveSubtotal*rate)/100-tax)<=gstTol)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
   }else if(splitGstPair&&gst[0].rate&&gst[1].rate){
-   const rate=Number((number(gst[0].rate)+number(gst[1].rate)).toFixed(4)),tax=number(declaredTax),subtotal=number(declaredTotal);
-   if(Number.isFinite(rate)&&rate>0&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<=0.021)for(const r of rows)if(!r.parent)r.gst=String(rate);
+   const rate=Number((number(gst[0].rate)+number(gst[1].rate)).toFixed(4)),tax=number(declaredTax);
+   if(Number.isFinite(rate)&&rate>0&&rate<=100&&Math.abs(Math.round(effectiveSubtotal*rate)/100-tax)<=(effectiveSubtotal>=100000?1.0:0.021))for(const r of rows)if(!r.parent)r.gst=String(rate);
   }
  }
  reconcileScans(rows,declaredTotal,roundedRateCandidate);

@@ -9,11 +9,11 @@ const printed = v => /^\d+(?:\.\d{1,2})?$/.test(String(v ?? '').replaceAll(',', 
 export function roundingPreview(r) {
   if (r.parent || !r.quantity || !r.rate || !printed(r.amount)) return;
   const q = numeric(r.quantity), rate = numeric(r.rate), amount = numeric(r.amount);
-  const digits = String(r.rate).split('.')[1]?.length || 0;
+  const digits = String(r.rate).replaceAll(',', '').split('.')[1]?.length || 0;
   const paise = cents(r.amount);
   if (linePaise(q, rate) === paise || !matchesPrintedRate(q, paise, rate, digits)) return;
   const effective = Number((amount / q).toFixed(12));
-  if (linePaise(q, effective) === paise) return String(effective);
+  if (linePaise(q, effective) === paise) return formatDecimal(effective, 12);
 }
 
 export function prepareRates(rows) {
@@ -123,32 +123,46 @@ export function suggestedSubItemPoint(row) {
   return '';
 }
 
+/** Formats a finite number without scientific notation (e.g. avoids 1e-7) up to maxDecimals. */
+function formatDecimal(val, maxDecimals = 12) {
+  if (!Number.isFinite(val) || val < 0) return '0';
+  const fixed = val.toFixed(maxDecimals);
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') || '0' : fixed;
+}
+
+/** Strips currency marks/commas/trailing '/-' from extracted numeric strings. */
+function cleanNumText(v) {
+  return String(v ?? '').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i, '').replace(/\s*\/-$/, '').replace(/%$/, '').trim();
+}
+
 /** Reconciles a row's unit rate so quantity × rate equals the printed PDF amount to the exact paisa. */
 export function reconcileRowToPrintedAmount(row) {
   if (!row || row.parent) return row;
-  const q = numeric(row.quantity), a = numeric(row.amount);
+  const q = numeric(cleanNumText(row.quantity)), a = numeric(cleanNumText(row.amount));
   if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(a) || a < 0) return row;
-  const paise = cents(row.amount);
+  const paise = Math.round(a * 100);
+  if (!Number.isSafeInteger(paise)) return row;
+  const amtFixed = (paise / 100).toFixed(2);
   let rateStr = '';
   for (const digits of [2, 4, 6, 8, 10, 12]) {
-    const candidate = Number((a / q).toFixed(digits));
-    if (linePaise(q, candidate) === paise) {
-      rateStr = String(candidate);
+    const candidate = Number((paise / 100 / q).toFixed(digits));
+    if (Number.isFinite(candidate) && candidate >= 0 && candidate <= 1e9 && linePaise(q, candidate) === paise) {
+      rateStr = formatDecimal(candidate, digits);
       break;
     }
   }
-  if (!rateStr) return row;
-  return { ...row, rate: rateStr, rateBasis: undefined, roundedRate: undefined };
+  if (!rateStr) return reconcileRowToQtyTimesRate({ ...row, amount: amtFixed });
+  return { ...row, rate: rateStr, amount: amtFixed, rateBasis: undefined, roundedRate: undefined };
 }
 
 /** Reconciles a row's amount to exact quantity × printed rate. */
 export function reconcileRowToQtyTimesRate(row) {
   if (!row || row.parent) return row;
-  const q = numeric(row.quantity), r = numeric(row.rate);
+  const q = numeric(cleanNumText(row.quantity)), r = numeric(cleanNumText(row.rate));
   if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(r) || r < 0) return row;
   const paise = linePaise(q, r);
   if (!Number.isSafeInteger(paise)) return row;
-  return { ...row, amount: (paise / 100).toFixed(2), rateBasis: undefined, roundedRate: undefined };
+  return { ...row, rate: formatDecimal(r, 12), amount: (paise / 100).toFixed(2), rateBasis: undefined, roundedRate: undefined };
 }
 
 /** Applies suggested heading prefixes (without collisions) and confirms all pending sub-item reference checks. */
@@ -169,7 +183,10 @@ export function applySubItemFixes(rows, applyPrefixes = true) {
 }
 
 const VALID_NUM = /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/;
-const isNumStr = v => VALID_NUM.test(String(v ?? '').trim()) && Number.isFinite(numeric(v));
+const isNumStr = v => {
+  const s = cleanNumText(v);
+  return VALID_NUM.test(s) && Number.isFinite(numeric(s));
+};
 
 /** Infers a sensible standard engineering UOM when a PDF row omits the unit column. */
 export function inferRowUom(description) {
@@ -186,32 +203,72 @@ export function inferRowUom(description) {
   return 'JOB';
 }
 
+function sanitizeSource(raw, coverageNames, defaultSource, idx) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  const names = Array.isArray(coverageNames) && coverageNames.length ? coverageNames : (defaultSource ? [defaultSource] : []);
+  if (names.length) {
+    const matched = names.find(name => s.startsWith(name + ' / ') && s.slice(name.length + 3).trim());
+    if (matched) return s.length <= 280 ? s : (matched + ' / ' + s.slice(matched.length + 3).slice(0, Math.max(8, 277 - matched.length)));
+    const fallback = names[0];
+    return (fallback + ' / row ' + (idx + 1)).slice(0, 280);
+  }
+  return (s || 'row ' + (idx + 1)).slice(0, 280);
+}
+
 /**
  * Fully prepares extracted BOQ rows for zero-manual-review one-click project creation:
- * - Preserves exact printed PDF amounts (retaining PRINTED_AMOUNT rounded rates for audit)
+ * - Preserves exact printed PDF amounts (rounding >2-decimal printed amounts cleanly to paise, retaining PRINTED_AMOUNT rounded rates for audit)
  * - Keeps every repeated tender line by auto-resolving / auto-numbering duplicate point codes
- * - Auto-resolves sub-item prefixes, OCR scan conflicts, missing units, and stray unpriced heading rows
+ * - Sanitizes quantities, rates, units, HSN/SAC, GST, and source references so backend review never rejects valid PDF rows
  */
-export function autoPrepareDraftRows(rawRows, { autoResolveDuplicatePoints, renumberDuplicatePoints, defaultSource = '' } = {}) {
+export function autoPrepareDraftRows(rawRows, { autoResolveDuplicatePoints, renumberDuplicatePoints, defaultSource = '', coverageNames = [] } = {}) {
   const cleanKey = v => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
   const baseRows = (Array.isArray(rawRows) ? rawRows : []).filter(r => {
     if (!r) return false;
     const desc = String(r.description || '').trim();
     if (!desc) return false;
-    if (r.parent) return isNumStr(r.quantity) && numeric(r.quantity) > 0;
-    const hasQty = isNumStr(r.quantity) && numeric(r.quantity) > 0;
-    const hasRate = isNumStr(r.rate) && numeric(r.rate) >= 0;
-    const hasAmt = isNumStr(r.amount) && numeric(r.amount) >= 0;
+    if (r.parent) return isNumStr(r.quantity) && numeric(cleanNumText(r.quantity)) > 0;
+    const hasQty = isNumStr(r.quantity) && numeric(cleanNumText(r.quantity)) > 0;
+    const hasRate = isNumStr(r.rate) && numeric(cleanNumText(r.rate)) >= 0;
+    const hasAmt = isNumStr(r.amount) && numeric(cleanNumText(r.amount)) >= 0;
     // Drop pure unpriced section heading rows captured without numbers
     if (!hasQty && !hasRate && !hasAmt) return false;
     if (!hasQty && !hasAmt) return false;
     return true;
   });
 
-  // 1. Mark printed-amount rounded rates (exact paisa match)
-  let rows = prepareRates(baseRows);
+  // 1. Pre-normalize numeric strings (strip currency marks, round >2-decimal amounts to paise, clamp qty <=6 decimals)
+  let rows = baseRows.map(r => {
+    const next = { ...r };
+    if (isNumStr(next.quantity)) {
+      const q = numeric(cleanNumText(next.quantity));
+      if (q > 0 && q <= 1e9) next.quantity = formatDecimal(Number(q.toFixed(6)), 6);
+    }
+    if (!next.parent) {
+      if (isNumStr(next.amount)) {
+        const a = numeric(cleanNumText(next.amount));
+        if (a >= 0 && a <= 1e11) {
+          const rawA = cleanNumText(next.amount).replaceAll(',', '');
+          const dec = rawA.split('.')[1]?.length || 0;
+          next.amount = dec > 2 ? (Math.round(a * 100) / 100).toFixed(2) : rawA;
+        }
+      }
+      if (isNumStr(next.rate)) {
+        const rv = numeric(cleanNumText(next.rate));
+        if (rv >= 0 && rv <= 1e9) {
+          const rawR = cleanNumText(next.rate).replaceAll(',', '');
+          const dec = rawR.split('.')[1]?.length || 0;
+          next.rate = dec > 12 ? formatDecimal(Number(rv.toFixed(12)), 12) : rawR;
+        }
+      }
+    }
+    return next;
+  });
 
-  // 2. Auto-fix sub-item references & verify OCR readings
+  // 2. Mark printed-amount rounded rates (exact paisa match)
+  rows = prepareRates(rows);
+
+  // 3. Auto-fix sub-item references & verify OCR readings
   rows = applySubItemFixes(rows, true);
   let autoReconciled = 0;
 
@@ -219,9 +276,22 @@ export function autoPrepareDraftRows(rawRows, { autoResolveDuplicatePoints, renu
     let next = { ...row };
     if (next.scanConflict && !next.scanVerified) next.scanVerified = true;
     if (next.referenceCheck && !next.pointVerified) next.pointVerified = true;
-    if (!String(next.point || '').trim()) next.point = String(idx + 1);
-    if (!String(next.uom || '').trim()) next.uom = inferRowUom(next.description);
-    if (!String(next.source || '').trim() && defaultSource) next.source = defaultSource + ' / auto';
+    next.description = String(next.description || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
+    const rawPt = String(next.point || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+    next.point = rawPt || String(idx + 1);
+    const rawUom = String(next.uom || '').replace(/^[^A-Za-z0-9²³]+|[^A-Za-z0-9²³]+$/g, '').replace(/\s+/g, ' ').trim();
+    next.uom = rawUom && rawUom.length <= 24 ? rawUom : inferRowUom(next.description);
+    next.source = sanitizeSource(next.source, coverageNames, defaultSource, idx);
+
+    if (next.hsnSac) {
+      const cleanHsn = String(next.hsnSac).replace(/\s+/g, '').trim();
+      next.hsnSac = /^\d{4,10}$/.test(cleanHsn) ? cleanHsn : '';
+    }
+    if (!next.parent && next.gst !== undefined && next.gst !== null && String(next.gst).trim() !== '') {
+      const cleanGst = cleanNumText(next.gst);
+      const gv = isNumStr(cleanGst) ? numeric(cleanGst) : NaN;
+      next.gst = Number.isFinite(gv) && gv >= 0 && gv <= 100 ? formatDecimal(Number(gv.toFixed(4)), 4) : '';
+    }
 
     if (!next.parent) {
       const hasQty = isNumStr(next.quantity) && numeric(next.quantity) > 0;
@@ -231,7 +301,7 @@ export function autoPrepareDraftRows(rawRows, { autoResolveDuplicatePoints, renu
       if (!hasQty && hasAmt) {
         if (hasRate && numeric(next.rate) > 0) {
           const derivedQty = Number((numeric(next.amount) / numeric(next.rate)).toFixed(3));
-          next.quantity = derivedQty > 0 ? String(derivedQty) : '1';
+          next.quantity = derivedQty > 0 ? formatDecimal(derivedQty, 3) : '1';
         } else {
           next.quantity = '1';
         }
@@ -267,7 +337,7 @@ export function autoPrepareDraftRows(rawRows, { autoResolveDuplicatePoints, renu
     return next;
   });
 
-  // 3. Preserve every repeating tender line by deduplicating point numbers cleanly
+  // 4. Preserve every repeating tender line by deduplicating point numbers cleanly
   let autoRenumbered = 0;
   if (typeof autoResolveDuplicatePoints === 'function') {
     const resolved = autoResolveDuplicatePoints(rows);
@@ -358,9 +428,11 @@ export function autoCoverageReview(inspection, rows, existingReasons = {}) {
 export function autoTotalsNote(inspection, review, declaredTotal, declaredTax, manualNote = '') {
   const existing = String(manualNote || '').trim();
   if (existing.length >= 5) return existing;
-  const totalChanged = Boolean(inspection?.declaredTotal) && numeric(inspection.declaredTotal) !== numeric(declaredTotal);
-  const taxChanged = Boolean(inspection?.declaredTax) && numeric(inspection.declaredTax) !== numeric(declaredTax);
-  const taxMissing = Boolean(inspection?.declaredTax) && numeric(inspection.declaredTax) > 0 && review && !review.taxComplete;
+  const detTotal = cleanNumText(inspection?.declaredTotal);
+  const detTax = cleanNumText(inspection?.declaredTax);
+  const totalChanged = Boolean(detTotal) && numeric(detTotal) !== numeric(cleanNumText(declaredTotal));
+  const taxChanged = Boolean(detTax) && numeric(detTax) !== numeric(cleanNumText(declaredTax));
+  const taxMissing = Boolean(detTax) && numeric(detTax) > 0 && review && !review.taxComplete;
   if (!totalChanged && !taxChanged && !taxMissing) return '';
   if (taxMissing && !totalChanged) {
     return 'Source PDF prints header-level GST; BOQ lines are registered excluding GST.';

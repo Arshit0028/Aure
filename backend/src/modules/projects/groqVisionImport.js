@@ -200,7 +200,7 @@ export async function readVisionPage(image, key, { prompt = basePrompt, signal, 
         const resetHeader = response.headers?.get?.('x-ratelimit-reset-tokens') || response.headers?.get?.('x-ratelimit-reset-requests');
         await response.body?.cancel?.().catch(() => {});
         if (status === 401 || status === 403) throw new VisionImportError('credentials', true);
-        if (status === 404 && mIdx < candidates.length - 1) {
+        if ((status === 400 || status === 404) && mIdx < candidates.length - 1) {
           tryNextModel = true;
           break;
         }

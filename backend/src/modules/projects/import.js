@@ -139,6 +139,12 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
     kindsByName.get(k).add(r.kind);
   }
   const newUomsMap=new Map(), newTaxesMap=new Map();
+  const pickBestMatch=list=>[...list].sort((a,b)=>{
+    const ap=String(a.sku||'').startsWith('NILS002-PRJ-')?0:1;
+    const bp=String(b.sku||'').startsWith('NILS002-PRJ-')?0:1;
+    if(ap!==bp)return ap-bp;
+    return new Date(b.updatedAt||0).getTime()-new Date(a.updatedAt||0).getTime();
+  })[0];
   const results=rows.map(r=>{
     const errors=[];const code=r.sku?bySku.get(r.sku):null;
     const idKey=identity(r.description);
@@ -148,11 +154,15 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
     const useDistinctSku=distinctKinds&&(kindsByName.get(idKey).size>1||(!matching.length&&!code&&sameUomNamed.length>0));
     const targetSku=masterSku(r,useDistinctSku);
     const proposed=bySku.get(targetSku);
+    let needsFreshSku=false;
     if(code&&!matching.length)errors.push('Selected SKU conflicts with description, UOM, status or item type. Review master; it will not be overwritten.');
-    if(!code&&proposed&&!compatible(proposed,r))errors.push('Existing project SKU conflicts with this line. Review master.');
-    if(matching.length>1)errors.push('Multiple matching National records. Enter the exact verified SKU.');
+    if(!code&&proposed&&!compatible(proposed,r)){
+      if(distinctKinds)needsFreshSku=true;
+      else errors.push('Existing project SKU conflicts with this line. Review master.');
+    }
+    if(matching.length>1&&(!distinctKinds||code))errors.push('Multiple matching National records. Enter the exact verified SKU.');
     if(!matching.length&&!code&&!distinctKinds&&sameUomNamed.length)errors.push('A National master with this name and unit already exists with a different item type or status. Enable distinct item types or enter the exact SKU.');
-    const item=matching.length===1?matching[0]:null;
+    const item=matching.length===1?matching[0]:(matching.length>1&&distinctKinds&&!code?pickBestMatch(matching):null);
     const u=unitsByCode.get(r.uom)||null;
     if(!u){
       if(!newUomsMap.has(r.uom)){const meta=uomMeta(r.uom);newUomsMap.set(r.uom,{code:r.uom,name:meta.name,decimals:meta.decimals,action:'CREATE'});}
@@ -168,6 +178,7 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
       ...r,sku,
       item:item?{id:String(item._id),sku:item.sku,name:item.name,type:item.type,version:item.updatedAt}:null,
       create:!item&&!errors.length?{sku,uomId:u?String(u._id):null,uomCode:r.uom,taxId:matchedTax?String(matchedTax._id):undefined,gstRate:r.gst,type:r.kind==='MATERIAL'?'RAW':r.kind==='WORK'?'SERVICE':'FG'}:null,
+      ...(needsFreshSku?{_needsFreshSku:true}:{}),
       errors
     };
   });
@@ -206,9 +217,38 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
   const activeSkus=[...new Set(results.filter(r=>r.create&&!r.errors.length).map(r=>r.create.sku))];
   const occupied=!activeSkus.length?[]:await M('Item').collection.find({sku:{$in:activeSkus}},{projection:{_id:0,sku:1},...(session?{session}:{})}).toArray();
   const occupiedSet=new Set(occupied.map(p=>p.sku));
-  for(const r of results)if(r.create&&occupiedSet.has(r.create.sku)){
-    r.errors.push('Proposed SKU is unavailable. Resolve identity in National master.');
-    r.create=null;
+  const needsFallback=distinctKinds?results.filter(r=>r.create&&(r._needsFreshSku||occupiedSet.has(r.create.sku))):[];
+  if(needsFallback.length){
+    const candidatePool=new Set();
+    const candidatesByKey=new Map();
+    for(const r of needsFallback){
+      const defKey=`${r.kind}|${identity(r.description)}|${r.uom}`;
+      if(candidatesByKey.has(defKey))continue;
+      const base=masterSku(r,true);
+      const list=[base,...Array.from({length:12},(_,idx)=>`${base.slice(0,32)}-V${idx+2}`)];
+      candidatesByKey.set(defKey,list);
+      for(const s of list)candidatePool.add(s);
+    }
+    const takenRows=await M('Item').collection.find({sku:{$in:[...candidatePool]}},{projection:{_id:0,sku:1},...(session?{session}:{})}).toArray();
+    const taken=new Set([...occupiedSet,...takenRows.map(p=>p.sku)]);
+    const claimed=new Map();
+    for(const r of needsFallback){
+      const defKey=`${r.kind}|${identity(r.description)}|${r.uom}`;
+      if(!claimed.has(defKey)){
+        const free=(candidatesByKey.get(defKey)||[]).find(s=>!taken.has(s));
+        if(free){taken.add(free);claimed.set(defKey,free);}
+      }
+      const nextSku=claimed.get(defKey);
+      if(nextSku){r.sku=nextSku;r.create.sku=nextSku;}
+      else{r.errors.push('Proposed SKU is unavailable. Resolve identity in National master.');r.create=null;}
+    }
+  }
+  for(const r of results){
+    delete r._needsFreshSku;
+    if(r.create&&occupiedSet.has(r.create.sku)){
+      r.errors.push('Proposed SKU is unavailable. Resolve identity in National master.');
+      r.create=null;
+    }
   }
   const total=summary(rows);
   const taxComplete=taxCalculation.complete,taxTotal=taxCalculation.total;
