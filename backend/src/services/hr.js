@@ -3,6 +3,9 @@ import mongoose from 'mongoose';
 import { Employee, AttendanceDay, LeaveType, LeaveRequest, LeaveAdjustment, Holiday, EMPLOYMENT_TYPES, ATTENDANCE } from '../models/hr.js';
 import { recordAudit } from './audit.js';
 import { withoutDivisionScope } from '../tenancy/divisionScope.js';
+import { writeNotifications } from './notificationStore.js';
+import { resolveRecipients } from './notifications/recipients.js';
+import * as bioView from './biometric/hrView.js';
 
 /**
  * HRMS service. Connected to the ERP, not beside it:
@@ -409,20 +412,34 @@ const holidayDays = async (plant, from, to) => (await Holiday.find({ plant, day:
 
 const onRoll = (day) => ({ dateOfJoining: { $lte: new Date(`${day}T23:59:59Z`) }, $or: [{ exitDate: null }, { exitDate: { $gte: new Date(`${day}T00:00:00Z`) } }] });
 
+/** Pure helper: whether a company holiday applies to a specific employee (plant + optional department restriction). */
+export function holidayMatchesEmployee(holiday, employee) {
+  if (!holiday || !employee) return false;
+  if (S(holiday.plant) !== S(employee.plant)) return false;
+  const depts = Array.isArray(holiday.departments) ? holiday.departments.filter(Boolean) : [];
+  if (!depts.length) return true;
+  const empDept = S(employee.department);
+  return Boolean(empDept && depts.some((d) => S(d) === empDept));
+}
+
 export async function dayRegister({ day, plant, department } = {}) {
   const d = asDay(day || istDay());
   const f = { ...onRoll(d) };
   if (isId(plant)) f.plant = oid(plant);
   if (isId(department)) f.department = oid(department);
   const emps = await Employee.find(f).sort({ code: 1 }).select('code name plant department designation weeklyOffs shift').populate('department', 'name').populate('shift', 'code').lean();
-  const marks = new Map((await AttendanceDay.find({ day: d, employee: { $in: emps.map((e) => e._id) } }).lean()).map((a) => [S(a.employee), a]));
-  const hols = new Map((await Holiday.find({ day: d }).select('plant name').lean()).map((h) => [S(h.plant), h.name]));
+  const [marks, hols] = await Promise.all([
+    AttendanceDay.find({ day: d, employee: { $in: emps.map((e) => e._id) } }).lean(),
+    Holiday.find({ day: d }).select('plant departments name').lean(),
+  ]);
+  const markByEmp = new Map(marks.map((a) => [S(a.employee), a]));
   return {
     day: d, plant: plant || '',
     rows: emps.map((e) => {
-      const a = marks.get(S(e._id));
-      const expected = hols.has(S(e.plant)) ? 'HOLIDAY' : (e.weeklyOffs || [0]).includes(weekday(d)) ? 'WEEKLY_OFF' : null;
-      return { employee: { _id: e._id, code: e.code, name: e.name, designation: e.designation, department: e.department?.name, shift: e.shift?.code }, record: a || null, expected, holiday: hols.get(S(e.plant)) || null };
+      const a = markByEmp.get(S(e._id));
+      const hol = hols.find((h) => holidayMatchesEmployee(h, e)) || null;
+      const expected = hol ? 'HOLIDAY' : (e.weeklyOffs || [0]).includes(weekday(d)) ? 'WEEKLY_OFF' : null;
+      return { employee: { _id: e._id, code: e.code, name: e.name, designation: e.designation, department: e.department?.name, shift: e.shift?.code }, record: a || null, expected, holiday: hol?.name || null };
     }),
   };
 }
@@ -473,26 +490,181 @@ export async function fillFromProduction({ day, plant }, actor) {
   return { marked, operators: emps.length, unlinked: users.size - emps.length };
 }
 
+const istClock = (val) => {
+  if (!val) return undefined;
+  const s = String(val).trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(s)) return s.slice(0, 5);
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms + 5.5 * 3600e3).toISOString().slice(11, 16);
+};
+const normCode = (v) => String(v || '').trim().toUpperCase();
+const normLooseCode = (v) => normCode(v).replace(/[^A-Z0-9]/g, '').replace(/^0+/, '') || normCode(v);
+const normPersonName = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Sync attendance for a day from OnTime biometric punches (only where nothing is marked yet).
+ * Matches by exact employee code first, then unique normalized code, then unique full name.
+ * Never overwrites manual HR marks or approved leave ($setOnInsert).
+ */
+export async function fillFromBiometric({ day, plant } = {}, actor, { biometricRegister = bioView.dayRegister, EmployeeModel = Employee, AttendanceModel = AttendanceDay, auditFn = audit } = {}) {
+  const d = asDay(day || istDay());
+  if (d > istDay()) throw bad('Attendance cannot be synced for a future day.');
+  const reg = await biometricRegister({ day: d, status: 'ACTIVE' });
+  if (!reg?.configured) return { configured: false, marked: 0, matched: 0, unmatched: 0, skippedExisting: 0 };
+  const bioRows = (reg.rows || []).filter((r) => r.kind === 'PRESENT' || r.kind === 'HALF_DAY' || r.kind === 'PUNCHED' || Number(r.punches) > 0);
+  if (!bioRows.length) return { configured: true, marked: 0, matched: 0, unmatched: 0, skippedExisting: 0 };
+
+  const f = { ...onRoll(d) };
+  if (isId(plant)) f.plant = oid(plant);
+  const emps = await EmployeeModel.find(f).select('code name plant').lean();
+  const byExactCode = new Map();
+  const byLooseCode = new Map();
+  const looseCounts = new Map();
+  const byName = new Map();
+  const nameCounts = new Map();
+  for (const e of emps) {
+    const c = normCode(e.code);
+    if (c) byExactCode.set(c, e);
+    const lc = normLooseCode(e.code);
+    if (lc) { looseCounts.set(lc, (looseCounts.get(lc) || 0) + 1); byLooseCode.set(lc, e); }
+    const nm = normPersonName(e.name);
+    if (nm) { nameCounts.set(nm, (nameCounts.get(nm) || 0) + 1); byName.set(nm, e); }
+  }
+
+  let marked = 0; let matched = 0; let unmatched = 0; let skippedExisting = 0;
+  const seenEmp = new Set();
+  for (const r of bioRows) {
+    const rc = normCode(r.code);
+    const rlc = normLooseCode(r.code);
+    const rnm = normPersonName(r.name);
+    const emp = (rc && byExactCode.get(rc))
+      || (rlc && looseCounts.get(rlc) === 1 && byLooseCode.get(rlc))
+      || (rnm && nameCounts.get(rnm) === 1 && byName.get(rnm))
+      || null;
+    if (!emp) { unmatched += 1; continue; }
+    if (seenEmp.has(S(emp._id))) continue;
+    seenEmp.add(S(emp._id));
+    matched += 1;
+
+    const isHalf = r.kind === 'HALF_DAY';
+    const inTime = istClock(r.firstIn || r.ontime?.inTime);
+    const outTime = istClock(r.lastOut || r.ontime?.outTime);
+    const mins = Number.isFinite(Number(r.onSiteMinutes)) ? Number(r.onSiteMinutes) : Number(r.ontime?.workingMinutes);
+    const hours = Number.isFinite(mins) && mins > 0 ? Math.round((mins / 60) * 100) / 100 : undefined;
+
+    const res = await AttendanceModel.updateOne(
+      { employee: emp._id, day: d },
+      {
+        $setOnInsert: {
+          employee: emp._id,
+          day: d,
+          plant: emp.plant,
+          status: isHalf ? 'HALF_DAY' : 'PRESENT',
+          fraction: isHalf ? 0.5 : 1,
+          ...(inTime ? { inTime } : {}),
+          ...(outTime ? { outTime } : {}),
+          ...(hours != null ? { hours } : {}),
+          source: 'BIOMETRIC',
+          remarks: 'Synced from biometric',
+          markedBy: actor?._id,
+        },
+      },
+      { upsert: true },
+    );
+    if (res?.upsertedCount) marked += 1;
+    else skippedExisting += 1;
+  }
+  await auditFn({ action: 'UPDATE', entityType: 'Attendance', entityNumber: d, actor, message: `Biometric sync: ${marked} marked (${matched} matched, ${skippedExisting} already marked, ${unmatched} unmatched)` });
+  return { configured: true, marked, matched, unmatched, skippedExisting };
+}
+
+/**
+ * Pure payroll-ready calculation for one employee's monthly attendance row:
+ *  - excludes days before joining and after exit from `unmarked`
+ *  - excludes company holidays (matching plant + department) and weekly offs from `unmarked`
+ *  - separates paid leave from unpaid leave (LOP) so `paidDays` never over-pays LOP
+ *  - sums worked hours cleanly
+ */
+export function computeMonthRow({ employee: e, records = [], days = [], holidays = [], leavePaidById = new Map(), leavePaidByCode = new Map(), leaveRequestById = new Map() }) {
+  const c = Object.fromEntries(ATTENDANCE.map((s) => [s, 0]));
+  let paidLeave = 0;
+  let unpaidLeave = 0;
+  let workedHours = 0;
+  for (const r of records) {
+    const qty = r.status === 'HALF_DAY' ? 0.5 : r.status === 'LEAVE' ? (Number(r.fraction) || 1) : 1;
+    if (c[r.status] !== undefined) c[r.status] += qty;
+    if (r.status === 'LEAVE') {
+      const lr = r.leaveRequest ? leaveRequestById.get(S(r.leaveRequest)) : null;
+      const remarkCode = String(r.remarks || '').trim().split(/\s+/)[0]?.toUpperCase();
+      let isPaid = true;
+      if (lr?.type && leavePaidById.has(S(lr.type))) isPaid = leavePaidById.get(S(lr.type));
+      else if (lr?.typeCode && leavePaidByCode.has(String(lr.typeCode).toUpperCase())) isPaid = leavePaidByCode.get(String(lr.typeCode).toUpperCase());
+      else if (remarkCode && leavePaidByCode.has(remarkCode)) isPaid = leavePaidByCode.get(remarkCode);
+      else if (remarkCode === 'LOP' || remarkCode === 'LWP') isPaid = false;
+      if (isPaid) paidLeave += qty;
+      else unpaidLeave += qty;
+    }
+    if (Number.isFinite(Number(r.hours)) && Number(r.hours) > 0) workedHours += Number(r.hours);
+  }
+  const marked = new Set(records.map((r) => r.day));
+  const joinedDay = e.dateOfJoining ? istDay(e.dateOfJoining) : null;
+  const exitedDay = e.exitDate ? istDay(e.exitDate) : null;
+  const weeklyOffs = Array.isArray(e.weeklyOffs) && e.weeklyOffs.length ? e.weeklyOffs : [0];
+  let unmarked = 0;
+  let calendarOffs = 0;
+  for (const d of days) {
+    if (joinedDay && d < joinedDay) continue;
+    if (exitedDay && d > exitedDay) continue;
+    if (marked.has(d)) continue;
+    const isHoliday = holidays.some((h) => h.day === d && holidayMatchesEmployee(h, e));
+    if (isHoliday || weeklyOffs.includes(weekday(d))) { calendarOffs += 1; continue; }
+    unmarked += 1;
+  }
+  const paidDays = Math.round((c.PRESENT + c.HALF_DAY + c.ON_DUTY + c.WEEKLY_OFF + c.HOLIDAY + paidLeave) * 2) / 2;
+  return {
+    employee: { _id: e._id, code: e.code, name: e.name, department: e.department?.name },
+    ...c,
+    paidLeave: Math.round(paidLeave * 2) / 2,
+    unpaidLeave: Math.round(unpaidLeave * 2) / 2,
+    calendarOffs,
+    workedHours: Math.round(workedHours * 10) / 10,
+    unmarked,
+    paidDays,
+  };
+}
+
 export async function monthSummary({ month, plant } = {}) {
   const m = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : istDay().slice(0, 7);
   const from = `${m}-01`; const to = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
   const f = { dateOfJoining: { $lte: new Date(`${to}T23:59:59Z`) }, $or: [{ exitDate: null }, { exitDate: { $gte: new Date(`${from}T00:00:00Z`) } }] };
   if (isId(plant)) f.plant = oid(plant);
-  const emps = await Employee.find(f).sort({ code: 1 }).select('code name department weeklyOffs plant').populate('department', 'name').lean();
-  const recs = await AttendanceDay.find({ day: { $gte: from, $lte: to }, employee: { $in: emps.map((e) => e._id) } }).lean();
+  const emps = await Employee.find(f).sort({ code: 1 }).select('code name department weeklyOffs plant dateOfJoining exitDate').populate('department', 'name').lean();
+  const [recs, hols, lTypes] = await Promise.all([
+    AttendanceDay.find({ day: { $gte: from, $lte: to }, employee: { $in: emps.map((e) => e._id) } }).lean(),
+    Holiday.find({ ...(isId(plant) ? { plant: oid(plant) } : {}), day: { $gte: from, $lte: to } }).select('plant departments day name').lean(),
+    LeaveType.find({}).select('_id code paid').lean(),
+  ]);
+  const leaveReqIds = [...new Set(recs.map((r) => r.leaveRequest).filter(Boolean).map(S))];
+  const leaveReqs = leaveReqIds.length ? await LeaveRequest.find({ _id: { $in: leaveReqIds.map(oid) } }).select('_id type typeCode').lean() : [];
+  const leaveRequestById = new Map(leaveReqs.map((lr) => [S(lr._id), lr]));
+  const leavePaidById = new Map(lTypes.map((lt) => [S(lt._id), lt.paid !== false]));
+  const leavePaidByCode = new Map(lTypes.map((lt) => [String(lt.code || '').toUpperCase(), lt.paid !== false]));
+
   const by = new Map();
   for (const r of recs) { const k = S(r.employee); by.set(k, [...(by.get(k) || []), r]); }
   const days = daysBetween(from, to).filter((d) => d <= istDay());
   return {
     month: m, days: days.length,
-    rows: emps.map((e) => {
-      const list = by.get(S(e._id)) || [];
-      const c = Object.fromEntries(ATTENDANCE.map((s) => [s, 0]));
-      for (const r of list) c[r.status] += r.status === 'HALF_DAY' ? 0.5 : r.status === 'LEAVE' ? (r.fraction || 1) : 1;
-      const marked = new Set(list.map((r) => r.day));
-      const unmarked = days.filter((d) => !marked.has(d) && !(e.weeklyOffs || [0]).includes(weekday(d))).length;
-      return { employee: { _id: e._id, code: e.code, name: e.name, department: e.department?.name }, ...c, unmarked, paidDays: c.PRESENT + c.HALF_DAY + c.ON_DUTY + c.WEEKLY_OFF + c.HOLIDAY + c.LEAVE };
-    }),
+    rows: emps.map((e) => computeMonthRow({
+      employee: e,
+      records: by.get(S(e._id)) || [],
+      days,
+      holidays: hols,
+      leavePaidById,
+      leavePaidByCode,
+      leaveRequestById,
+    })),
   };
 }
 
@@ -540,9 +712,54 @@ async function nextLeaveNumber() {
   return `LV/${y}/${String(res?.value?.seq ?? res?.seq).padStart(5, '0')}`;
 }
 
+async function notifyLeaveApplied({ doc, employee, leaveType, actor }) {
+  try {
+    const audience = await resolveRecipients(
+      { to: [employee?.reportingManager?.user, 'hr.approve'].filter(Boolean) },
+      { plant: employee?.plant, actor: actor?._id },
+    );
+    const recipients = [...(audience?.to || [])].map((u) => u?._id).filter(Boolean);
+    if (!recipients.length) return;
+    await writeNotifications(recipients.map((recipient) => ({
+      recipient,
+      plant: employee?.plant,
+      module: 'hr',
+      type: 'LeaveRequest.applied',
+      severity: 'INFO',
+      title: `${employee.name} applied for ${leaveType.code} (${doc.days}d)`,
+      body: `${doc.from}${doc.to !== doc.from ? ` → ${doc.to}` : ''}${doc.halfDay ? ' (half day)' : ''} · ${doc.reason}`,
+      entityType: 'LeaveRequest',
+      entityId: doc._id,
+      entityNumber: doc.number,
+      link: '/hr/leave',
+      createdBy: actor?._id,
+    })));
+  } catch { /* notification failure never blocks leave workflow */ }
+}
+
+async function notifyLeaveDecided({ leave, employee, approve, note, actor }) {
+  try {
+    if (!employee?.user) return;
+    await writeNotifications([{
+      recipient: employee.user,
+      plant: employee.plant,
+      module: 'hr',
+      type: 'LeaveRequest.decided',
+      severity: approve ? 'SUCCESS' : 'WARNING',
+      title: `Leave ${leave.number} ${approve ? 'approved' : 'rejected'}`,
+      body: `${leave.typeCode} · ${leave.from}${leave.to !== leave.from ? ` → ${leave.to}` : ''}${note ? ` — ${clean(note, 200)}` : ''}`,
+      entityType: 'LeaveRequest',
+      entityId: leave._id,
+      entityNumber: leave.number,
+      link: '/hr/me',
+      createdBy: actor?._id,
+    }]);
+  } catch { /* notification failure never blocks leave workflow */ }
+}
+
 export async function applyLeave({ employee, type, from, to, halfDay = false, reason }, actor) {
   if (!isId(employee)) throw notFound();
-  const e = await Employee.findById(employee).select('code name plant weeklyOffs status dateOfJoining exitDate').lean();
+  const e = await Employee.findById(employee).select('code name plant weeklyOffs status dateOfJoining exitDate reportingManager').populate('reportingManager', 'user').lean();
   if (!e || e.status === 'EXITED') throw notFound('Employee not found, or has left.');
   const lt = isId(type) ? await LeaveType.findById(type).lean() : await LeaveType.findOne({ code: String(type || '').toUpperCase() }).lean();
   if (!lt || !lt.isActive) throw bad('Choose the leave type.');
@@ -563,6 +780,7 @@ export async function applyLeave({ employee, type, from, to, halfDay = false, re
   }
   const doc = await LeaveRequest.create({ number: await nextLeaveNumber(), employee: e._id, plant: e.plant, type: lt._id, typeCode: lt.code, from: f, to: t, halfDay, days, leaveYear: ly, reason: why, appliedBy: actor?._id, appliedByName: name(actor) });
   await audit({ action: 'CREATE', entityType: 'LeaveRequest', entityId: doc._id, entityNumber: doc.number, actor, message: `${e.code} ${lt.code} ${f}${t !== f ? `–${t}` : ''} (${days} day)` });
+  await notifyLeaveApplied({ doc, employee: e, leaveType: lt, actor });
   return doc.toObject();
 }
 
@@ -585,6 +803,7 @@ export async function decideLeave({ id, approve, note }, actor, { approveAll = f
     }
   }
   await audit({ action: 'UPDATE', entityType: 'LeaveRequest', entityId: r._id, entityNumber: r.number, actor, message: `${approve ? 'Approved' : 'Rejected'}${note ? `: ${note}` : ''}` });
+  await notifyLeaveDecided({ leave: r, employee: e, approve, note, actor });
   return LeaveRequest.findById(r._id).lean();
 }
 
@@ -633,14 +852,37 @@ function upcoming(list, field, n = 14) {
   return list.filter((e) => keys.has(md(e[field])));
 }
 
+/** Pure helper: compute today's accurate attendance breakdown (respects company holidays & weekly offs). */
+export function computeDashboardAttendance({ employees = [], marks = [], today, holidays = [] }) {
+  const marked = new Map(marks.map((a) => [S(a.employee), a.status]));
+  const att = { PRESENT: 0, ABSENT: 0, LEAVE: 0, HALF_DAY: 0, OFF: 0, UNMARKED: 0 };
+  for (const e of employees) {
+    const s = marked.get(S(e._id));
+    const hasHoliday = holidays.some((h) => holidayMatchesEmployee(h, e));
+    const isWeeklyOff = (e.weeklyOffs || [0]).includes(weekday(today));
+    if (s === 'WEEKLY_OFF' || s === 'HOLIDAY' || (!s && (hasHoliday || isWeeklyOff))) att.OFF += 1;
+    else if (s === 'ON_DUTY') att.PRESENT += 1;
+    else if (s) att[s] = (att[s] || 0) + 1;
+    else att.UNMARKED += 1;
+  }
+  const expectedWorking = Math.max(0, employees.length - att.OFF);
+  const attendanceRatePct = expectedWorking > 0
+    ? Math.round(((att.PRESENT + att.HALF_DAY * 0.5) / expectedWorking) * 1000) / 10
+    : null;
+  return { ...att, expectedWorking, attendanceRatePct };
+}
+
 export async function dashboard({ plant } = {}) {
   const today = istDay();
   const pf = isId(plant) ? { plant: oid(plant) } : {};
-  const current = await Employee.find({ ...pf, status: { $in: ['ACTIVE', 'ON_NOTICE'] } }).select('code name plant department employmentType dateOfBirth dateOfJoining probationEndDate weeklyOffs status').populate('department', 'name').populate('plant', 'code').lean();
+  const current = await Employee.find({ ...pf, status: { $in: ['ACTIVE', 'ON_NOTICE'] } })
+    .select('code name plant department employmentType dateOfBirth dateOfJoining probationEndDate weeklyOffs status user statutory.pan bank.accountLast4')
+    .populate('department', 'name').populate('plant', 'code').lean();
   const monthStart = `${today.slice(0, 7)}-01`;
   const yearAgo = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 864e5);
-  const [marks, pendingLeave, exitsMonth, exits12, docsExpiring, pendingCount, joinVerify, joinWaiting] = await Promise.all([
+  const [marks, todayHols, pendingLeave, exitsMonth, exits12, docsExpiring, pendingCount, joinVerify, joinWaiting] = await Promise.all([
     AttendanceDay.find({ ...pf, day: today }).select('employee status').lean(),
+    Holiday.find({ ...pf, day: today }).select('plant departments name kind').lean(),
     LeaveRequest.find({ ...pf, status: 'PENDING' }).sort({ from: 1, _id: 1 }).limit(8)
       .select('employee typeCode from to days createdAt').populate('employee', 'code name').lean(),
     Employee.countDocuments({ ...pf, status: 'EXITED', exitDate: { $gte: new Date(`${monthStart}T00:00:00Z`) } }),
@@ -651,17 +893,15 @@ export async function dashboard({ plant } = {}) {
     Employee.countDocuments({ ...pf, 'onboarding.status': { $in: ['DETAILS_PENDING', 'RETURNED'] } }),
   ]);
   const count = (key) => current.reduce((m, e) => { const k = key(e) || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
-  const marked = new Map(marks.map((a) => [S(a.employee), a.status]));
-  const att = { PRESENT: 0, ABSENT: 0, LEAVE: 0, HALF_DAY: 0, OFF: 0, UNMARKED: 0 };
-  for (const e of current) {
-    const s = marked.get(S(e._id));
-    if (s === 'WEEKLY_OFF' || s === 'HOLIDAY' || (!s && (e.weeklyOffs || [0]).includes(weekday(today)))) att.OFF += 1;
-    else if (s === 'ON_DUTY') att.PRESENT += 1;
-    else if (s) att[s] = (att[s] || 0) + 1; else att.UNMARKED += 1;
-  }
+  const att = computeDashboardAttendance({ employees: current, marks, today, holidays: todayHols });
+  const missingPan = current.filter((e) => !e.statutory?.pan).length;
+  const missingBank = current.filter((e) => !e.bank?.accountLast4).length;
+  const missingLogin = current.filter((e) => !e.user).length;
+  const payrollReady = current.filter((e) => e.statutory?.pan && e.bank?.accountLast4).length;
   const in30 = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * 864e5);
   return {
     today,
+    todayHolidays: [...new Set(todayHols.map((h) => h.name).filter(Boolean))],
     headcount: current.length,
     onNotice: current.filter((e) => e.status === 'ON_NOTICE').length,
     byPlant: count((e) => e.plant?.code), byDepartment: count((e) => e.department?.name), byType: count((e) => e.employmentType),
@@ -669,6 +909,14 @@ export async function dashboard({ plant } = {}) {
     exitsThisMonth: exitsMonth,
     attritionPct: current.length ? Math.round((exits12 / ((current.length + exits12) || 1)) * 1000) / 10 : 0,
     attendanceToday: att,
+    compliance: {
+      total: current.length,
+      payrollReady,
+      completePct: current.length ? Math.round((payrollReady / current.length) * 100) : 100,
+      missingPan,
+      missingBank,
+      missingLogin,
+    },
     pendingLeave: { count: pendingCount, items: pendingLeave.map(l => ({
       ...l, waitingDays: l.createdAt ? Math.max(0, Math.floor((Date.now() - l.createdAt.getTime()) / 864e5)) : null,
     })) },
@@ -691,7 +939,8 @@ export async function me(actor) {
 
 export default {
   istDay, daysBetween, leaveYearOf, leaveYearRange, countLeaveDays, entitlement, encrypt, decrypt,
+  holidayMatchesEmployee, computeMonthRow, computeDashboardAttendance,
   listEmployees, getEmployee, createEmployee, updateEmployee, changeStatus, revealBankAccount,
-  listHolidays, upcomingHolidays, addHoliday, addHolidays, updateHoliday, removeHoliday, dayRegister, markAttendance, fillFromProduction, monthSummary,
+  listHolidays, upcomingHolidays, addHoliday, addHolidays, updateHoliday, removeHoliday, dayRegister, markAttendance, fillFromProduction, fillFromBiometric, monthSummary,
   leaveTypes, saveLeaveType, balances, applyLeave, decideLeave, cancelLeave, listLeave, adjustLeave, dashboard, me, DEFAULT_LEAVE_TYPES,
 };

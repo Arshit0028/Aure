@@ -101,6 +101,7 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.get('/attendance/day', can('hr.read'), run(async (req, res) => send(res, await service.dayRegister(req.query))));
   r.put('/attendance/day', can('hr.update'), json, run(async (req, res) => send(res, await service.markAttendance(req.body || {}, req.user))));
   r.post('/attendance/from-production', can('hr.update'), json, run(async (req, res) => send(res, await service.fillFromProduction(req.body || {}, req.user))));
+  r.post('/attendance/from-biometric', can('hr.update'), json, run(async (req, res) => send(res, await service.fillFromBiometric(req.body || {}, req.user))));
   r.get('/attendance/month', can('hr.read'), run(async (req, res) => send(res, await service.monthSummary(req.query))));
 
   r.get('/leave', can('hr.read'), run(async (req, res) => send(res, await service.listLeave(req.query))));

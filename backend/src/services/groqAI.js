@@ -213,7 +213,7 @@ export async function groqCopilot({
       res = await callGroqChat({
         messages,
         tools: fnTools.length ? fnTools : null,
-        temperature: 0.1,
+        temperature: 0.25,
         fetchImpl,
       });
     } catch (err) {
@@ -222,10 +222,10 @@ export async function groqCopilot({
         const synth = await callGroqChat({
           messages: [
             ...messages,
-            { role: 'user', content: 'Answer the original question concisely using only the tool results already fetched above.' },
+            { role: 'user', content: 'Answer the original question naturally and concisely using the live ERP data already fetched above, and include practical recommendations where helpful.' },
           ],
           tools: null,
-          temperature: 0.1,
+          temperature: 0.35,
           fetchImpl,
         });
         return {

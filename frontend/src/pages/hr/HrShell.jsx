@@ -1,6 +1,6 @@
 import { NavLink, Outlet, Link, useNavigate, useLocation } from "react-router-dom";
 import { Refused } from "../../auth/RequirePermission.jsx";
-import { LayoutDashboard, Users, CalendarCheck, Fingerprint, Plane, CalendarDays, Settings, UserCircle, LogOut, ArrowLeftRight, KeyRound, Cake, Award, Hourglass, FileWarning, UserPlus, UserMinus, BadgeCheck, IdCard } from "lucide-react";
+import { LayoutDashboard, Users, CalendarCheck, Fingerprint, Plane, CalendarDays, Settings, UserCircle, LogOut, ArrowLeftRight, KeyRound, Cake, Award, Hourglass, FileWarning, UserPlus, UserMinus, BadgeCheck, IdCard, ShieldCheck } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import PlantSwitcher, { usePlantAccess, plantLabel } from "../../components/PlantSwitcher.jsx";
@@ -99,21 +99,56 @@ export function HrDashboard() {
   if (error) return <div className="hr-page" role="alert">HR figures could not be refreshed. <button className="btn" onClick={reload}>Retry</button></div>;
   if (!d) return null;
   const a = d.attendanceToday;
+  const todayHolidayLabel = (d.todayHolidays || []).join(", ");
+  const presentHint = todayHolidayLabel && !a.UNMARKED
+    ? `Holiday · ${todayHolidayLabel}`
+    : a.attendanceRatePct != null
+      ? `${a.attendanceRatePct}% of ${a.expectedWorking} scheduled${a.UNMARKED ? ` · ${a.UNMARKED} unmarked` : ""}`
+      : `${a.UNMARKED} not marked yet`;
+  const comp = d.compliance;
+  const hasComplianceGaps = Boolean(comp && comp.total > 0 && (comp.missingPan > 0 || comp.missingBank > 0 || comp.missingLogin > 0));
   return (
     <div className="hr-page">
-      <header className="hr-head"><div><h1>HR dashboard{plantAccess ? ` · ${plantLabel(plantAccess)}` : ""}</h1><p className="hr-muted">{new Date(`${d.today}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></div>
-        <div className="hr-actions"><Link className="btn" to="/hr/access?exits">Review exit access</Link>{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
+      <header className="hr-head">
+        <div>
+          <h1>HR dashboard{plantAccess ? ` · ${plantLabel(plantAccess)}` : ""}</h1>
+          <p className="hr-muted">
+            {new Date(`${d.today}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+            {todayHolidayLabel && <span className="hr-holiday-badge"><CalendarDays size={12} /> {todayHolidayLabel}</span>}
+          </p>
+        </div>
+        <div className="hr-actions">
+          <Link className="btn" to="/hr/access?exits">Review exit access</Link>
+          {(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}
+          <Link className="btn" to="/hr/attendance">Mark today's attendance</Link>
+        </div>
+      </header>
       <div className="ms-split">
       <div className="ms-main ms-main--grid">
       <section className="hr-grid hr-grid--stats">
-        <Stat label="Headcount" value={d.headcount} hint={d.onNotice ? `${d.onNotice} serving notice` : "on the rolls"} icon={Users} />
-        <Stat label="Present today" value={a.PRESENT + a.HALF_DAY} hint={`${a.UNMARKED} not marked yet`} tone={a.UNMARKED ? "warn" : "ok"} icon={CalendarCheck} />
-        <Stat label="On leave today" value={a.LEAVE} hint={`${a.ABSENT} absent · ${a.OFF} off`} icon={Plane} />
-        <Stat label="Leave to decide" value={d.pendingLeave.count} tone={d.pendingLeave.count ? "warn" : null} icon={Hourglass} />
-        <Stat label="Joined this month" value={d.joinersThisMonth} icon={UserPlus} />
-        <Stat label="Left this month" value={d.exitsThisMonth} hint={`attrition ${d.attritionPct}% (12 months)`} icon={UserMinus} />
+        <Stat label="Headcount" value={d.headcount} hint={d.onNotice ? `${d.onNotice} serving notice` : "Active on the rolls"} icon={Users} />
+        <Stat label="Present today" value={a.PRESENT + a.HALF_DAY} hint={presentHint} tone={a.UNMARKED ? "warn" : "ok"} icon={CalendarCheck} />
+        <Stat label="On leave today" value={a.LEAVE} hint={`${a.ABSENT} absent · ${a.OFF} off / holiday`} icon={Plane} />
+        <Stat label="Leave to decide" value={d.pendingLeave.count} hint={d.pendingLeave.count ? "Awaiting approval" : "All caught up"} tone={d.pendingLeave.count ? "warn" : "ok"} icon={Hourglass} />
+        <Stat label="Joined this month" value={d.joinersThisMonth} hint="New additions" icon={UserPlus} />
+        <Stat label="Left this month" value={d.exitsThisMonth} hint={`Attrition ${d.attritionPct}% (12 months)`} icon={UserMinus} />
       </section>
       <BiometricTodayCard />
+      {hasComplianceGaps && (
+        <Link to="/hr/employees" className="hr-compliance-bar">
+          <span className="hr-compliance-bar__left">
+            <ShieldCheck size={17} color="#0f766e" />
+            <strong>Statutory &amp; payroll readiness</strong>
+            <span className="hr-compliance-bar__pct">{comp.completePct}% ready</span>
+            <span className="hr-compliance-bar__tags">
+              {comp.missingPan > 0 && <span className="hr-pill hr-pill--warn">{comp.missingPan} missing PAN</span>}
+              {comp.missingBank > 0 && <span className="hr-pill hr-pill--warn">{comp.missingBank} missing bank</span>}
+              {comp.missingLogin > 0 && <span className="hr-pill">{comp.missingLogin} without ERP login</span>}
+            </span>
+          </span>
+          <span className="hr-link">Complete profiles →</span>
+        </Link>
+      )}
       {d.joining && (d.joining.toVerify > 0 || d.joining.waitingForDetails > 0) && (
         <Link to="/hr/joining" className="hr-card hr-join-cta">
           <BadgeCheck size={18} />

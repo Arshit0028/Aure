@@ -80,9 +80,24 @@
 .bio-left { display:inline-flex; margin:3px 0 0 6px; font-size:10px; vertical-align:middle; white-space:nowrap; }
 .bio-out-pending { color:var(--text-2); font-size:12px; font-weight:500; }
 .bio-register .hr-table-wrap { border:1px solid var(--line); border-radius:12px; }
-.bio-today { gap:12px; padding:14px 16px; }
-.bio-today__metrics { display:flex; flex:1; flex-wrap:wrap; gap:12px 24px; align-items:center; }
-.bio-today__metric { display:grid; gap:3px; min-width:80px; }
-.bio-today__metric b { font-size:20px; letter-spacing:-.03em; font-variant-numeric:tabular-nums; }
-.bio-today__metric small { color:var(--text-2); }
-@media(max-width:640px){.bio-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bio-today__metrics{flex-basis:100%}}
+.bio-today { display: grid; gap: 12px; padding: 15px 18px; text-decoration: none; color: inherit; transition: border-color .15s ease, box-shadow .15s ease; }
+.bio-today:hover { border-color: #99f6e4; box-shadow: 0 4px 14px rgba(15, 118, 110, .08); }
+.bio-today__head { display: flex; justify-content: space-between; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.bio-today__title { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 14px; color: var(--text-1, #0f172a); }
+.bio-today__icon { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: #f0fdfa; color: #0f766e; border: 1px solid #ccfbf1; flex: 0 0 auto; }
+.bio-today__badge { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #f1f5f9; color: #475569; }
+.bio-today__meta { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
+.bio-today__sync { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; background: #f0fdfa; color: #0f766e; font-weight: 600; font-size: 11.5px; }
+.bio-today__sync--stale { background: #fef3c7; color: #92400e; }
+.bio-today__cta { color: #0f766e; font-weight: 600; white-space: nowrap; }
+.bio-today__metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; padding-top: 10px; border-top: 1px solid var(--line, #eef1f5); }
+.bio-today__metric { display: grid; gap: 3px; padding: 6px 10px; border-radius: 10px; background: #f8fafc; min-width: 0; }
+.bio-today__metric b { font-size: 20px; line-height: 1.2; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--text-1, #0f172a); }
+.bio-today__metric small { font-size: 11.5px; color: var(--text-3, #64748b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 960px) {
+  .bio-today__metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .bio-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bio-today__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -107,7 +107,7 @@ const attendanceSchema = new Schema({
   inTime: String,
   outTime: String,
   hours: Number,
-  source: { type: String, enum: ['MANUAL', 'IMPORT', 'PRODUCTION', 'LEAVE'], default: 'MANUAL' },
+  source: { type: String, enum: ['MANUAL', 'IMPORT', 'PRODUCTION', 'LEAVE', 'BIOMETRIC'], default: 'MANUAL' },
   leaveRequest: oid('LeaveRequest'),
   remarks: { type: String, maxlength: 200 },
   markedBy: oid('User'),

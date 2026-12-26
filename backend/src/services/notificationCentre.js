@@ -4,6 +4,7 @@ import { EVENTS } from "./notifications/events.js";
 import { logger } from "../config/logger.js";
 import { writeNotifications, pushUnreadCount } from "./notificationStore.js";
 import { notificationVisibilityStages, visibleUnread, projectNotificationCondition } from "./notifications/recordAccess.js";
+import { reasonForNotification } from "./notifications/routingDirectory.js";
 
 /**
  * The notification centre — one bell for every module.
@@ -205,7 +206,7 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
   ]);
 
   return {
-    rows,
+    rows: rows.map((r) => ({ ...r, ...reasonForNotification(r) })),
     unread: byModule.reduce((t, m) => t + m.count, 0),
     byModule: Object.fromEntries(byModule.map((m) => [m._id || "other", m.count])),
   };

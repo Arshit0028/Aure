@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Plus, Search, Pencil, X, Eye } from "lucide-react";
+import { Plus, Search, Pencil, X, Eye, Download, ShieldCheck, ShieldAlert } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -18,23 +18,69 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /* Defined once, outside the form: a component re-created on every render would lose the cursor on each keystroke. */
 const F = ({ label, children, wide }) => <label className={`hr-field${wide ? " hr-field--wide" : ""}`}><span>{label}</span>{children}</label>;
 const Pill = ({ s }) => <span className={`hr-pill hr-pill--${String(s).toLowerCase()}`}>{String(s).replace("_", " ").toLowerCase()}</span>;
+const csvCell = (v) => {
+  const s = String(v ?? "");
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
 
 export function HrEmployees() {
   const { can } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState("");
   const [plant, setPlant] = useState("");
+  const [department, setDepartment] = useState("");
   const [status, setStatus] = useState("CURRENT");
   const [joining, setJoining] = useState("");
+  const [kyc, setKyc] = useState("");
   const { data: ref } = useResource("/hr/reference");
-  const { data, loading, reload } = useResource("/hr/employees", { q: q || undefined, plant: plant || undefined, status, onboarding: joining || undefined });
-  const rows = Array.isArray(data) ? data : [];
+  const { data, loading, reload } = useResource("/hr/employees", {
+    q: q || undefined,
+    plant: plant || undefined,
+    department: department || undefined,
+    status,
+    onboarding: joining || undefined,
+  });
+  const allRows = Array.isArray(data) ? data : [];
+  const rows = useMemo(() => {
+    if (!kyc) return allRows;
+    return allRows.filter((e) => {
+      const hasPan = Boolean(e.statutory?.pan);
+      const hasBank = Boolean(e.bank?.account);
+      if (kyc === "READY") return hasPan && hasBank;
+      if (kyc === "GAPS") return !hasPan || !hasBank;
+      if (kyc === "NO_LOGIN") return !e.login;
+      return true;
+    });
+  }, [allRows, kyc]);
   const [adding, setAdding] = useState(params.get("new") === "1");
+  const exportCsv = () => {
+    if (!rows.length) return;
+    const headers = ["Code", "Name", "Phone", "Email", "Designation", "Employment Type", "Department", "Plant", "ERP User ID", "Joined", "Status", "KYC Readiness"];
+    const lines = rows.map((e) => {
+      const missing = [!e.statutory?.pan && "PAN", !e.bank?.account && "Bank"].filter(Boolean);
+      return [
+        e.code, e.name, e.phone || "", e.email || e.login?.email || "",
+        e.designation || "", e.employmentType || "", e.department?.name || "", e.plant?.code || "",
+        e.login?.userId || "", iso(e.dateOfJoining), e.status,
+        missing.length ? `Missing ${missing.join(" & ")}` : "Payroll ready",
+      ];
+    });
+    const csv = [headers.map(csvCell).join(","), ...lines.map((r) => r.map(csvCell).join(","))].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href: url, download: `employees-${iso(new Date())}.csv` });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast.success(`Exported ${rows.length} employee(s)`);
+  };
   return (
     <div className="hr-page">
       <header className="hr-head"><div><h1>Employees</h1><p className="hr-muted">Everyone on the rolls of every plant you can see.</p></div>
         <div className="hr-actions">
+          {rows.length > 0 && <button className="btn" onClick={exportCsv}><Download size={14} /> Export CSV</button>}
           {(can("hr.approve") || can("admin.update")) && <Link className="btn btn--primary" to="/hr/joining?new=1"><Plus size={14} /> New joiner (with login)</Link>}
           {can("hr.create") && <button className="btn" onClick={() => setAdding(true)}><Plus size={14} /> Add record only</button>}
         </div></header>
@@ -42,20 +88,27 @@ export function HrEmployees() {
         <div className="hr-toolbar">
           <label className="hr-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, code, designation or phone" /></label>
           <select className="input" value={plant} onChange={(e) => setPlant(e.target.value)}><option value="">All plants</option>{ref?.plants?.map((p) => <option key={p._id} value={p._id}>{p.code}</option>)}</select>
+          <select className="input" value={department} onChange={(e) => setDepartment(e.target.value)}><option value="">All departments</option>{ref?.departments?.map((d) => <option key={d._id} value={d._id}>{d.name}</option>)}</select>
+          <select className="input" value={kyc} onChange={(e) => setKyc(e.target.value)}><option value="">All KYC</option><option value="READY">Payroll ready</option><option value="GAPS">Missing PAN / Bank</option><option value="NO_LOGIN">No ERP login</option></select>
           <select className="input" value={joining} onChange={(e) => setJoining(e.target.value)}><option value="">Any joining status</option><option value="OPEN">Joining open</option><option value="SUBMITTED">Details to verify</option><option value="DETAILS_PENDING">Details pending</option><option value="VERIFIED">Verified</option></select>
           <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}><option value="CURRENT">Current</option><option value="ACTIVE">Active</option><option value="ON_NOTICE">On notice</option><option value="EXITED">Left</option><option value="ALL">All</option></select>
-          <span className="hr-muted">{rows.length} people</span>
+          <span className="hr-muted hr-small">{rows.length} people</span>
         </div>
-        {loading && !data ? <div className="hr-skel" /> : !rows.length ? <p className="hr-empty">No employees here yet.{can("hr.create") ? " Add a new joiner, or put existing ERP logins on the rolls from Joining." : ""}</p> : (
+        {loading && !data ? <div className="hr-skel" /> : !rows.length ? <p className="hr-empty">No employees match these filters.{can("hr.create") ? " Add a new joiner, or put existing ERP logins on the rolls from Joining." : ""}</p> : (
           <div className="hr-table-wrap"><table className="hr-table">
-            <thead><tr><th>Code</th><th>Name</th><th>Designation</th><th>Department</th><th>Plant</th><th>Signs in as</th><th>Joined</th><th>Status</th></tr></thead>
-            <tbody>{rows.map((e) => (
-              <tr key={e._id} className="hr-click" onClick={() => navigate(`/hr/employees/${e._id}`)}>
-                <td className="hr-mono">{e.code}</td><td><strong>{e.name}</strong>{e.phone && <div className="hr-muted hr-small">{e.phone}</div>}</td>
-                <td>{e.designation || "—"}<div className="hr-muted hr-small">{e.employmentType?.toLowerCase()}</div></td><td>{e.department?.name || "—"}</td><td>{e.plant?.code}</td>
-                <td className="hr-small">{e.login ? <><span className="hr-mono">{e.login.userId || "—"}</span>{e.login.email && <div className="hr-muted">{e.login.email}</div>}{e.login.active === false && <div className="hr-warn-text">login inactive</div>}</> : <span className="hr-muted">no login</span>}</td>
-                <td>{day(e.dateOfJoining)}</td><td><Pill s={e.status} /> <JoinPill s={e.onboarding?.status === "VERIFIED" ? null : e.onboarding?.status} /></td>
-              </tr>))}</tbody>
+            <thead><tr><th>Code</th><th>Name</th><th>Designation</th><th>Department</th><th>Plant</th><th>Signs in as</th><th>KYC</th><th>Joined</th><th>Status</th></tr></thead>
+            <tbody>{rows.map((e) => {
+              const missing = [!e.statutory?.pan && "PAN", !e.bank?.account && "Bank"].filter(Boolean);
+              return (
+                <tr key={e._id} className="hr-click" onClick={() => navigate(`/hr/employees/${e._id}`)}>
+                  <td className="hr-mono">{e.code}</td><td><strong>{e.name}</strong>{e.phone && <div className="hr-muted hr-small">{e.phone}</div>}</td>
+                  <td>{e.designation || "—"}<div className="hr-muted hr-small">{e.employmentType?.toLowerCase()}</div></td><td>{e.department?.name || "—"}</td><td>{e.plant?.code}</td>
+                  <td className="hr-small">{e.login ? <><span className="hr-mono">{e.login.userId || "—"}</span>{e.login.email && <div className="hr-muted">{e.login.email}</div>}{e.login.active === false && <div className="hr-warn-text">login inactive</div>}</> : <span className="hr-muted">no login</span>}</td>
+                  <td>{missing.length ? <span className="hr-pill hr-pill--warn"><ShieldAlert size={11} /> No {missing.join("/")}</span> : <span className="hr-pill hr-pill--ok"><ShieldCheck size={11} /> Ready</span>}</td>
+                  <td className="hr-nowrap">{day(e.dateOfJoining)}</td><td><Pill s={e.status} /> <JoinPill s={e.onboarding?.status === "VERIFIED" ? null : e.onboarding?.status} /></td>
+                </tr>
+              );
+            })}</tbody>
           </table></div>
         )}
       </div>
@@ -209,7 +262,7 @@ export function HrEmployee() {
       )}
       {tab === "leave" && (
         <>
-          <div className="hr-grid hr-grid--stats">{(bal || []).map((b) => <div key={b.type._id} className="hr-stat"><div className="hr-stat__label">{b.type.name}</div><div className="hr-stat__value">{b.type.paid ? b.available : b.used}</div><div className="hr-stat__hint">{b.type.paid ? `of ${b.entitled + b.adjusted} · used ${b.used}${b.pending ? ` · pending ${b.pending}` : ""}` : "days taken (unpaid)"}</div></div>)}</div>
+          <div className="hr-grid hr-grid--4">{(bal || []).map((b) => <div key={b.type._id} className="hr-stat"><div className="hr-stat__label">{b.type.name}</div><div className="hr-stat__value">{b.type.paid ? b.available : b.used}</div><div className="hr-stat__hint">{b.type.paid ? `of ${b.entitled + b.adjusted} · used ${b.used}${b.pending ? ` · pending ${b.pending}` : ""}` : "days taken (unpaid)"}</div></div>)}</div>
           {can("hr.approve") && (adj ? (
             <div className="hr-card hr-inline">
               <select className="input" value={adj.type} onChange={(x) => setAdj({ ...adj, type: x.target.value })}><option value="">Leave type…</option>{(bal || []).filter((b) => b.type.paid).map((b) => <option key={b.type._id} value={b.type._id}>{b.type.code}</option>)}</select>
@@ -225,7 +278,14 @@ export function HrEmployee() {
       )}
       {tab === "attendance" && (
         <div className="hr-card"><h2>This month ({month})</h2>{myAtt ? (
-          <div className="hr-grid hr-grid--stats">{[["Present", myAtt.PRESENT + myAtt.HALF_DAY / 2 + myAtt.ON_DUTY], ["Leave", myAtt.LEAVE], ["Absent", myAtt.ABSENT], ["Weekly off / holiday", myAtt.WEEKLY_OFF + myAtt.HOLIDAY], ["Not marked", myAtt.unmarked], ["Paid days", myAtt.paidDays]].map(([k, v]) => <div key={k} className="hr-stat"><div className="hr-stat__label">{k}</div><div className="hr-stat__value">{v}</div></div>)}</div>
+          <div className="hr-grid hr-grid--stats">
+            <div className="hr-stat"><div className="hr-stat__label">Present</div><div className="hr-stat__value">{myAtt.PRESENT + myAtt.HALF_DAY + myAtt.ON_DUTY}</div><div className="hr-stat__hint">{myAtt.workedHours ? `${myAtt.workedHours} worked hrs` : `${myAtt.HALF_DAY ? `${myAtt.HALF_DAY} half-day equiv` : "Full + on-duty"}`}</div></div>
+            <div className="hr-stat"><div className="hr-stat__label">Leave</div><div className="hr-stat__value">{myAtt.LEAVE}</div><div className="hr-stat__hint">{myAtt.unpaidLeave ? `${myAtt.paidLeave ?? 0} paid · ${myAtt.unpaidLeave} LOP` : "All paid leave"}</div></div>
+            <div className="hr-stat"><div className="hr-stat__label">Absent</div><div className="hr-stat__value">{myAtt.ABSENT}</div></div>
+            <div className="hr-stat"><div className="hr-stat__label">Weekly off / holiday</div><div className="hr-stat__value">{myAtt.WEEKLY_OFF + myAtt.HOLIDAY}</div></div>
+            <div className={`hr-stat${myAtt.unmarked ? " hr-stat--warn" : ""}`}><div className="hr-stat__label">Not marked</div><div className="hr-stat__value">{myAtt.unmarked}</div></div>
+            <div className="hr-stat hr-stat--ok"><div className="hr-stat__label">Paid days</div><div className="hr-stat__value">{myAtt.paidDays}</div><div className="hr-stat__hint">LOP excluded</div></div>
+          </div>
         ) : <p className="hr-muted">No attendance this month.</p>}</div>
       )}
       {tab === "documents" && <BusinessDocuments entityType="Employee" entityId={id} title="Employee documents" />}
