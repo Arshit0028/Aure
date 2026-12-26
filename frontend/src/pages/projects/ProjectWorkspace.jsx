@@ -317,10 +317,12 @@ function CreateProject(){
    }
    setSelection(null);
    const rawRows=(data.rows||[]).map(r=>({...blank(),...r}));
+   const coverageNames=(data.coverage||[]).map(c=>c.name);
    const {rows:draft,autoRenumbered:renumberedCount}=autoPrepareDraftRows(rawRows,{
     autoResolveDuplicatePoints,
     renumberDuplicatePoints,
-    defaultSource:data.coverage?.[0]?.name||'',
+    defaultSource:coverageNames[0]||'',
+    coverageNames,
    });
    if((input===file||!replace)&&rows.length&&!draft.length){
     setUploadError('No BOQ lines were detected in the uploaded files. Your previous draft was kept.');
@@ -340,7 +342,8 @@ function CreateProject(){
     }
     return merged;
    });
-   setAwardValue(data.awardBreakdown?.combined||data.awardTotal||'');
+   const rawAward=String(data.awardBreakdown?.combined||data.awardTotal||'').replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/\s*\/-$/,'').trim();
+   setAwardValue(rawAward);
    setAwardTaxBasis(data.awardTaxBasis||'UNSPECIFIED');
    setAwardBreakdown(
     data.awardParts?.length
@@ -387,7 +390,8 @@ function CreateProject(){
     next.push(r);
    }
    if(rows.length+next.length>1000)throw Error('At most 1000 lines per project; choose a smaller schedule.');
-   const prepared=autoPrepareDraftRows([...rows,...next],{autoResolveDuplicatePoints,renumberDuplicatePoints,defaultSource:inspection.coverage?.[0]?.name||''});
+   const coverageNames=(inspection.coverage||[]).map(c=>c.name);
+   const prepared=autoPrepareDraftRows([...rows,...next],{autoResolveDuplicatePoints,renumberDuplicatePoints,defaultSource:coverageNames[0]||'',coverageNames});
    setFilterSource('');
    setR(prepared.rows);
    setError('');
@@ -659,12 +663,22 @@ function CreateProject(){
       ].filter(Boolean).join(', ')} on creation.
      </small>}
      {error&&<Notice error>{error}</Notice>}
-     {blocked>0&&<Notice error>{blocked} edited BOQ {blocked===1?'row needs':'rows need'} a valid number or description.</Notice>}
+     {blocked>0&&<Notice error>{blocked} BOQ {blocked===1?'row needs':'rows need'} attention. Click Auto-fix rows or edit the highlighted line.</Notice>}
     </div>
-    <Button disabled={!canCreate} onClick={create}>
-     <CheckCircle2 size={18}/>
-     {reviewBusy||!review?'Preparing totals…':busy?'Creating project…':'Create project'}
-    </Button>
+    <div className="flex flex-wrap items-center gap-2">
+     {blocked>0&&<Button secondary disabled={busy||reviewBusy} onClick={()=>{
+      const coverageNames=(inspection.coverage||[]).map(c=>c.name);
+      const {rows:fixed}=autoPrepareDraftRows(rows,{autoResolveDuplicatePoints,renumberDuplicatePoints,defaultSource:coverageNames[0]||'',coverageNames});
+      setRows(fixed);setError('');void checkMasters(fixed,inspection.sourceHash,taxMethod);
+     }}><Sparkles size={16}/> Auto-fix rows</Button>}
+     {!review&&!reviewBusy&&!blocked&&rows.length>0?<Button disabled={busy} onClick={()=>{
+      const prepared=prepareRates(rows);
+      void checkMasters(prepared,inspection.sourceHash,taxMethod);
+     }}><CheckCircle2 size={18}/> Retry verification</Button>:<Button disabled={!canCreate} onClick={create}>
+      <CheckCircle2 size={18}/>
+      {reviewBusy?'Verifying totals…':busy?'Creating project…':blocked>0?'Fix highlighted rows':'Create project'}
+     </Button>}
+    </div>
    </section>}
   </fieldset>
   {!inspection&&error&&<Notice error>{error}</Notice>}

@@ -78,7 +78,7 @@ export function normalizeRows(input) {
         }
       }
     }
-    const source=text(r.source||label,label+' source',180);
+    const source=text(r.source||label,label+' source',300);
     const hsnSac=text(r.hsnSac||'',label+' HSN/SAC',30,false);
     const rawMode=r.executionMode?identity(r.executionMode):'';
     if(rawMode&&!['IN_HOUSE','SUBCONTRACT','MIXED'].includes(rawMode)) invalid(label+': choose in-house, subcontract or mixed execution mode.');

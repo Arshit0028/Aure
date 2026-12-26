@@ -2,6 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractPackageTerms, sanitizeTerms } from '../../src/modules/projects/termsExtractor.js';
 import { combineTender } from '../../src/modules/projects/tenderPackage.js';
+import { prepareTender } from '../../src/modules/projects/tenderTables.js';
+import { normalizeRows } from '../../src/modules/projects/policy.js';
+import { signInspection, verifySourceReview } from '../../src/modules/projects/sourceReview.js';
+import { readVisionPage } from '../../src/modules/projects/groqVisionImport.js';
 import { autoResolveDuplicatePoints, renumberDuplicatePoints } from '../../../frontend/src/pages/projects/annexure.js';
 import { autoPrepareDraftRows, autoCoverageReview, autoTotalsNote, inferRowUom } from '../../../frontend/src/pages/projects/tenderReview.js';
 
@@ -163,5 +167,125 @@ describe('Zero-manual-review autoPrepareDraftRows & autoCoverageReview', () => {
     assert.equal(autoTotalsNote(inspection, { taxComplete: true }, '70733.95', '12732.11'), '');
     assert.ok(autoTotalsNote(inspection, { taxComplete: true }, '70800.00', '12732.11').length >= 5);
     assert.ok(extractPackageTerms([]).terms.length === 0);
+  });
+
+  it('never pollutes declaredTotal with GST-inclusive grand totals (HPSEBL crore-scale schedule) and propagates GST cleanly', () => {
+    const d = prepareTender([
+      {
+        name: 'PDF page 1',
+        page: 1,
+        rows: [
+          ['S. No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+          ['1', 'Supply & Erection of 66/11 kV 2x20 MVA Substation', 'LOT', '1', '217844013.70', '217844013.70'],
+          ['', 'Add GST @ 18%', '', '', '', '39211922.47'],
+          ['', 'Total (Rs.)', '', '', '', '257055936.00'],
+        ],
+      },
+    ]);
+    // Must NOT pick 257055936.00 (GST-inclusive grand total) as pre-tax subtotal!
+    assert.equal(d.declaredTotal, '217844013.70');
+    assert.equal(d.declaredTax, '39211922.47');
+    assert.equal(d.rows[0].gst, '18');
+
+    // Explicit "Total (with GST)" must classify as grand, not subtotal
+    const d2 = prepareTender([
+      {
+        name: 'PDF page 1',
+        page: 1,
+        rows: [
+          ['S. No.', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'],
+          ['1', 'Civil work', 'CUM', '100', '1000', '100000.00'],
+          ['', 'Sub Total', '', '', '', '100000.00'],
+          ['2', 'Supply work', 'NOS', '200', '1000', '200000.00'],
+          ['', 'Sub Total', '', '', '', '200000.00'],
+          ['', 'Sub Total', '', '', '', '300000.00'],
+          ['', 'Total (with GST)', '', '', '', '354000.00'],
+        ],
+      },
+    ]);
+    assert.equal(d2.declaredTotal, '300000.00');
+  });
+
+  it('sanitizes 3-decimal PDF amounts, scientific-notation tiny rates, long sources, and garbage HSN/GST to pass normalizeRows & verifySourceReview with zero errors', () => {
+    const covName = 'S1 / PDF page 12 (Groq Vision)';
+    const rawRows = [
+      // 3-decimal printed amount & currency prefix -> rounded cleanly to exact paise
+      { point: '1', description: 'Heavy transformer supply', uom: 'NOS', quantity: '1', rate: '₹ 74,35,538.533/-', amount: '₹ 74,35,538.533/-', hsnSac: 'N/A', gst: '18%', source: covName + ' / ' + 'x'.repeat(240) },
+      // Tiny rate that would format as 1e-7 in JS String(Number(...)) -> formatted cleanly as decimal
+      { point: '2', description: 'Micro wire consumables', uom: 'MTR', quantity: '100000', rate: '', amount: '0.01', gst: 'bad-gst', source: 'unmatched-source' },
+      // >6 decimal quantity -> clamped cleanly to 6 decimals and reconciled
+      { point: '3', description: 'Earthwork excavation in hard soil', uom: '   ', quantity: '12.3456789', rate: '100', amount: '1234.57', source: covName + ' / table row 9' },
+    ];
+
+    const { rows } = autoPrepareDraftRows(rawRows, {
+      autoResolveDuplicatePoints,
+      renumberDuplicatePoints,
+      defaultSource: covName,
+      coverageNames: [covName],
+    });
+
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].amount, '7435538.53');
+    assert.equal(rows[0].hsnSac, '');
+    assert.equal(rows[0].gst, '18');
+    assert.ok(rows[0].source.length <= 280);
+    assert.ok(!/e/i.test(rows[1].rate), `rate must not use scientific notation: ${rows[1].rate}`);
+    assert.equal(rows[1].gst, '');
+    assert.equal(rows[2].uom, 'CUM');
+
+    // Must pass strict backend policy normalizeRows AND verifySourceReview with zero errors!
+    const normalized = normalizeRows(rows);
+    assert.equal(normalized.length, 3);
+    assert.equal(normalized[0].amount, 743553853);
+
+    const sourceHash = 'b'.repeat(64);
+    const inspection = {
+      sourceHash,
+      declaredTotal: '₹ 25,71,58,625.00',
+      declaredTax: '3,92,11,922.47',
+      coverage: [{ name: covName, extracted: 3, tableDetected: true, uncertainSections: 0, visionReview: false }],
+    };
+    const receipt = signInspection(inspection, 'plant-nils');
+    const { coverageReview, unlinked } = autoCoverageReview(inspection, rows);
+    assert.equal(unlinked, 0);
+    const finalTotal = (normalized.reduce((s, r) => s + r.amount, 0) / 100).toFixed(2);
+    const totalsNote = autoTotalsNote(inspection, { taxComplete: false }, finalTotal, '');
+    assert.ok(totalsNote.length >= 5);
+
+    const verified = verifySourceReview({
+      body: { receipt, rows, coverageReview, declaredTotal: finalTotal, declaredTax: '', totalsNote },
+      plant: 'plant-nils',
+      sourceHash,
+    });
+    assert.equal(verified.coverage[0].count, 3);
+  });
+
+  it('readVisionPage falls back to next Groq vision model on HTTP 400 before dropping to local OCR', async () => {
+    const calledModels = [];
+    const mockRequest = async (_url, init) => {
+      const parsedBody = JSON.parse(init.body);
+      calledModels.push(parsedBody.model);
+      if (calledModels.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'unsupported param' } }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{
+            finish_reason: 'stop',
+            message: { content: JSON.stringify({ lines: ['BOQ Schedule'], headers: ['Point', 'Description', 'Unit', 'Qty', 'Rate', 'Amount'], rows: [['1', 'Steel work', 'MT', '2', '50000', '100000']] }) },
+          }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const result = await readVisionPage(Buffer.from('fake-jpeg'), 'gsk_test_key', {
+      request: mockRequest,
+      sleep: async () => {},
+    });
+    assert.equal(calledModels.length, 2);
+    assert.equal(calledModels[0], 'qwen/qwen3.8-27b');
+    assert.equal(calledModels[1], 'meta-llama/llama-4-maverick-17b-128e-instruct');
+    assert.equal(result.rows.length, 2);
   });
 });
