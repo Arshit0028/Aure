@@ -4,7 +4,7 @@ import { env } from '../config/env.js';
  * Groq AI provider for Factory ERP Copilot and AI helpers (aiService.js).
  *
  *   apiKey   GROQ_API_KEY (read dynamically so tests and runtime restarts pick it up)
- *   model    GROQ_COPILOT_MODEL, default llama-3.3-70b-versatile
+ *   model    GROQ_COPILOT_MODEL, default openai/gpt-oss-120b
  *
  * Uses Groq's OpenAI-compatible Chat Completions endpoint with native tool calling.
  * All calls run server-side; the key never leaves the backend. Tools in copilotTools.js
@@ -13,15 +13,15 @@ import { env } from '../config/env.js';
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const FALLBACK_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
   'llama-3.3-70b-versatile',
   'openai/gpt-oss-20b',
-  'qwen/qwen3-32b',
-  'llama-3.1-8b-instant',
 ];
 
 export const groqApiKey = () => (process.env.GROQ_API_KEY || env.groq?.apiKey || '').trim();
 export const groqEnabled = () => Boolean(groqApiKey());
-export const groqModel = () => (process.env.GROQ_COPILOT_MODEL || env.groq?.copilotModel || 'llama-3.3-70b-versatile').trim();
+export const groqModel = () => (process.env.GROQ_COPILOT_MODEL || env.groq?.copilotModel || 'openai/gpt-oss-120b').trim();
 
 function candidateModels() {
   const seen = new Set();
@@ -46,7 +46,7 @@ function isRetryableModelError(status, detail = '') {
   const d = String(detail || '').toLowerCase();
   if (status === 404) return true;
   if (status === 429) return true;
-  if (status === 400 && /model|decommission|not found|not supported|tool_use_failed|failed_generation|does not support tools/.test(d)) {
+  if (status === 400 && /model|decommission|not found|not supported|tool_use_failed|failed_generation|does not support tools|reasoning_effort|reasoning_format|parallel_tool_calls/.test(d)) {
     return true;
   }
   return false;
@@ -68,18 +68,28 @@ async function callGroqChat({
 
   for (let i = 0; i < models.length; i += 1) {
     const model = models[i];
+    const isGptOss = /^openai\/gpt-oss/i.test(model);
+    const isQwen3 = /^qwen\/qwen3/i.test(model);
     const body = {
       model,
       messages,
       temperature,
-      max_tokens: maxTokens,
+      max_completion_tokens: maxTokens,
     };
     if (Array.isArray(tools) && tools.length > 0) {
       body.tools = tools;
       body.tool_choice = 'auto';
+      if (isGptOss) body.parallel_tool_calls = false;
     }
     if (jsonMode) {
       body.response_format = { type: 'json_object' };
+    }
+    if (isGptOss) {
+      const effort = (process.env.GROQ_REASONING_EFFORT || 'low').trim().toLowerCase();
+      body.reasoning_effort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
+      body.include_reasoning = false;
+    } else if (isQwen3 && (jsonMode || (Array.isArray(tools) && tools.length > 0))) {
+      body.reasoning_format = 'hidden';
     }
 
     const res = await fetchImpl(GROQ_CHAT_URL, {

@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
-import { toolsFor } from '../../src/services/copilotTools.js';
+import { toolsFor, resolvePerson } from '../../src/services/copilotTools.js';
+import { groqCopilot, groqModel } from '../../src/services/groqAI.js';
 import { reasonForNotification, buildRoutingDirectory } from '../../src/services/notifications/routingDirectory.js';
 import {
   holidayMatchesEmployee,
@@ -27,6 +28,54 @@ describe('Copilot AI business advisor tool gating', () => {
     const names = toolsFor(userWith('ai.read', 'purchase.read')).map((t) => t.name);
     assert.ok(names.includes('operational_health_audit'), 'expected operational_health_audit tool');
     assert.ok(names.includes('query_database'), 'expected query_database tool');
+  });
+
+  it('auto-resolves signed-in user in resolvePerson when multiple accounts share their display name', async () => {
+    const meId = oid();
+    const caller = { _id: meId, name: 'Subhash Bharwal', email: 'subhash.bharwal@gmail.com', permissionSet: new Set(['admin.read']) };
+    const matches = [
+      { id: String(oid()), name: 'Subhash Bharwal', email: 'iamarshit99@gmail.com' },
+      { id: String(meId), name: 'Subhash Bharwal', email: 'subhash.bharwal@gmail.com' },
+      { id: String(oid()), name: 'Subhash Bharwal', email: 'subhash@nemrgroup.com' },
+    ];
+    const resolved = await resolvePerson('Subhash Bharwal', caller, { findPeopleFn: async () => matches });
+    assert.equal(String(resolved._id), String(meId));
+    assert.equal(resolved.email, 'subhash.bharwal@gmail.com');
+  });
+
+  it('defaults Groq Copilot to openai/gpt-oss-120b and sends safe GPT-OSS tool-calling parameters', async () => {
+    const prevKey = process.env.GROQ_API_KEY;
+    const prevModel = process.env.GROQ_COPILOT_MODEL;
+    try {
+      process.env.GROQ_API_KEY = 'gsk_test_gpt_oss';
+      delete process.env.GROQ_COPILOT_MODEL;
+      assert.equal(groqModel(), 'openai/gpt-oss-120b');
+
+      let sentBody = null;
+      await groqCopilot({
+        system: 'You are ERP Copilot.',
+        question: 'aj kya kaam hua',
+        tools: [{ name: 'team_activity', description: 'Team activity', parameters: { type: 'object', properties: {} } }],
+        runTool: async () => ({ ok: true, json: '{}' }),
+        user: userWith('ai.read', 'admin.read'),
+        fetchImpl: async (_url, init) => {
+          sentBody = JSON.parse(init.body);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ model: sentBody.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Aaj ka update ready hai.' } }] }),
+          };
+        },
+      });
+      assert.equal(sentBody.model, 'openai/gpt-oss-120b');
+      assert.equal(sentBody.parallel_tool_calls, false);
+      assert.equal(sentBody.reasoning_effort, 'low');
+      assert.equal(sentBody.include_reasoning, false);
+      assert.equal(sentBody.max_completion_tokens, 4096);
+    } finally {
+      if (prevKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = prevKey;
+      if (prevModel === undefined) delete process.env.GROQ_COPILOT_MODEL; else process.env.GROQ_COPILOT_MODEL = prevModel;
+    }
   });
 });
 

@@ -242,14 +242,17 @@ export default function Copilot() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(null);
-  const endRef = useRef();
+  const listRef = useRef();
   const inputRef = useRef();
   const toast = useToast();
   const { user, can } = useAuth();
   const extraChips = can('admin.read', 'hr.read') ? [...PEOPLE_CHIPS, ...QUICK_CHIPS] : QUICK_CHIPS;
 
   useEffect(() => { get('/ai/status').then((r) => setStatus(r.data)).catch(() => {}); }, []);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, busy]);
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [messages, busy]);
 
   async function ask(question) {
     const q = (question ?? input).trim();
@@ -330,8 +333,8 @@ export default function Copilot() {
         </div>
       )}
 
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 220px)', minHeight: 520, borderRadius: 18, overflow: 'hidden' }}>
-        <div style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 235px)', minHeight: 460, borderRadius: 18, overflow: 'hidden' }}>
+        <div ref={listRef} style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>
           {messages.length === 0 && (
             <div style={{ maxWidth: 820, margin: '12px auto' }}>
               <div style={{ textAlign: 'center', marginBottom: 22 }}>
@@ -453,7 +456,7 @@ export default function Copilot() {
                               >
                                 {LOOKUP_LABEL[t.tool] || t.tool}
                                 {Object.values(t.args || {}).filter(Boolean).length ? ` · ${Object.values(t.args).filter(Boolean).slice(0, 2).join(', ')}` : ''}
-                                {!t.ok ? ' (refused)' : ''}
+                                {!t.ok ? (/matches \d+ people/i.test(String(t.error || '')) ? ' (clarify)' : ' (refused)') : ''}
                               </span>
                             ))
                           ) : (
@@ -513,7 +516,6 @@ export default function Copilot() {
               <Activity size={14} className="muted" /> Analysing live records &amp; preparing recommendations…
             </motion.div>
           )}
-          <div ref={endRef} />
         </div>
 
         <div style={{ borderTop: '1px solid var(--line)', padding: 12, display: 'flex', gap: 8, alignItems: 'flex-end', background: 'var(--surface)' }}>

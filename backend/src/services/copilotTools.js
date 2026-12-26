@@ -97,18 +97,26 @@ async function findPeople({ query }, user) {
   }));
 }
 
-/** Resolves a person from an id, email or name. Throws a helpful error on 0 or many. */
-async function resolvePerson(ref, user) {
+/** Resolves a person from an id, email or name. Auto-resolves to the signed-in user when unambiguous or matching caller's own name. */
+export async function resolvePerson(ref, user, { findPeopleFn = findPeople } = {}) {
   const s = String(ref || '').trim();
-  if (!s || /^(me|myself|mera|mujhe|main)$/i.test(s)) return { _id: user._id, name: user.name, email: user.email };
+  if (!s || /^(me|myself|mera|mujhe|main|apna|khud)$/i.test(s)) return { _id: user._id, name: user.name, email: user.email };
+  if (user?.email && s.toLowerCase() === String(user.email).trim().toLowerCase()) {
+    return { _id: user._id, name: user.name, email: user.email };
+  }
   if (mongoose.isValidObjectId(s)) {
     const u = await M('User').findById(s).select('name email').lean();
     if (u) return u;
   }
-  const people = await findPeople({ query: s }, user);
+  const people = await findPeopleFn({ query: s }, user);
   if (!people.length) throw E(404, `Nobody called "${s}" was found.`);
   const exact = people.filter((p) => p.name.toLowerCase() === s.toLowerCase() || p.email.toLowerCase() === s.toLowerCase());
-  const pick = exact.length === 1 ? exact[0] : people.length === 1 ? people[0] : null;
+  let pick = exact.length === 1 ? exact[0] : people.length === 1 ? people[0] : null;
+  /* If multiple accounts share the signed-in user's display name and they didn't specify a different email, resolve to their own active account. */
+  if (!pick && !s.includes('@') && user?._id) {
+    const selfMatch = exact.find((p) => S(p.id) === S(user._id)) || people.find((p) => S(p.id) === S(user._id));
+    if (selfMatch) pick = selfMatch;
+  }
   if (!pick) throw Object.assign(E(409, `"${s}" matches ${people.length} people — say which one.`), { candidates: people.map((p) => `${p.name} <${p.email}>`) });
   return { _id: pick.id, name: pick.name, email: pick.email };
 }
