@@ -81,7 +81,7 @@ export const env = {
   /* Groq (modules/projects + services/groqAI.js) — tender PDF extraction & ERP Copilot over live MongoDB. */
   groq: {
     apiKey: (process.env.GROQ_API_KEY || "").trim(),
-    copilotModel: (process.env.GROQ_COPILOT_MODEL || "llama-3.3-70b-versatile").trim(),
+    copilotModel: (process.env.GROQ_COPILOT_MODEL || "openai/gpt-oss-120b").trim(),
     projectModel: (process.env.GROQ_PROJECT_MODEL || "openai/gpt-oss-20b").trim(),
     visionModel: (process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b").trim(),
   },
