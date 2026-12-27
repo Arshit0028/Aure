@@ -19,7 +19,7 @@ const stub = (obj, key, fn) => { stubbed.push([obj, key, obj[key]]); obj[key] = 
 const restore = () => { while (stubbed.length) { const [o, k, v] = stubbed.pop(); o[k] = v; } };
 
 const ACB = oid(); const MFM = oid(); const MCB = oid(); const PRODUCT = oid(); const CUSTOMER = oid(); const OTHER = oid();
-const ITEMS = [{ _id: ACB, sku: 'RM-PNL-1188', name: '5000A ACB', isActive: true }, { _id: MFM, sku: 'RM-PNL-1232', name: 'MFM', isActive: true }, { _id: MCB, sku: 'RM-PNL-0001', name: 'MCB 6A', isActive: true }];
+const ITEMS = [{ _id: ACB, sku: 'RM-PNL-1188', name: '5000A ACB', isActive: true }, { _id: MFM, sku: 'RM-PNL-1232', name: 'MFM', isActive: true }, { _id: MCB, sku: 'RM-PNL-0001', name: 'MCB 6A', isActive: true }].map(i => ({ ...i, uom: { code: 'NOS' } }));
 const sheet = (acb = 1) => ({ groups: [
   { code: 'A', title: 'Incomer', count: 1, lines: [{ description: '5000A ACB', make: 'SIEMENS', qtyPer: acb, uom: 'NOS', item: String(ACB) }, { description: 'MFM', qtyPer: 1, uom: 'NOS', item: String(MFM) }] },
   { code: 'B', title: 'Outgoing', count: 2, lines: [{ description: 'MFM', qtyPer: 1, uom: 'NOS', item: String(MFM) }, { description: 'MCB 6A', qtyPer: 2, uom: 'NOS', item: String(MCB) }] },

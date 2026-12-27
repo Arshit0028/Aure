@@ -1,3 +1,4 @@
+import { panelWarning } from '../../services/panelChecks.js';
 import express, { Router } from 'express';
 import mongoose from 'mongoose';
 import { authenticate } from '../../middleware/auth.js';
@@ -214,7 +215,7 @@ export const productionFloor = Router();
 
     const base = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
     if (req.query.search) {
-      const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const rx = new RegExp(String(req.query.search).trim().replace(/^SO\/(\d{4})\/(\d{1,4})$/i, (_, y, n) => 'SO/' + y + '/' + n.padStart(5, '0')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       base.$or = [{ number: rx }, { salesOrderNumber: rx }, { customerPoNumber: rx }];
     }
 
@@ -256,7 +257,16 @@ export const productionFloor = Router();
     const withDesign = blocked.length
       ? { salesOrder: { $in: blocked }, status: { $nin: ON_FLOOR }, productionStage: { $nin: BUILT_OR_BUILDING } }
       : { _id: null };
-    const gate = waiting ? withDesign : handedOver;
+    // Opt-in preview for confirmed orders. Keep the legacy queue and release policy intact.
+    const pending = new Set(blocked.map(String));
+    let gate = waiting ? withDesign : handedOver;
+    if (!waiting && blocked.length && req.query.includeDesign === '1') {
+      const confirmed = await mongoose.model('SalesOrder').find({
+        _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null,
+        status: { $nin: ['CANCELLED', 'CLOSED'] },
+      }).select('_id').lean();
+      gate = { $or: [handedOver, { salesOrder: { $in: confirmed.map(o => o._id) } }] };
+    }
     const and = (...parts) => { const xs = parts.filter(Boolean); return xs.length ? { $and: [base, ...xs] } : base; };
 
     /*
@@ -275,13 +285,13 @@ export const productionFloor = Router();
     const total = floor ? (counts[floor] || 0) : counts.ALL;
 
     const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
-      .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
+      .select('salesOrderLine number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
       .populate('item', 'sku name plant category subCategory specSheet').populate('customer', 'name')
       .sort({ priority: -1, requiredBy: 1, createdAt: -1, _id: 1 }).skip(from).limit(take).lean();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
     const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
-    const confirmedOrders = new Set((soIds.length ? await mongoose.model('SalesOrder').find({ _id: { $in: soIds }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id').lean() : []).map(o=>String(o._id)));
+    const confirmedOrders = new Map((soIds.length ? await mongoose.model('SalesOrder').find({ _id: { $in: soIds }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('lines._id lines.panel.title lines.description').lean() : []).map(o=>[String(o._id), o.lines || []]));
     const rows = wos.map((w) => {
       const f = shopfloorOf(w.item,nationalPlant);
       return {
@@ -291,7 +301,8 @@ export const productionFloor = Router();
         priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
         handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
         planningAvailable: !waiting && confirmedOrders.has(String(w.salesOrder)) && Boolean(lcs.get(String(w.salesOrder))?.productionHandover?.at || policy.parallelDesignActive || !policy.managementApprovalBeforeRelease),
-        withDesign: waiting,
+        withDesign: pending.has(String(w.salesOrder)) && !ON_FLOOR.includes(w.status) && !BUILT_OR_BUILDING.includes(w.productionStage),
+        productWarning: ['HT_PANEL','LT_PANEL'].includes(f.key) ? panelWarning(confirmedOrders.get(String(w.salesOrder))?.find(l => String(l._id) === String(w.salesOrderLine)), w.item) : null,
       };
     });
     send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: visibleFloors.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, parallelDesignActive: policy.parallelDesignActive, parallelDesignUntil: policy.parallelDesignUntil, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });

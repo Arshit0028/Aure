@@ -49,7 +49,13 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
     await new Promise((ok, no) => aiBomUpload(req, res, (e) => (e ? no(Object.assign(e, { status: 400, expose: true })) : ok())));
     if (!req.file) throw Object.assign(new Error('Attach a BOM file (Excel, CSV, or PDF) in the "file" field.'), { status: 400, expose: true });
     const { previewAiWoBom } = await import('../../services/aiWorkOrderBom.js');
+    let sheets;
+    if (req.body?.sheets) {
+      try { sheets = JSON.parse(req.body.sheets); }
+      catch { throw Object.assign(new Error('Invalid sheet selection.'), { status: 400, expose: true }); }
+    }
     send(res, await previewAiWoBom({
+      sheets,
       woId: req.params.id,
       buffer: req.file.buffer,
       filename: req.file.originalname,

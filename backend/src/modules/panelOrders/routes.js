@@ -155,6 +155,11 @@ router.get('/orders/:soId/materials', reader, asyncHandler(async (req, res) => {
   ok(res, { ...out, mayCreate: Boolean(held?.has('inventory.create')), mayMatch: Boolean(held?.has('production.create') || held?.has('design.create') || held?.has('design.update') || held?.has('inventory.create')), mayMakeBoms: Boolean(held?.has('production.create') || held?.has('design.create') || held?.has('design.update')), mayOpenWorkOrders: Boolean(held?.has('production.create')) });
 }));
 
+router.post('/orders/:soId/materials/suggest', matchDesk, asyncHandler(async (req, res) => {
+  const result = await po.orderMaterials(req.params.soId, { ai: true });
+  ok(res, result.materials.filter(r => !r.matched));
+}));
+
 router.post('/orders/:soId/materials', matchDesk, asyncHandler(async (req, res) => {
   const held = req.user.permissionSet;
   ok(res, await po.saveMaterials({ soId: req.params.soId, entries: req.body?.entries, materialGroup: req.body?.materialGroup, actor: req.user, mayCreate: Boolean(held?.has('inventory.create')) }));

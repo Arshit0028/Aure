@@ -40,7 +40,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
      so switching floor or searching shows the same totals it always did. */
   const PAGE = 25;
   const [offset, setOffset] = useState(0);
-  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
+  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { includeDesign: 1, floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
   const rows = data || [];
   const { busy, run } = useRunner(reload);
   const canPlan = w => can("production.create") && Boolean(w.salesOrder && w.planningAvailable) && eligibleForSharedPlan(w);
@@ -117,12 +117,12 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       <Panel padded={false}>
         {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
           : (loading || refreshing) ? <TableSkeleton rows={4} cols={6} />
-            : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Orders arrive here when Design hands them over to Production." : "Nothing here."} />
+            : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Check the selected floor and order number." : "Nothing here."} />
               : viewMode === "cards" ? (
                 <div className="prod-card-grid">
                   {rows.map((w) => {
                     const needsPlan = canPlan(w) && (!w.plannedStart || !w.plannedEnd);
-                    const act = productionAction(w);
+                    const act = w.withDesign ? { stage: "Awaiting Design", action: "View work order", detail: "Design handover required before planning" } : productionAction(w);
                     const builtPct = Number(w.quantity) > 0 ? Math.min(100, Math.round((Number(w.producedQty || 0) / Number(w.quantity)) * 100)) : 0;
                     return (
                       <article
@@ -152,10 +152,11 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                           <div className="prod-card__metric">
                             <small>Built progress</small>
                             <strong>{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</strong>
+                            <small>{fmtNum(Math.max(0,w.quantity - (w.producedQty || 0)),6)} remaining</small>
                             <div className="prod-card__bar"><i style={{ width: `${builtPct}%` }} /></div>
                           </div>
                           <div className="prod-card__metric">
-                            <small>Stage</small>
+                            <small>Stage</small>{w.productWarning && <strong role="alert">{w.productWarning}</strong>}
                             <strong>{needsPlan ? "Awaiting planning" : act.stage}</strong>
                             <div style={{ fontSize: 11.5, color: "var(--text-2)", marginTop: 2 }}>{needsPlan ? "Set production schedule" : act.detail}</div>
                           </div>
@@ -201,10 +202,10 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                         <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                         <td data-label="Floor">{w.shopfloorLabel}</td>
                         <td data-label="Built" className="num">{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</td>
-                        <td data-label="Stage"><b>{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Awaiting planning" : productionAction(w).stage}</b><div className="o2c-muted o2c-small">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Set the production schedule" : productionAction(w).detail}</div></td>
+                        <td data-label="Stage">{w.productWarning && <div role="alert">{w.productWarning}</div>}<b>{w.withDesign ? "Awaiting Design" : canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Awaiting planning" : productionAction(w).stage}</b><div className="o2c-muted o2c-small">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Set the production schedule" : w.withDesign ? "Design handover required before planning" : productionAction(w).detail}</div></td>
                         <td data-label="Plan" className="o2c-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}{w.requiredBy ? <div className="o2c-muted">due {fmtDate(w.requiredBy)}</div> : null}</td>
                         <td data-label="Priority"><StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} /></td>
-                        <td data-label="Next action">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Plan WO <ArrowRight size={13}/></button> : <><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{productionAction(w).action} <ArrowRight size={13} /></Link>{canPlan(w) && <button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Re-plan</button>}</>}</td>
+                        <td data-label="Next action">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Plan WO <ArrowRight size={13}/></button> : <><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{w.withDesign ? "View work order" : productionAction(w).action} <ArrowRight size={13} /></Link>{canPlan(w) && <button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Re-plan</button>}</>}</td>
                       </tr>
                     ))}</tbody>
                   </table>
@@ -222,7 +223,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {scope && (
         <p className="o2c-muted o2c-small">
           {rows.length ? `${offset + 1}–${offset + rows.length} of ${total} work order(s)` : `${total} matching work order(s)`} shown.
-          {meta.waitingOnDesign ? <> {meta.waitingOnDesign} more {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
+          {meta.waitingOnDesign ? <> {meta.waitingOnDesign} {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
 
         </p>
       )}
