@@ -1,3 +1,5 @@
+import { compatible, panelWarning } from './panelChecks.js';
+import { materialScope, materialIndex, insertMaterial } from './plantMaterial.js';
 import mongoose from 'mongoose';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
@@ -188,6 +190,8 @@ export function withMakes(text, makes = []) {
  * or an item named exactly like the description (NAME). Everything else is unmatched.
  */
 export async function resolveMaterials(components) {
+  const { filter, owner } = await materialScope();
+  const aliasKey = key => owner ? String(owner) + ':' + key : key;
   const keys = [...new Set(components.map((c) => c.key))];
   const linkedIds = [...new Set(components.map((c) => c.item).filter(Boolean))];
   const cats = [...new Set(components.map((c) => c.catalogueNo.toUpperCase()).filter((x) => x && x.length >= 3))];
@@ -196,54 +200,39 @@ export async function resolveMaterials(components) {
   const names = [...new Set(components.flatMap((c) => [itemNameFor(c.description), legacyItemName(c.description, c.make)]))];
   const sel = 'sku name uom isActive isProduct type';
   const [aliases, linked, byCat, byName] = await Promise.all([
-    keys.length ? M('MaterialAlias').find({ key: { $in: keys } }).select('key item source').lean() : [],
-    linkedIds.length ? M('Item').find({ _id: { $in: linkedIds.map(oid) } }).select(sel).populate('uom', 'code').lean() : [],
-    cats.length ? M('Item').find({ sku: { $in: cats }, isProduct: { $ne: true }, isActive: { $ne: false } }).select(sel).populate('uom', 'code').lean() : [],
-    names.length ? M('Item').find({ name: { $in: names }, isProduct: { $ne: true }, isActive: { $ne: false } }).collation({ locale: 'en', strength: 2 }).select(sel).populate('uom', 'code').lean() : [],
+    keys.length ? M('MaterialAlias').find({ key: { $in: keys.map(aliasKey) } }).select('key item source').lean() : [],
+    linkedIds.length ? M('Item').find({ ...filter, deletedAt: null, _id: { $in: linkedIds.map(oid) } }).select(sel).populate('uom', 'code').lean() : [],
+    cats.length ? M('Item').find({ ...filter, deletedAt: null, sku: { $in: cats }, isProduct: { $ne: true }, isActive: { $ne: false } }).select(sel).populate('uom', 'code').lean() : [],
+    names.length ? M('Item').find({ ...filter, deletedAt: null, name: { $in: names }, isProduct: { $ne: true }, isActive: { $ne: false } }).collation({ locale: 'en', strength: 2 }).select(sel).populate('uom', 'code').lean() : [],
   ]);
-  const aliasItems = aliases.length ? await M('Item').find({ _id: { $in: aliases.map((a) => a.item) } }).select(sel).populate('uom', 'code').lean() : [];
+  const aliasItems = aliases.length ? await M('Item').find({ ...filter, deletedAt: null, _id: { $in: aliases.map((a) => a.item) } }).select(sel).populate('uom', 'code').lean() : [];
   const itemById = new Map([...linked, ...aliasItems].map((i) => [S(i._id), i]));
   const aliasByKey = new Map(aliases.map((a) => [a.key, a]));
   const catBySku = new Map(byCat.map((i) => [i.sku.toUpperCase(), i]));
-  const byNameN = new Map(byName.map((i) => [norm(i.name), i]));
+  const byNameN = new Map();
+  for (const i of byName) {
+    const key = norm(i.name);
+    byNameN.set(key, byNameN.has(key) ? null : i);
+  }
   const brief = (i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || null, active: i.isActive !== false });
   const out = new Map();
   for (const c of components) {
     if (out.has(c.key) && out.get(c.key).how !== 'LINKED') continue;
     const l = c.item && itemById.get(c.item);
-    if (l && l.isActive !== false) { out.set(c.key, { item: brief(l), how: 'LINKED' }); continue; }
+    if (compatible(c, l)) { out.set(c.key, { item: brief(l), how: 'LINKED' }); continue; }
     if (out.has(c.key)) continue;
-    const a = aliasByKey.get(c.key);
+    const a = aliasByKey.get(aliasKey(c.key));
     const ai = a && itemById.get(S(a.item));
-    if (ai && ai.isActive !== false) { out.set(c.key, { item: brief(ai), how: a.source === 'CREATED' ? 'CREATED' : 'REMEMBERED' }); continue; }
+    if (compatible(c, ai)) { out.set(c.key, { item: brief(ai), how: a.source === 'CREATED' ? 'CREATED' : 'REMEMBERED' }); continue; }
     const ci = c.catalogueNo && catBySku.get(c.catalogueNo.toUpperCase());
-    if (ci) { out.set(c.key, { item: brief(ci), how: 'CATALOGUE' }); continue; }
+    if (compatible(c, ci)) { out.set(c.key, { item: brief(ci), how: 'CATALOGUE' }); continue; }
     const ni = byNameN.get(norm(itemNameFor(c.description))) || byNameN.get(norm(legacyItemName(c.description, c.make)));
-    if (ni) { out.set(c.key, { item: brief(ni), how: 'NAME' }); continue; }
+    if (compatible(c, ni)) { out.set(c.key, { item: brief(ni), how: 'NAME' }); continue; }
   }
   return out;
 }
 
 /** Up to `limit` Store Master items worded like a description (text search), products excluded. */
-async function suggestFor(description, limit = 4) {
-  const words = norm(description).split(' ').filter((w) => w.length > 1 && !/^(and|with|for|the|of|to|in|on)$/.test(w)).slice(0, 12);
-  if (!words.length) return [];
-  try {
-    const rows = await M('Item').find({ $text: { $search: words.join(' ') }, isProduct: { $ne: true }, isActive: { $ne: false } }, { score: { $meta: 'textScore' } })
-      .sort({ score: { $meta: 'textScore' } }).limit(limit).select('sku name uom').populate('uom', 'code').lean();
-    return rows.map((i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || null }));
-  } catch { return []; }
-}
-
-async function mapLimit(list, n, fn) {
-  const out = new Array(list.length);
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => {
-    while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); }
-  }));
-  return out;
-}
-
 /* ------------------------------------------------------------------------------------------- *
  * 1. A BOQ workbook → a sales order
  * ------------------------------------------------------------------------------------------- */
@@ -463,6 +452,16 @@ export async function createOrderFromBoq({ buffer, filename, priceBuffer, priceF
   }
   if (missing.length) throw badRequest(`Choose the product for: ${missing.slice(0, 6).join('; ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.`);
   if (!lines.length) throw badRequest('No panel is left on the order.');
+  const voltageLines = lines.filter(l => /\d\s*kv\b/i.test(l.panel.title));
+  if (voltageLines.length) {
+    const productsById = await M('Item').find({ _id: { $in: voltageLines.map(l => l.item) }, isProduct: true, isActive: { $ne: false } }).select('name').session(session || null).lean();
+    for (const line of voltageLines) {
+      const product = productsById.find(p => S(p) === S(line.item));
+      if (!product) throw badRequest('Select an active panel product for ' + line.panel.title);
+      const warning = panelWarning(line, product);
+      if (warning) throw badRequest(line.panel.title + ' — ' + warning);
+    }
+  }
   const priceNote = pricing ? `Prices from ${pricing.list.file} ("${pricing.list.sheet}"): ${priced.list} line(s) at the listed rate, ${priced.typed} typed${priced.none ? `, ${priced.none} without a rate` : ''}${orderDiscount ? `; discount ${orderDiscount}%` : ''}` : null;
   const payload = {
     customer: body.customer, lines,
@@ -484,7 +483,7 @@ export async function createOrderFromBoq({ buffer, filename, priceBuffer, priceF
  * ------------------------------------------------------------------------------------------- */
 
 /** Every distinct component of the order's panels, matched or not, with suggestions for the rest. */
-export async function orderMaterials(soId, { suggest = true } = {}) {
+export async function orderMaterials(soId, { suggest = true, ai = false } = {}) {
   const order = await loadOrder(soId);
   const sheets = await sheetsOf(order);
   const agg = new Map();
@@ -510,10 +509,24 @@ export async function orderMaterials(soId, { suggest = true } = {}) {
   }).sort((x, y) => Number(x.matched) - Number(y.matched) || y.panels - x.panels || x.description.localeCompare(y.description));
   if (suggest) {
     const open = rows.filter((r) => !r.matched);
-    await mapLimit(open, 6, async (r) => { r.suggestions = await suggestFor(r.description); });
+    if (open.length) {
+      const { filter } = await materialScope(order.plant);
+      const items = await M('Item').find({ ...filter, deletedAt: null, isActive: { $ne: true }, isProduct: { $ne: true } })
+        .select('sku name type uom').populate('uom', 'code').lean();
+      const { matchAgainstPlantItems } = await import('./aiWorkOrderBom.js');
+      const { groqEnabled } = await import('./groqAI.js');
+      const matches = await matchAgainstPlantItems(open.map(r => ({
+        rawName: r.description, rawSku: r.catalogueNo, rawUom: r.unitCode || r.unit, make: r.make, quantity: r.totalQty,
+      })), { items, useAi: ai && groqEnabled() });
+      for (const [i, match] of matches.entries()) {
+        const candidates = [match.item, ...match.candidates].filter(Boolean);
+        open[i].suggestions = [...new Map(candidates.map(c => [S(c), c])).values()].slice(0, 4);
+        open[i].aiPick = match.match === 'AI_NAME_MATCH' ? S(match.item) : null;
+      }
+    }
   }
   return {
-    order: { _id: order._id, number: order.number, customer: order.customer, confirmed: isConfirmed(order) },
+    order: { plant: order.plant, _id: order._id, number: order.number, customer: order.customer, confirmed: isConfirmed(order) },
     materials: rows,
     summary: { total: rows.length, matched: rows.filter((r) => r.matched).length, unmatched: rows.filter((r) => !r.matched).length },
   };
@@ -539,11 +552,13 @@ export async function saveMaterials({ soId, entries = [], materialGroup, actor, 
   }
   const pickIds = [...new Set(entries.filter((e) => e?.item).map((e) => S(e.item)))];
   if (pickIds.some((id) => !isId(id))) throw badRequest('An item chosen is not valid.');
-  const picked = pickIds.length ? await M('Item').find({ _id: { $in: pickIds.map(oid) } }).select('sku name isProduct isActive').lean() : [];
+  const { filter, owner } = await materialScope(view.order.plant);
+  const picked = pickIds.length ? await M('Item').find({ ...filter, deletedAt: null, _id: { $in: pickIds.map(oid) } }).select('sku name isProduct isActive uom').populate('uom','code').lean() : [];
   const pickedById = new Map(picked.map((i) => [S(i._id), i]));
   const uoms = await M('Uom').find({}).select('code').lean();
   const uomByCode = new Map(uoms.map((u) => [u.code, u._id]));
-  const fallbackUom = uomByCode.get('NOS') || uoms[0]?._id;
+  const index = wantsCreate ? materialIndex(await M('Item').find(filter)
+    .select('sku name isProduct isActive deletedAt description uom').populate('uom','code').lean()) : null;
   const out = { matched: 0, created: 0, reused: 0, errors: [] };
   const now = new Date();
   for (const e of entries) {
@@ -555,31 +570,35 @@ export async function saveMaterials({ soId, entries = [], materialGroup, actor, 
       if (!it) { out.errors.push({ key: m.key, message: `${m.description}: the item chosen is not on the Store Master.` }); continue; }
       if (it.isProduct) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is a product, not a material.` }); continue; }
       if (it.isActive === false) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is inactive.` }); continue; }
+      if (!compatible(m, it)) { out.errors.push({ key: m.key, message: m.description + ' — verify rating, family and stock unit.' }); continue; }
       item = it; out.matched += 1;
     } else if (e.create) {
+      if (m.matched) { out.errors.push({ key: m.key, message: m.description + ' already matched. Refresh the list.' }); continue; }
       /* Named by its description alone (round 115): the same component in another make is the same
          item — its makes are listed on it, not put in its name. */
       const name = itemNameFor(m.description);
-      const twin = await M('Item').findOne({ name, isProduct: { $ne: true }, isActive: { $ne: false } }).collation({ locale: 'en', strength: 2 }).select('sku name isActive description').lean();
+      let twin;
+      try { twin = index.find(m); } catch (err) { out.errors.push({ key: m.key, message: err.message }); continue; }
       if (twin) {
         item = twin; out.reused += 1;
         const desc = withMakes(twin.description, [m.make]);
         if (desc !== clean(twin.description)) await M('Item').updateOne({ _id: twin._id }, { $set: { description: desc, updatedBy: actor?._id } });
       } else {
         const { nextItemCode } = await import('./itemCodes.js');
-        const uom = uomByCode.get(e.uom) || uomByCode.get(m.unitCode) || fallbackUom;
-        const doc = await M('Item').create({
+        const uom = uomByCode.get(m.unitCode);
+        if (!uom) { out.errors.push({ key: m.key, message: m.description + ' — unknown unit. Check Store Master.' }); continue; }
+        const doc = await insertMaterial(M('Item'), owner, {
           sku: await nextItemCode(group._id), name, type: 'RAW', uom, materialGroup: group._id, category: group.name,
           description: withMakes(m.catalogueNo ? `Cat. no.: ${m.catalogueNo}` : '', [m.make]) || undefined,
           isProduct: false, isActive: true, createdBy: actor?._id,
           notes: `Created from the panel BOM of ${view.order.number} (round 114)`,
         });
-        item = doc.toObject(); source = 'CREATED'; out.created += 1;
+        item = doc.toObject(); index.add({ ...item, uom: { code: m.unitCode } }); source = 'CREATED'; out.created += 1;
         await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'Item', entityId: doc._id, entityNumber: doc.sku, actor,
           message: `Item ${doc.name} created from the panel BOM of ${view.order.number}` }).catch(() => {});
       }
     } else { out.errors.push({ key: m.key, message: `${m.description}: choose an item or create one.` }); continue; }
-    await M('MaterialAlias').updateOne({ key: m.key }, {
+    await M('MaterialAlias').updateOne({ key: owner ? String(owner) + ':' + m.key : m.key }, {
       $set: { description: m.description, make: m.make, unit: m.unit, item: item._id, itemSku: item.sku, itemName: item.name, source, setBy: actor?._id, setByName: nameOf(actor), setAt: now, updatedBy: actor?._id },
       $setOnInsert: { firstSeenOn: view.order.number, createdBy: actor?._id },
     }, { upsert: true });
@@ -744,6 +763,8 @@ export async function makePanelBoms({ soId, lineIds, actor, onlyExisting = false
     const sh = sheets.get(S(l._id));
     const label = sh.title || l.description || `line ${no}`;
     const base = { lineId: l._id, lineNo: no, name: label };
+    const warning = panelWarning(l, productById.get(S(l.item)));
+    if (warning) { results.push({ ...base, state: 'SKIPPED', message: warning }); continue; }
     if (l.bom) {
       const b = exById.get(S(l.bom));
       const done = b && b.status === 'APPROVED' && !onlyExisting ? await settle(l, b, 'LIBRARY') : { attached: [], notAttached: [] };

@@ -22,6 +22,7 @@ export default function PanelMaterials() {
   const { id } = useParams();
   const toast = useToast();
   const { data, loading, error, reload } = useResource(`/panel-orders/orders/${id}/materials`, null, { live: ["Item"] });
+  const [suggested, setSuggested] = useState(null);
   const [tab, setTab] = useState("open");
   const [q, setQ] = useState("");
   const [draft, setDraft] = useState({});
@@ -37,7 +38,8 @@ export default function PanelMaterials() {
       .catch(() => setGroups([]));
   }, [data?.mayCreate]);
 
-  const rows = data?.materials || [];
+  const rows = useMemo(() => (data?.materials || []).map(m => !m.matched && suggested?.id === id && suggested.picks.has(m.key)
+    ? { ...m, ...suggested.picks.get(m.key) } : m), [id, data, suggested]);
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
     return rows.filter((m) => (tab === "all" || (tab === "open" ? !m.matched : m.matched))
@@ -51,7 +53,19 @@ export default function PanelMaterials() {
   const changes = Object.entries(draft).filter(([, v]) => v);
   const creating = changes.filter(([, v]) => v.create).length;
   const setFor = (key, v) => setDraft((d) => ({ ...d, [key]: v }));
-  const createAll = () => setDraft((d) => { const n = { ...d }; shown.filter((m) => !m.matched && !n[m.key]).forEach((m) => { n[m.key] = { create: true }; }); return n; });
+  const createAll = () => setDraft((d) => { const n = { ...d }; shown.filter((m) => !m.matched && !m.suggestions?.length && !n[m.key]).forEach((m) => { n[m.key] = { create: true }; }); return n; });
+
+  const suggest = async () => {
+    setBusy(true);
+    try {
+      const res = await api.post(`/panel-orders/orders/${id}/materials/suggest`, {}, {timeout: 180000});
+      const list = res.data.data;
+      setSuggested({ id, picks: new Map(list.map(m => [m.key, { suggestions: m.suggestions, aiPick: m.aiPick }])) });
+      const count = list.filter(m => m.aiPick).length;
+      toast.success(count ? count + " AI suggestions. Check each before saving." : "No AI picks returned. Review available plant matches.");
+    } catch (e) { toast.error(msg(e)); }
+    finally { setBusy(false); }
+  };
 
   const save = async () => {
     if (creating && !group) { toast.error("Choose the material group the new items go in."); return; }
@@ -93,7 +107,8 @@ export default function PanelMaterials() {
             <button type="button" className="pnl-chip" aria-pressed={tab === "done"} onClick={() => setTab("done")}>Matched<b>{summary.matched}</b></button>
             <button type="button" className="pnl-chip" aria-pressed={tab === "all"} onClick={() => setTab("all")}>All<b>{summary.total}</b></button>
           </div>
-          {mayCreate && tab !== "done" && summary.unmatched > 0 && <button type="button" className="btn btn-sm" onClick={createAll}><Plus size={13} /> Create every one shown as a new item</button>}
+          {mayMatch && summary.unmatched > 0 && <button type="button" className="btn btn-sm" disabled={busy} onClick={suggest}>Suggest with AI</button>}
+          {mayCreate && tab !== "done" && summary.unmatched > 0 && <button type="button" className="btn btn-sm" onClick={createAll}><Plus size={13} /> Stage new items without suggestions</button>}
           <label className="pnl-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a material" aria-label="Find a material" /></label>
         </div>
         {!shown.length ? <EmptyState title={tab === "open" ? "Every material is matched" : "Nothing here"} body={tab === "open" ? "The panel BOMs can be made." : "Clear the search."} action={tab === "open" ? <Link className="btn btn-signal" to={`/production/panel-orders/${id}`}>Back to the panels</Link> : null} /> : (
@@ -145,7 +160,7 @@ function MaterialRow({ m, d, setFor, mayMatch, mayCreate }) {
           {d?.create && <span className="pnl-picked"><Plus size={12} /> New item: “{m.description}{m.make ? ` (${m.make})` : ""}” <span className="pnl-how pnl-how--new">to create</span><button type="button" className="btn btn-ghost btn-sm" aria-label="Undo" onClick={() => setFor(m.key, null)}><X size={12} /></button></span>}
           {editing && !d && (
             <>
-              {m.suggestions?.length > 0 && <div className="pnl-sugs" aria-label="Suggestions">{m.suggestions.map((s) => <button key={s._id} type="button" className="pnl-sug" onClick={() => setFor(m.key, { item: s })}><span className="mono-xs">{s.sku}</span> {s.name}</button>)}</div>}
+              {m.suggestions?.length > 0 && <div className="pnl-sugs" aria-label="Suggestions">{m.suggestions.map((s) => <button key={s._id} type="button" className="pnl-sug" onClick={() => setFor(m.key, { item: s })}>{s._id === m.aiPick && <strong>AI · review </strong>}<span className="mono-xs">{s.sku}</span> {s.name}</button>)}</div>}
               <ItemSearch placeholder="Search the Store Master…" onPick={(it) => setFor(m.key, { item: it })} />
               {mayCreate && !m.matched && <button type="button" className="btn btn-ghost btn-sm" style={{ justifySelf: "start" }} onClick={() => setFor(m.key, { create: true, uom: m.unitCode || undefined })}><Plus size={12} /> Create it as a new item</button>}
             </>
