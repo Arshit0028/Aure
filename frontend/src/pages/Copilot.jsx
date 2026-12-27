@@ -19,6 +19,8 @@ import {
   Activity,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { conversationHistory, readableText } from '../lib/copilotText.js';
+import '../styles/copilot-chat.css';
 import { get, post } from '../api/client.js';
 import { Banner, useToast } from '../components/ui.jsx';
 
@@ -82,10 +84,11 @@ const PEOPLE_CHIPS = [
   { icon: FileBarChart, text: 'Sales register this month — totals and key insights.' },
 ];
 
+const FORMATS = { auto: 'Auto', brief: 'Brief', table: 'Table', steps: 'Steps' };
 const FOLLOW_UPS = [
-  'Give me a concrete step-by-step action plan for this',
-  'What quick wins can we automate or streamline here?',
-  'Which supplier, customer, or department needs attention first?',
+  ['Summarise', 'Summarise your previous answer in up to three short bullets.', 'brief'],
+  ['Show as table', 'Show the previous results as a table. Preserve the original units and record numbers.', 'table'],
+  ['Next steps', 'What should I do next about this? Give me a short ordered checklist.', 'steps'],
 ];
 
 /* Lightweight, safe Markdown renderer (headings, bold, inline code, lists, tables). */
@@ -117,9 +120,41 @@ function renderInline(text) {
   });
 }
 
-function MarkdownBody({ text }) {
+function AnswerTable({ headers, body }) {
+  const [copied, setCopied] = useState(false);
+  const toast = useToast();
+  async function copyTable() {
+    try {
+      const cells = [headers, ...body].map(row => row.map(value => {
+        const cell = value.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/[\t\n\r]/g, ' ');
+        // Spreadsheet readers can interpret leading formula characters when pasting.
+        return /^\s*[=+@-]/.test(cell) && !/^-\d+(?:\.\d+)?$/.test(cell) ? "'" + cell : cell;
+      }).join('\t')).join('\n');
+      await navigator.clipboard.writeText(cells);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch { toast.error('Copy failed'); }
+  }
+  return (
+    <div style={{ minWidth: 0 }}>
+      <button type="button" className="btn btn-ghost btn-sm" style={{ marginBottom: 5 }} onClick={copyTable}>
+        <Copy size={13} /> {copied ? 'Copied' : 'Copy for Excel'}
+      </button>
+      <div className="table-wrap" style={{ border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface)' }}>
+        <table className="grid-table compact" style={{ fontSize: 13 }}>
+          <thead><tr>{headers.map((h, j) => <th scope="col" key={j}>{renderInline(h)}</th>)}</tr></thead>
+          <tbody>{body.map((r, ri) => (
+            <tr key={ri}>{r.map((cell, ci) => <td key={ci}>{renderInline(cell)}</td>)}</tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function MarkdownBody({ text, question }) {
   const blocks = useMemo(() => {
-    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const lines = readableText(text, question).split('\n');
     const out = [];
     let i = 0;
     while (i < lines.length) {
@@ -128,21 +163,31 @@ function MarkdownBody({ text }) {
         i += 1;
         continue;
       }
+      if (/^\s*```/.test(line)) {
+        const code = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
+        i += 1;
+        out.push({ type: 'code', text: code.join('\n') });
+        continue;
+      }
       /* Markdown table */
       if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        const splitRow = r => r.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replaceAll('\\|', '|'));
         const headers = splitRow(line);
         i += 2;
         const body = [];
         while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-          body.push(splitRow(lines[i]));
+          const cells = splitRow(lines[i]);
+          if (cells.length !== headers.length) break;
+          body.push(cells);
           i += 1;
         }
         out.push({ type: 'table', headers, body });
         continue;
       }
       /* Headings */
-      const hm = line.match(/^(#{1,3})\s+(.+)$/);
+      const hm = line.match(/^\s*(#{1,6})\s+(.+)$/);
       if (hm) {
         out.push({ type: 'heading', level: hm[1].length, text: hm[2].trim() });
         i += 1;
@@ -173,7 +218,8 @@ function MarkdownBody({ text }) {
       while (
         i < lines.length &&
         lines[i].trim() &&
-        !/^(#{1,3})\s+/.test(lines[i]) &&
+        !/^\s*```/.test(lines[i]) &&
+        !/^\s*(#{1,6})\s+/.test(lines[i]) &&
         !/^\s*[-*•]\s+/.test(lines[i]) &&
         !/^\s*\d+[.)]\s+/.test(lines[i]) &&
         !(lines[i].includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
@@ -184,15 +230,16 @@ function MarkdownBody({ text }) {
       out.push({ type: 'p', text: para.join('\n') });
     }
     return out;
-  }, [text]);
+  }, [text, question]);
 
   return (
-    <div style={{ display: 'grid', gap: 8 }}>
+    <div className="copilot-body">
       {blocks.map((b, idx) => {
+        if (b.type === 'code') return <pre key={idx}><code>{b.text}</code></pre>;
         if (b.type === 'heading') {
-          const size = b.level === 1 ? 15.5 : b.level === 2 ? 14.5 : 13.5;
+          const size = b.level === 1 ? 19 : b.level === 2 ? 17 : 15;
           return (
-            <div key={idx} style={{ fontWeight: 700, fontSize: size, color: 'var(--text-1)', marginTop: idx ? 4 : 0 }}>
+            <div role="heading" aria-level={Math.min(6,b.level + 1)} key={idx} style={{ fontWeight: 700, fontSize: size, color: 'var(--text-1)', marginTop: idx ? 4 : 0 }}>
               {renderInline(b.text)}
             </div>
           );
@@ -211,22 +258,7 @@ function MarkdownBody({ text }) {
             </ol>
           );
         }
-        if (b.type === 'table') {
-          return (
-            <div key={idx} className="table-wrap" style={{ border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface)' }}>
-              <table className="grid-table compact" style={{ fontSize: 12.5 }}>
-                <thead>
-                  <tr>{b.headers.map((h, j) => <th key={j}>{renderInline(h)}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {b.body.map((r, ri) => (
-                    <tr key={ri}>{b.headers.map((_, ci) => <td key={ci}>{renderInline(r[ci] || '')}</td>)}</tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
+        if (b.type === 'table') return <AnswerTable key={idx} headers={b.headers} body={b.body} />;
         return (
           <p key={idx} style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
             {renderInline(b.text)}
@@ -240,10 +272,12 @@ function MarkdownBody({ text }) {
 export default function Copilot() {
   const [status, setStatus] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [format, setFormat] = useState('auto');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(null);
   const listRef = useRef();
+  const lastReply = useRef();
   const inputRef = useRef();
   const toast = useToast();
   const { user, can } = useAuth();
@@ -252,24 +286,32 @@ export default function Copilot() {
   useEffect(() => { get('/ai/status').then((r) => setStatus(r.data)).catch(() => {}); }, []);
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (!el) return;
+    const last = lastReply.current;
+    el.scrollTop = !busy && last ? el.scrollTop + last.getBoundingClientRect().top - el.getBoundingClientRect().top - 16 : el.scrollHeight;
   }, [messages, busy]);
 
-  async function ask(question) {
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el) { el.style.height = 'auto'; el.style.height = Math.min(120, el.scrollHeight + 2) + 'px'; }
+  }, [input]);
+
+  async function ask(question, style = format) {
     const q = (question ?? input).trim();
     if (!q || busy) return;
     setInput('');
     setMessages((m) => [...m, { role: 'user', text: q, at: new Date() }]);
     setBusy(true);
     try {
-      const history = messages.filter((m) => !m.error).slice(-8).map(({ role, text }) => ({ role, text }));
-      const r = await post('/ai/ask', { question: q, history }, { silent: true });
+      const history = conversationHistory(messages);
+      const r = await post('/ai/ask', { question: q, history, format: style }, { silent: true, timeout: 120000 });
       const tools = r.data?.tools || r.meta?.tools || [];
       setMessages((m) => [
         ...m,
         {
           role: 'assistant',
           text: r.data.answer,
+          incomplete: r.data.incomplete,
           tools,
           note: r.data.note,
           mode: r.data.offline ? 'offline' : 'live',
@@ -306,7 +348,7 @@ export default function Copilot() {
             <Sparkles size={20} color="var(--accent)" /> ERP AI Copilot
           </h1>
           <p>
-            Your conversational AI operations advisor — ask naturally in English, Hindi or Hinglish for ideas, workflow strategy, operational audits, or live database answers. Read-only under your permissions.
+            Ask about your workspace in English, Hindi or Hinglish.
             {status?.enabled && status.model && (
               <span className="pill ok" style={{ marginLeft: 8, fontSize: 11, verticalAlign: 'middle' }}>
                 <span className="pill-dot" /> {PROVIDER_LABEL[status.provider] || status.provider} · {status.model}
@@ -329,13 +371,13 @@ export default function Copilot() {
       {status && !status.enabled && (
         <div style={{ marginBottom: 14 }}>
           <Banner tone="warn">
-            <strong>Offline mode.</strong> No <span className="mono">GROQ_API_KEY</span> (or <span className="mono">ANTHROPIC_API_KEY</span>) is active on the server yet, so Copilot is running local database analysers without natural-language AI reasoning. Set <span className="mono">GROQ_API_KEY</span> on your backend service to unlock full conversational AI advisor mode.
+            <strong>Local mode.</strong> You can still look up records and run reports. Conversational follow-ups need an AI connection.
           </Banner>
         </div>
       )}
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 210px)', minHeight: 500, borderRadius: 18, overflow: 'hidden' }}>
-        <div ref={listRef} style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>
+        <div ref={listRef} role="log" aria-label="Copilot conversation" style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '20px clamp(12px, 3vw, 28px)' }}>
           {messages.length === 0 && (
             <div style={{ maxWidth: 860, margin: '12px auto' }}>
               <div style={{ textAlign: 'center', marginBottom: 22 }}>
@@ -354,10 +396,10 @@ export default function Copilot() {
                   <Bot size={22} />
                 </div>
                 <h3 style={{ margin: '0 0 6px', fontSize: 18, letterSpacing: '-0.02em' }}>
-                  {firstName ? `Hi ${firstName}, how can I help improve operations today?` : 'How can I help improve operations today?'}
+                  {firstName ? `Hi ${firstName}, what would you like to check?` : 'What would you like to check?'}
                 </h3>
                 <p style={{ color: 'var(--text-2)', fontSize: 13.5, margin: 0 }}>
-                  Brainstorm process improvements, run a live bottleneck audit, check PO payment terms &amp; cashflow, or ask anything about your plant.
+                  Start with an order number, a question about stock or a report. You can ask follow-up questions here.
                 </p>
               </div>
 
@@ -407,10 +449,12 @@ export default function Copilot() {
 
           <AnimatePresence initial={false}>
             {messages.map((m, i) => {
-              const isLastAssistant = m.role === 'assistant' && !m.error && i === messages.length - 1 && !busy;
+              const isLastAssistant = m.role === 'assistant' && !m.error && !m.incomplete && i === messages.length - 1 && !busy;
               return (
                 <motion.div
                   key={i}
+                  className="copilot-thread"
+                  ref={i === messages.length - 1 && m.role === 'assistant' ? lastReply : undefined}
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   style={{
@@ -421,19 +465,20 @@ export default function Copilot() {
                   }}
                 >
                   <div
+                    className={m.role === 'assistant' ? 'copilot-reply' : undefined}
                     style={{
-                      maxWidth: m.role === 'user' ? '74%' : '86%',
-                      padding: m.role === 'user' ? '10px 14px' : '14px 16px',
+                      maxWidth: m.role === 'user' ? '84%' : '100%',
+                      padding: m.role === 'user' ? '10px 14px' : '10px 2px',
                       borderRadius: m.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-                      fontSize: 13.5,
-                      lineHeight: 1.6,
-                      background: m.role === 'user' ? 'var(--color-iris-600)' : m.error ? 'var(--alert-soft)' : 'var(--surface-2)',
+                      fontSize: 14.5,
+                      lineHeight: 1.65,
+                      background: m.role === 'user' ? 'var(--color-iris-600)' : m.error ? 'var(--alert-soft)' : 'transparent',
                       color: m.role === 'user' ? '#fff' : m.error ? 'var(--color-rose-700)' : 'var(--text-1)',
-                      border: m.role === 'user' ? 'none' : m.error ? '1px solid var(--color-rose-200)' : '1px solid var(--line)',
+                      border: m.role === 'user' ? 'none' : m.error ? '1px solid var(--color-rose-200)' : 'none',
                     }}
                   >
                     {m.role === 'assistant' && !m.error ? (
-                      <MarkdownBody text={m.text} />
+                      <MarkdownBody text={m.text} question={messages[i-1]?.text} />
                     ) : (
                       <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
                     )}
@@ -456,13 +501,13 @@ export default function Copilot() {
                                 }}
                               >
                                 {LOOKUP_LABEL[t.tool] || t.tool}
-                                {Object.values(t.args || {}).filter(Boolean).length ? ` · ${Object.values(t.args).filter(Boolean).slice(0, 2).join(', ')}` : ''}
-                                {!t.ok ? (/matches \d+ people/i.test(String(t.error || '')) ? ' (clarify)' : ' (refused)') : ''}
+                                {Object.values(t.args || {}).filter(v => typeof v === 'string' && v).length ? ` · ${Object.values(t.args).filter(v => typeof v === 'string' && v).slice(0, 2).join(', ')}` : ''}
+                                {!t.ok ? (/matches \d+ people/i.test(String(t.error || '')) ? ' (clarify)' : ' (unavailable)') : ''}
                               </span>
                             ))
                           ) : (
                             <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-3)' }}>
-                              {m.mode === 'offline' ? 'offline local analyser' : 'conversational advisor'}
+                              {m.mode === 'offline' ? 'Local analysis' : 'No ERP lookup this turn'}
                             </span>
                           )}
                         </div>
@@ -478,15 +523,20 @@ export default function Copilot() {
                     )}
                   </div>
 
-                  {isLastAssistant && (
+                  {m.role === 'assistant' && (m.error || m.incomplete) && !busy && i === messages.length - 1 && (
+                    <button className="btn btn-sm" type="button" onClick={() => ask(messages[i - 1]?.text)}>
+                      <RotateCcw size={13} /> Retry
+                    </button>
+                  )}
+                  {isLastAssistant && status?.enabled && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                      {FOLLOW_UPS.map((f) => (
+                      {FOLLOW_UPS.map(([f, prompt, style]) => (
                         <button
                           key={f}
                           type="button"
                           className="btn btn-sm"
                           style={{ fontSize: 12, borderRadius: 999, padding: '4px 10px', height: 'auto' }}
-                          onClick={() => ask(f)}
+                          onClick={() => ask(prompt, style)}
                         >
                           {f}
                         </button>
@@ -514,12 +564,18 @@ export default function Copilot() {
                 color: 'var(--text-2)',
               }}
             >
-              <Activity size={14} className="muted" /> Analysing live records &amp; preparing recommendations…
+              <Activity size={14} className="muted" /> Working on your answer…
             </motion.div>
           )}
         </div>
 
-        <div style={{ borderTop: '1px solid var(--line)', padding: 12, display: 'flex', gap: 8, alignItems: 'flex-end', background: 'var(--surface)' }}>
+        {status?.enabled && <div className="copilot-formats" role="group" aria-label="Answer format" style={{ borderTop: '1px solid var(--line)' }}>
+          <span>Answer format</span>
+          {Object.entries(FORMATS).map(([value, label]) => (
+            <button type="button" key={value} aria-pressed={format === value} onClick={() => setFormat(value)}>{label}</button>
+          ))}
+        </div>}
+        <div style={{ padding: 12, display: 'flex', gap: 8, alignItems: 'flex-end', background: 'var(--surface)' }}>
           <textarea
             ref={inputRef}
             rows={1}
@@ -532,11 +588,13 @@ export default function Copilot() {
               padding: '9px 12px',
               lineHeight: 1.45,
             }}
-            placeholder="Ask anything — e.g. 'Audit my plant and give improvement ideas', 'How do we reduce overdue payables?', 'Status of PO/2026/00024'…"
+            aria-label="Ask Copilot"
+            maxLength={2000}
+            placeholder="Ask about an order, a customer or your plant…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 ask();
               }
@@ -549,7 +607,7 @@ export default function Copilot() {
       </div>
 
       <p className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 8 }}>
-        Copilot is read-only and respects your plant &amp; role permissions. Live ERP data comes straight from MongoDB; recommendations are clearly separated for human confirmation.
+        Read-only · Uses your plant and role permissions · Shift + Enter for a new line
       </p>
     </>
   );

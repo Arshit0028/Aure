@@ -33,6 +33,8 @@ router.get('/status', requirePermission('ai.read'), asyncHandler(async (req, res
   note: aiEnabled() ? null : 'Set GROQ_API_KEY (or ANTHROPIC_API_KEY) on the server to enable AI-backed database Copilot answers. Endpoints still respond using live ERP data.'
 })));
 
+import { currentPlantScope } from '../../tenancy/plantScope.js';
+import { Plant } from '../../models/admin.js';
 import { buildContext } from '../../services/copilotTools.js';
 
 /**
@@ -46,7 +48,15 @@ router.post('/ask', requirePermission('ai.read'), asyncHandler(async (req, res) 
   if (!question) throw badRequest('Ask a question first');
   if (question.length > 2000) throw badRequest('Keep the question under 2000 characters');
   const history = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
-  const result = await runCopilot({ question, user: req.user, history });
+  const scope = await currentPlantScope();
+  const plant = scope?.ids?.length === 1
+    ? await Plant.findById(scope.ids[0]).select('code name').lean() : null;
+  const result = await runCopilot({ question, user: req.user, history, format: req.body?.format,
+    workspace: plant ? { code: plant.code, name: plant.name } : null });
+  if (!String(result.answer || '').trim()) {
+    result.answer = 'I could not generate an answer. Please retry or ask about one record at a time.';
+    result.incomplete = true;
+  }
   await recordAudit({
     action: 'UPDATE', module: 'ai', entityType: 'AIQuery', actor: req.user, ip: req.ip, requestId: req.id,
     message: `${question.slice(0, 200)}${result.tools?.length ? ` · looked up: ${result.tools.map((t) => `${t.tool}(${Object.values(t.args || {}).join(', ').slice(0, 60)})`).join('; ')}` : ''}`,

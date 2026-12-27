@@ -232,7 +232,7 @@ export async function groqCopilot({
         const synth = await callGroqChat({
           messages: [
             ...messages,
-            { role: 'user', content: 'Answer the original question naturally and concisely using the live ERP data already fetched above, and include practical recommendations where helpful.' },
+            { role: 'user', content: 'Answer the original question using the available records. Follow the requested format and state any limitations.' },
           ],
           tools: null,
           temperature: 0.35,
@@ -302,7 +302,7 @@ export async function groqCopilot({
   const finalRes = await callGroqChat({
     messages: [
       ...messages,
-      { role: 'user', content: 'Summarise your answer concisely using only the database tool results gathered above.' },
+      { role: 'user', content: 'Answer the original request in the requested format using only the records gathered above. State any gaps.' },
     ],
     tools: null,
     temperature: 0.1,
