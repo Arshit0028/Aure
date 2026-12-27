@@ -1,0 +1,21 @@
+.copilot-thread { width: min(100%, 840px); margin-inline: auto; overflow-wrap: anywhere; }
+.copilot-reply { min-width: 0; width: 100%; }
+.copilot-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+.copilot-body strong { font-weight: 650; }
+.copilot-body li::marker { color: var(--accent); font-weight: 600; }
+.copilot-body .table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.copilot-body table { width: 100%; font-variant-numeric: tabular-nums; }
+.copilot-body table :is(td,th) { min-width: 95px; max-width: 340px; white-space: normal; vertical-align: top; padding: 10px 12px; }
+.copilot-body th { text-align:left; background: var(--surface-2); }
+.copilot-body tr:nth-child(even) td { background:var(--surface-2); }
+.copilot-body pre { overflow: auto; padding: 14px; border-radius: 12px; background: var(--surface-2); margin: 0; }
+.copilot-formats { display:flex; align-items:center; gap:4px; padding: 8px 12px 0; flex-wrap:wrap; }
+.copilot-formats button { border: 1px solid transparent; background:transparent; color:var(--text-2); font:inherit; font-size:12px; padding:5px 10px; border-radius:999px; cursor:pointer; }
+.copilot-formats button:is(:hover,[aria-pressed=true]) { background:var(--surface-2); color:var(--accent); border-color: var(--line); }
+.copilot-formats button[aria-pressed=true] { font-weight: 650; }
+.copilot-formats span { font-size:12px; color:var(--text-2); padding-right:5px; }
+@media(max-width:540px) {
+  .copilot-formats span { display:none; }
+  .copilot-formats button { padding:6px 9px; }
+  .copilot-thread .copilot-reply { padding-inline:0; }
+}
