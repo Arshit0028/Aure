@@ -511,7 +511,7 @@ function assertFilterWithin(filter, path, allowed) {
 
 /** Request-local catalogue owner. Unselected all-plant admins see the legacy catalogue;
  * selecting National is required before seeing or changing its masters. No backfill. */
-async function catalogueContext() {
+export async function catalogueContext() {
   const store = als.getStore();
   if (!store?.req?.user || store.bypass) return null;
   const s = await currentPlantScope();

@@ -1,3 +1,6 @@
+import { readPanelSheet } from './panelBoq.js';
+import { compatible, panelWarning } from './panelChecks.js';
+import { materialScope, materialIndex, insertMaterial } from './plantMaterial.js';
 import XLSX from "xlsx";
 import mongoose from "mongoose";
 import { Item, Uom, Bom, WorkOrder } from "../models/index.js";
@@ -295,7 +298,7 @@ async function extractRowsWithGroqAI(tableText, filename, { groqFn = groqRespond
         "5. Do NOT invent rows or change numbers. Keep the original row number if visible.",
       input: `File: ${filename}\n\n${chunk}`,
       jsonSchema: AI_EXTRACT_SCHEMA,
-      temperature: 0.05,
+      temperature: 0,
       maxTokens: 4096,
     });
     const list = Array.isArray(res?.data?.rows) ? res.data.rows : [];
@@ -324,7 +327,7 @@ async function extractRowsWithGroqAI(tableText, filename, { groqFn = groqRespond
 /**
  * Extracts raw BOM rows from ANY Excel/CSV workbook without demanding a rigid template.
  */
-export async function extractFreeFormatRowsFromWorkbook(buffer, filename = "bom.xlsx", { useAi = groqEnabled(), groqFn = groqRespond } = {}) {
+export async function extractFreeFormatRowsFromWorkbook(buffer, filename = "bom.xlsx", { sheets, useAi = groqEnabled(), groqFn = groqRespond } = {}) {
   let wb;
   try {
     wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
@@ -333,6 +336,30 @@ export async function extractFreeFormatRowsFromWorkbook(buffer, filename = "bom.
   }
   if (!wb.SheetNames.length) throw badRequest("The uploaded workbook has no worksheets.");
 
+  const names = wb.SheetNames;
+  if (sheets != null && (!Array.isArray(sheets) || !sheets.length || sheets.some(n => !names.includes(n))))
+    throw badRequest("Select valid worksheets for this work order.");
+  const selected = new Set(sheets || names);
+  const rows = [], skipped = [], methods = new Set();
+  for (const name of names) {
+    if (!selected.has(name)) continue;
+    const ws = wb.Sheets[name];
+    // Only use the feeder parser on panel schedules. Generic templates retain rate and scrap columns.
+    const panel = readPanelSheet(ws, name);
+    const result = panel && (panel.sections.length || /BOQ|PANEL/i.test(panel.titleRow)) ? {
+      extractionMethod: "PANEL", skipped: panel.skipped,
+      rows: panel.lines.map(l => ({ row: l.row, rawName: l.description, rawSku: l.catalogueNo,
+        rawUom: stockUnitKey(l.uom), make: l.make, quantity: l.qty, remarks: [l.section, l.make].filter(Boolean).join(" · ") })),
+    } : await extractWorksheet({ SheetNames: [name], Sheets: wb.Sheets }, filename, useAi, groqFn);
+    methods.add(result.extractionMethod);
+    for (const r of result.rows) rows.push({ ...r, sheet: name });
+    for (const r of result.skipped || []) skipped.push({ ...r, sheet: name });
+  }
+  return { rows, skipped, sheet: [...selected].join(", "), selected: [...selected], sheetNames: names,
+    extractionMethod: [...methods].join(" + ") };
+}
+
+async function extractWorksheet(wb, filename, useAi, groqFn) {
   /* 1. Try structured table detection across all sheets first (zero-latency for recognizable headers). */
   const inspected = wb.SheetNames.map((name) => ({ name, ...inspectBomSheet(wb.Sheets[name]) }));
   const structured = inspected
@@ -614,7 +641,7 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
 
   const results = rawRows.map((r, idx) => {
     const base = {
-      rowIndex: idx,
+      rowIndex: idx, sheet: r.sheet, make: r.make,
       row: r.row ?? idx + 1,
       rawSku: String(r.rawSku || "").trim(),
       rawName: String(r.rawName || "").trim(),
@@ -697,7 +724,7 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
       const scored = [];
       for (const it of items) {
         const sc = lexicalScore(base.rawName, it, base.rawUom);
-        if (sc.shared >= 1 && sc.score >= 0.25) scored.push({ it, ...sc });
+        if (sc.shared >= 1 && sc.score >= 0.25 && compatible(base, it)) scored.push({ it, ...sc });
       }
       scored.sort((a, b) => b.score - a.score || b.shared - a.shared);
       const topCandidates = scored.slice(0, 12);
@@ -729,68 +756,77 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
     return base;
   });
 
+  for (const r of results) {
+    r.candidates = r.candidates.filter(c => compatible(r, c));
+    if (r.item && !compatible(r, r.item)) {
+      Object.assign(r, { item: null, match: "UNMATCHED", confidence: 0, matchReason: "Check rating, type and stock unit" });
+    }
+  }
   /* 6. Groq AI semantic name matcher for any remaining unmatched rows (batched in a single call). */
   const unresolved = results.filter((r) => !r.item && (r.rawName || r.rawSku));
   if (useAi && unresolved.length && items.length) {
     try {
       /* Build compact candidate pools per unresolved row so prompt stays fast and grounded in real plant IDs. */
-      const batchPayload = unresolved.slice(0, 60).map((r) => {
-        let pool = r.candidates;
-        if (!pool.length) {
-          /* Include prefix / substring hits across all items */
-          const qTokens = [...extractSpecTokens(r.rawName || r.rawSku).words].filter((w) => w.length >= 2);
-          pool = items
-            .map((it) => {
-              const hay = `${it.sku} ${it.name}`.toUpperCase();
-              const hits = qTokens.filter((t) => hay.includes(t)).length;
-              return { it, hits };
-            })
-            .filter((x) => x.hits > 0)
-            .sort((a, b) => b.hits - a.hits)
-            .slice(0, 12)
-            .map((x) => describeItem(x.it));
-        }
-        return {
-          rowIndex: r.rowIndex,
-          rawSku: r.rawSku,
-          rawName: r.rawName,
-          rawUom: r.rawUom,
-          candidates: pool.map((c) => ({
-            id: S(c._id),
-            sku: c.sku,
-            name: c.name,
-            uom: c.uom,
-            type: c.type,
-          })),
-        };
-      }).filter((x) => x.candidates.length > 0);
+      for (let offset = 0; offset < unresolved.length; offset += 40) {
+        const batchPayload = unresolved.slice(offset, offset + 40).map((r) => {
+          let pool = r.candidates;
+          if (!pool.length) {
+            /* Include prefix / substring hits across all items */
+            const qTokens = [...extractSpecTokens(r.rawName || r.rawSku).words].filter((w) => w.length >= 2);
+            pool = items
+              .map((it) => {
+                const hay = `${it.sku} ${it.name}`.toUpperCase();
+                const hits = qTokens.filter((t) => hay.includes(t)).length;
+                return { it, hits };
+              })
+              .filter((x) => x.hits > 0)
+              .sort((a, b) => b.hits - a.hits)
+              .slice(0, 12)
+              .map((x) => describeItem(x.it));
+          }
+          return {
+            rowIndex: r.rowIndex,
+            rawSku: r.rawSku,
+            rawName: r.rawName,
+            rawUom: r.rawUom,
+            candidates: pool.filter(c => compatible(r, c)).map((c) => ({
+              id: S(c._id),
+              sku: c.sku,
+              name: c.name,
+              uom: c.uom,
+              type: c.type,
+            })),
+          };
+        }).filter((x) => x.candidates.length > 0);
 
-      if (batchPayload.length) {
-        const aiRes = await groqFn({
-          system:
-            "You are a precision ERP Item Master matching engine for an industrial manufacturing plant. " +
-            "For each BOM row, match it to the exact candidate item `id` from the plant's Item Master ONLY when it represents the SAME physical material/component. " +
-            "Handle Indian engineering abbreviations (Cu = Copper, Al = Aluminium, SS304 = Stainless Steel 304, GI = Galvanized Iron, MS = Mild Steel, FP = 4P / 4 Pole, TP = 3P / 3 Pole, MCCB/MCB/ACB, CRGO, etc.), word reordering, and duplicate master entries (prefer RAW/CONSUMABLE with matching UOM). " +
-            "CRITICAL: NEVER match items with different electrical ratings, sizes, thicknesses, or material grades (e.g. 32A != 63A, 10mm != 12mm, SS304 != SS316). If no candidate is truly the same item, return matchedItemId: null with confidence 0.",
-          input: JSON.stringify({ rows: batchPayload }),
-          jsonSchema: AI_MATCH_SCHEMA,
-          temperature: 0.05,
-          maxTokens: 3000,
-        });
+        if (batchPayload.length) {
+          const aiRes = await groqFn({
+            system:
+              "You are a precision ERP Item Master matching engine for an industrial manufacturing plant. " +
+              "For each BOM row, match it to the exact candidate item `id` from the plant's Item Master ONLY when it represents the SAME physical material/component. " +
+              "Handle Indian engineering abbreviations (Cu = Copper, Al = Aluminium, SS304 = Stainless Steel 304, GI = Galvanized Iron, MS = Mild Steel, FP = 4P / 4 Pole, TP = 3P / 3 Pole, MCCB/MCB/ACB, CRGO, etc.), word reordering, and duplicate master entries (prefer RAW/CONSUMABLE with matching UOM). " +
+              "CRITICAL: NEVER match items with different electrical ratings, sizes, thicknesses, or material grades (e.g. 32A != 63A, 10mm != 12mm, SS304 != SS316). If no candidate is truly the same item, return matchedItemId: null with confidence 0.",
+            input: JSON.stringify({ rows: batchPayload }),
+            jsonSchema: AI_MATCH_SCHEMA,
+            temperature: 0,
+            maxTokens: 3000,
+          });
 
-        const validByRow = new Map(batchPayload.map((b) => [b.rowIndex, new Set(b.candidates.map((c) => c.id))]));
-        for (const m of aiRes?.data?.matches || []) {
-          const target = results[m.rowIndex];
-          if (!target || target.item) continue;
-          const allowed = validByRow.get(m.rowIndex);
-          const conf = Number(m.confidence) || 0;
-          if (!m.matchedItemId || !allowed?.has(String(m.matchedItemId)) || conf < 0.72) continue;
-          const matchedDoc = byId.get(String(m.matchedItemId));
-          if (!matchedDoc) continue;
-          target.item = describeItem(matchedDoc);
-          target.match = "AI_NAME_MATCH";
-          target.confidence = r2(Math.min(0.97, conf));
-          target.matchReason = String(m.reason || "Matched by AI against plant Item Master").slice(0, 180);
+          const validByRow = new Map(batchPayload.map((b) => [b.rowIndex, new Set(b.candidates.map((c) => c.id))]));
+          for (const m of aiRes?.data?.matches || []) {
+            if (!Number.isInteger(m.rowIndex)) continue;
+            const target = results[m.rowIndex];
+            if (!target || target.item) continue;
+            const allowed = validByRow.get(m.rowIndex);
+            const conf = Number(m.confidence) || 0;
+            if (!m.matchedItemId || !allowed?.has(String(m.matchedItemId)) || !Number.isFinite(conf) || conf > 1 || conf < 0.72) continue;
+            const matchedDoc = byId.get(String(m.matchedItemId));
+            if (!matchedDoc || !compatible(target, matchedDoc)) continue;
+            target.item = describeItem(matchedDoc);
+            target.match = "AI_NAME_MATCH";
+            target.confidence = r2(Math.min(0.97, conf));
+            target.matchReason = String(m.reason || "Matched by AI against plant Item Master").slice(0, 180);
+          }
         }
       }
     } catch {
@@ -812,13 +848,13 @@ export function deduplicateMatchedLines(lines = []) {
 
   for (const line of lines) {
     const key = line.item?._id
-      ? `ITEM:${S(line.item._id)}`
-      : `RAW:${materialNameKey(line.rawName || line.rawSku)}:${line.rawUom || ""}`;
+      ? `ITEM:${S(line.item._id)}${line.sheet ? JSON.stringify([line.rawSku, line.make, line.rawUom]) : ""}`
+      : `RAW:${materialNameKey(line.rawName || line.rawSku)}:${line.rawUom || ""}:${line.rawSku || ""}:${line.make || ""}`;
     const existing = byKey.get(key);
     if (!existing) {
       const entry = {
         ...line,
-        sourceRows: [line.row],
+        sourceRows: [line.sheet ? line.sheet + "!" + line.row : line.row],
         duplicateCount: 1,
       };
       byKey.set(key, entry);
@@ -826,7 +862,7 @@ export function deduplicateMatchedLines(lines = []) {
     } else {
       const prevQty = existing.quantity;
       existing.quantity = r3(existing.quantity + line.quantity);
-      existing.sourceRows.push(line.row);
+      existing.sourceRows.push(line.sheet ? line.sheet + "!" + line.row : line.row);
       existing.duplicateCount += 1;
       if (line.remarks && !existing.remarks.includes(line.remarks)) {
         existing.remarks = [existing.remarks, line.remarks].filter(Boolean).join("; ").slice(0, 200);
@@ -851,19 +887,24 @@ export function deduplicateMatchedLines(lines = []) {
  * Reads ANY Excel/CSV/PDF -> matches against the active plant's Item Master -> merges duplicates
  * -> computes scaled requirement & free stock availability.
  */
-export async function previewAiWoBom({ woId, buffer, filename, qtyMode = "PER_UNIT", actor }) {
+export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode = "PER_UNIT", actor }) {
   if (!isId(woId)) throw notFound("Work order not found.");
   const wo = await WorkOrder.findById(woId).populate("item", "sku name").lean();
   if (!wo) throw notFound("Work order not found.");
   if (!buffer?.length) throw badRequest("Upload a non-empty Excel, CSV, or PDF BOM file.");
 
+  if (!sheets && !isPdfBuffer(buffer, filename)) {
+    const sheetNames = XLSX.read(buffer, { type: "buffer", bookSheets: true }).SheetNames;
+    if (sheetNames.length > 1) return { chooseSheets: true, file: { name: filename, sheetNames } };
+  }
+  const scope = await materialScope(wo.plant);
   const extracted = isPdfBuffer(buffer, filename)
     ? await extractFreeFormatRowsFromPdf(buffer, filename)
-    : await extractFreeFormatRowsFromWorkbook(buffer, filename);
+    : await extractFreeFormatRowsFromWorkbook(buffer, filename, { sheets });
 
   /* Load the active plant's Item Master (tenancy plugin automatically scopes Item to the active plant). */
   const [items, aliases, uoms] = await Promise.all([
-    Item.find({ isActive: { $ne: false }, deletedAt: null })
+    Item.find({ ...scope.filter, isProduct: { $ne: true }, isActive: { $ne: false }, deletedAt: null })
       .select("sku name type isProduct uom category movingAverageCost standardCost")
       .populate("uom", "code decimals")
       .lean(),
@@ -872,7 +913,12 @@ export async function previewAiWoBom({ woId, buffer, filename, qtyMode = "PER_UN
   ]);
   const uomByCode = new Map(uoms.map((u) => [String(u.code || "").toUpperCase(), u._id]));
 
-  const matched = await matchAgainstPlantItems(extracted.rows, { items, aliases });
+  // Match once per specification, then restore quantities and provenance per occurrence.
+  const key = r => JSON.stringify([r.rawSku, r.rawName, r.rawUom, r.make]);
+  const unique = new Map(extracted.rows.map(r => [key(r), r]));
+  const picks = await matchAgainstPlantItems([...unique.values()], { items, aliases });
+  const byKey = new Map([...unique.keys()].map((k, i) => [k, picks[i]]));
+  const matched = extracted.rows.map(r => ({ ...byKey.get(key(r)), ...r }));
   const { lines, mergedDuplicates } = deduplicateMatchedLines(matched);
 
   const scaleFactor = qtyMode === "TOTAL" ? 1 : Math.max(1, Number(wo.quantity) || 1);
@@ -939,7 +985,7 @@ export async function previewAiWoBom({ woId, buffer, filename, qtyMode = "PER_UN
     file: {
       name: filename,
       sheet: extracted.sheet,
-      sheetNames: extracted.sheetNames || [],
+      selected: extracted.selected, sheetNames: extracted.sheetNames || [],
       extractionMethod: extracted.extractionMethod,
       qtyMode,
     },
@@ -964,28 +1010,12 @@ export async function previewAiWoBom({ woId, buffer, filename, qtyMode = "PER_UN
  * Generates a unique raw-material SKU inside the active plant when auto-creating a genuinely
  * missing item. Always checks the plant's Item Master first so duplicates are never created.
  */
-async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, defaultUomId, uomByCode, actor }) {
+async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, scope, index, uomByCode, actor }) {
   const cleanName = String(rawName || "").trim();
   if (!cleanName) throw badRequest("Every unmatched BOM line needs a material name.");
 
-  /* 1. Re-check plant Item Master by normalised name & SKU to guarantee zero duplicates. */
-  const all = await Item.find({ isActive: { $ne: false }, deletedAt: null })
-    .select("sku name type uom isProduct")
-    .populate("uom", "code")
-    .lean();
-  const nk = materialNameKey(cleanName);
-  const existingByName = all.filter((i) => materialNameKey(i.name) === nk);
-  if (existingByName.length) {
-    return { item: pickCanonicalMasterItem(existingByName, stockUnitKey(rawUom)), created: false };
-  }
-  if (rawSku) {
-    const sk = skuKey(rawSku);
-    const existingBySku = all.filter((i) => skuKey(i.sku) === sk);
-    if (existingBySku.length) {
-      return { item: pickCanonicalMasterItem(existingBySku, stockUnitKey(rawUom)), created: false };
-    }
-  }
-
+  const existing = index.find({ rawName, rawSku, rawUom });
+  if (existing) return { item: existing, created: false };
   /* 2. Build clean unique SKU. */
   const baseCode = (rawSku || cleanName)
     .toUpperCase()
@@ -999,10 +1029,10 @@ async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, default
     candidateSku = `RM-${baseCode.slice(0, 14)}-${suffix}`;
   }
 
-  const uomId = uomByCode.get(stockUnitKey(rawUom)) || defaultUomId;
-  if (!uomId) throw badRequest("No default Unit of Measure exists in Plant setup to create new items.");
+  const uomId = uomByCode.get(stockUnitKey(rawUom));
+  if (!uomId) throw badRequest("Check the stock unit for " + cleanName + " before creating it.");
 
-  const createdItem = await Item.create({
+  const createdItem = await insertMaterial(Item, scope.owner, {
     sku: candidateSku,
     name: cleanName.slice(0, 180),
     type: "RAW",
@@ -1023,6 +1053,7 @@ async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, default
     message: `Created raw material ${createdItem.sku} (${createdItem.name}) from Work Order AI BOM upload`,
   }).catch(() => {});
 
+  index.add({ ...createdItem.toObject(), uom: { code: rawUom } });
   return { item: createdItem.toObject(), created: true };
 }
 
@@ -1052,26 +1083,52 @@ export async function attachAiWoBom({
 
   const uoms = await Uom.find().select("code").lean();
   const uomByCode = new Map(uoms.map((u) => [String(u.code || "").toUpperCase(), u._id]));
-  const defaultUomId = uomByCode.get("NOS") || uomByCode.get("PCS") || uomByCode.get("EA") || uoms[0]?._id || null;
+  const scope = await materialScope(wo.plant);
+  if (wo.salesOrder && wo.salesOrderLine) {
+    const order = await mongoose.model("SalesOrder").findById(wo.salesOrder).select("lines._id lines.panel.title lines.description").lean();
+    const line = order?.lines.find(l => S(l._id) === S(wo.salesOrderLine));
+    if (line?.panel?.title) {
+      const warning = panelWarning(line, wo.item);
+      if (warning) throw conflict(warning);
+    }
+  }
+  const missing = components.some(row => !isId(row.item));
+  if (missing && !autoCreateMissing) throw badRequest("Resolve every unmatched row before attaching.");
+  if (missing && !actor?.permissionSet?.has("inventory.create")) throw badRequest("Inventory create permission required.");
+  const docs = await Item.find({ ...scope.filter, ...(missing ? {} : { _id: { $in: components.map(r => r.item) } }) })
+    .select("sku name type uom isProduct isActive deletedAt").populate("uom", "code").lean();
+  const byId = new Map(docs.map(i => [S(i._id), i]));
+  const index = materialIndex(docs);
+  for (const row of components) {
+    const qty = Number(row.requiredQty ?? row.quantity);
+    if (!Number.isFinite(qty) || r3(qty) <= 0) throw badRequest("Every BOM quantity must be positive.");
+    if (row.item && !compatible(row, byId.get(S(row.item)))) throw conflict("Review material, rating and stock unit for " + row.rawName);
+    if (!row.item) {
+      if (!row.rawName?.trim() || !uomByCode.has(stockUnitKey(row.rawUom))) throw badRequest("Check missing item name and unit.");
+      index.find(row);
+    }
+  }
 
   /* Resolve rows, optionally creating genuinely missing raw materials (duplicate-checked), and merge duplicate item IDs. */
+  // Do not create stock items when the proposed change would strand issued stock.
+  checkChange(wo.components || [], components.filter(r => r.item).map(r => ({
+    item: r.item, requiredQty: r3(r.requiredQty ?? r.quantity),
+  })));
   const merged = new Map();
   const createdItems = [];
   let duplicatesMerged = 0;
 
   for (const row of components) {
     const qty = Number(row.requiredQty ?? row.quantity);
-    if (!(qty > 0) || !Number.isFinite(qty)) continue;
-
     let itemId = isId(row.item) ? S(row.item) : null;
     if (!itemId) {
-      if (!autoCreateMissing) continue;
+
       const res = await findOrCreatePlantRawItem({
         rawName: row.rawName || row.name,
         rawSku: row.rawSku || row.sku,
         rawUom: row.rawUom || row.uom,
         rate: row.rate,
-        defaultUomId,
+        scope, index,
         uomByCode,
         actor,
       });
@@ -1100,7 +1157,7 @@ export async function attachAiWoBom({
   }
 
   /* Verify all referenced items exist on the plant Item Master. */
-  const itemDocs = await Item.find({ _id: { $in: finalList.map((c) => oid(c.item)) } })
+  const itemDocs = await Item.find({ ...scope.filter, isProduct: { $ne: true }, isActive: { $ne: false }, deletedAt: null, _id: { $in: finalList.map((c) => oid(c.item)) } })
     .select("_id sku name uom")
     .lean();
   const itemMap = new Map(itemDocs.map((i) => [S(i._id), i]));
@@ -1185,7 +1242,7 @@ export async function attachAiWoBom({
         version: nextVersion,
         kind: "MANUFACTURING",
         quantity: 1,
-        uom: wo.item?.uom || defaultUomId || undefined,
+        uom: wo.item?.uom || uomByCode.get("NOS") || undefined,
         components: perUnit,
         isDefault: false,
         status: canApproveBom ? "APPROVED" : "DRAFT",

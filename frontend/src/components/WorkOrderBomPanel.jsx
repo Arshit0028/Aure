@@ -53,6 +53,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
   const [edit, setEdit] = useState(null); // { rows:[{item, sku, name, requiredQty}], reason, source }
   const [aiPreview, setAiPreview] = useState(null); // { file, summary, mergedDuplicates, skipped, rows, autoCreateMissing, qtyMode, lastFile }
   const [busy, setBusy] = useState(false);
+  const [selection, setSelection] = useState(null);
   const [aiUploading, setAiUploading] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [note, setNote] = useState("");
@@ -75,17 +76,25 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
   const closed = ["COMPLETED", "CLOSED", "CANCELLED"].includes(v.workOrder.status);
   const startEdit = () => setEdit({ source: "MANUAL", reason: "", rows: v.lines.filter((l) => l.woQty > 0).map((l) => ({ item: l.item, sku: l.sku, name: l.name, requiredQty: String(l.woQty), issued: l.issuedQty || 0 })) });
 
-  const uploadAiBom = async (file, qtyMode = "PER_UNIT") => {
+  const uploadAiBom = async (file, qtyMode = "PER_UNIT", sheets) => {
     if (!file) return;
     const fd = new FormData();
     fd.append("file", file);
     fd.append("qtyMode", qtyMode);
+    if (sheets) fd.append("sheets", JSON.stringify(sheets));
     setAiUploading(true);
     try {
       const res = await api.post(`/bom-engineering/work-orders/${woId}/ai-bom-preview`, fd);
       const p = res.data?.data ?? res.data;
       setEdit(null);
+      if (p.chooseSheets) {
+        setAiPreview(null);
+        setSelection({ file, names: p.file.sheetNames, chosen: [], qtyMode });
+        return;
+      }
+      setSelection(null);
       setAiPreview({
+        reviewed: false,
         file: p.file,
         summary: p.summary,
         mergedDuplicates: p.mergedDuplicates || [],
@@ -98,6 +107,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
           row: l.row,
           sourceRows: l.sourceRows || [l.row],
           rawSku: l.rawSku || "",
+          make: l.make,
           rawName: l.rawName || "",
           rawUom: l.rawUom || "",
           match: l.match || "UNMATCHED",
@@ -128,8 +138,8 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
   const attachAiBom = async () => {
     if (!aiPreview?.rows?.length) return;
     const valid = aiPreview.rows.filter((r) => Number(r.requiredQty) > 0 && (r.item?._id || (aiPreview.autoCreateMissing && r.rawName)));
-    if (!valid.length) {
-      toast.error("Match at least one item to the plant Item Master (or allow adding missing items) before attaching.");
+    if (!valid.length || valid.length !== aiPreview.rows.length) {
+      toast.error("Review every quantity and resolve every missing material before attaching.");
       return;
     }
     setBusy(true);
@@ -139,6 +149,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
         autoCreateMissing: Boolean(aiPreview.autoCreateMissing),
         components: valid.map((r) => ({
           item: r.item?._id || null,
+          make: r.make,
           rawName: r.rawName,
           rawSku: r.rawSku,
           rawUom: r.rawUom,
@@ -166,7 +177,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
     setAiPreview((prev) => {
       if (!prev) return prev;
       return {
-        ...prev,
+        ...prev, reviewed: false,
         rows: prev.rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
       };
     });
@@ -200,7 +211,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
         </div>
       )}
 
-      {!edit && !aiPreview && (
+      {!edit && !aiPreview && !selection && (
         <>
           {!bar && <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="grid-table">
@@ -246,6 +257,23 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
         </>
       )}
 
+      {selection && (
+        <fieldset disabled={aiUploading} className="ai-bom-preview">
+          <legend>Choose sheets for {v.workOrder.number}</legend>
+          <p>Only combine sheets belonging to this work order. Check feeder quantities and the panel count before attaching.</p>
+          <div style={{maxHeight: 280, overflow: "auto", display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(175px,1fr))", gap: 10}}>
+            {selection.names.map(n => <label key={n}><input type="checkbox" checked={selection.chosen.includes(n)}
+              onChange={e => setSelection({...selection, chosen: e.target.checked ? [...selection.chosen,n] : selection.chosen.filter(x => x !== n)})}/> {n}</label>)}
+          </div>
+          <div className="cr-row">
+            <button type="button" className="btn" onClick={() => setSelection({...selection, chosen: selection.names})}>Select all sheets</button>
+            <button type="button" className="btn btn--primary" disabled={!selection.chosen.length} onClick={() => uploadAiBom(selection.file, selection.qtyMode, selection.chosen)}>
+              {aiUploading ? "Reading sheets…" : "Preview " + selection.chosen.length + " sheets"}
+            </button>
+            <button type="button" className="btn" onClick={() => setSelection(null)}>Cancel</button>
+          </div>
+        </fieldset>
+      )}
       {aiPreview && (
         <div className="ai-bom-preview" style={{ marginTop: 12 }}>
           <div className="ai-bom-preview__head">
@@ -271,7 +299,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
                   style={{ height: 30, fontSize: 12 }}
                   value={aiPreview.qtyMode}
                   disabled={aiUploading || busy}
-                  onChange={(e) => aiPreview.lastFile && uploadAiBom(aiPreview.lastFile, e.target.value)}
+                  onChange={(e) => aiPreview.lastFile && uploadAiBom(aiPreview.lastFile, e.target.value, aiPreview.file.selected)}
                 >
                   <option value="PER_UNIT">Per 1 unit (× {v.workOrder.quantity})</option>
                   <option value="TOTAL">Total for this WO</option>
@@ -289,6 +317,12 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
             </div>
           )}
 
+          {aiPreview.file.selected && aiPreview.file.sheetNames?.length > 1 && <button type="button" className="btn" disabled={busy || aiUploading} onClick={() => {
+            setSelection({ file: aiPreview.lastFile, names: aiPreview.file.sheetNames, chosen: aiPreview.file.selected, qtyMode: aiPreview.qtyMode });
+            setAiPreview(null);
+          }}>Change sheets</button>}
+          {aiPreview.skipped.length > 0 && <details open><summary>Review {aiPreview.skipped.length} skipped rows</summary>
+            {aiPreview.skipped.map((r,i) => <div key={i}>{r.sheet} #{r.row} {r.text} — {r.reason}</div>)}</details>}
           <div className="ai-bom-cards">
             {aiPreview.rows.map((r, i) => {
               const badge = MATCH_LABEL[r.match] || MATCH_LABEL.UNMATCHED;
@@ -302,7 +336,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
                       <div className="ai-bom-card__source">
                         <span className="mono-xs muted">Row {r.sourceRows.join("+")}</span>
                         {r.rawSku && <span className="mono-xs">{r.rawSku}</span>}
-                        <strong>{r.rawName || r.rawSku}</strong>
+                        <strong>{r.rawName || r.rawSku}</strong>{r.make && <span>{r.make}</span>}
                         {r.rawUom && <span className="muted cr-small">({r.rawUom})</span>}
                       </div>
                       {r.matchReason && <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{r.matchReason}</div>}
@@ -375,7 +409,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
                           type="button"
                           className="btn btn--ghost btn--sm"
                           aria-label={`Remove ${r.rawName || r.rawSku}`}
-                          onClick={() => setAiPreview((prev) => ({ ...prev, rows: prev.rows.filter((_, j) => j !== i) }))}
+                          onClick={() => setAiPreview((prev) => ({ ...prev, reviewed: false, rows: prev.rows.filter((_, j) => j !== i) }))}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -387,14 +421,15 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
             })}
           </div>
 
+          <label><input type="checkbox" checked={aiPreview.reviewed} onChange={e => setAiPreview({...aiPreview, reviewed:e.target.checked})}/> I checked the sheets, skipped rows, quantities, matches and proposed new items.</label>
           <div className="ai-bom-preview__foot">
             <div style={{ display: "grid", gap: 4 }}>
-              {unmatchedCount > 0 && (
+              {unmatchedCount > 0 && can("inventory.create") && (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={Boolean(aiPreview.autoCreateMissing)}
-                    onChange={(e) => setAiPreview((prev) => ({ ...prev, autoCreateMissing: e.target.checked }))}
+                    onChange={(e) => setAiPreview((prev) => ({ ...prev, reviewed: false, autoCreateMissing: e.target.checked }))}
                   />
                   <span>Auto-add {unmatchedCount} unmatched item(s) to this plant&apos;s Item Master (checked for duplicates first)</span>
                 </label>
@@ -407,7 +442,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLo
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={busy || (matchedCount === 0 && !aiPreview.autoCreateMissing)}
+                disabled={busy || aiUploading || !aiPreview.reviewed || !aiPreview.rows.length || (unmatchedCount > 0 && !aiPreview.autoCreateMissing)}
                 onClick={attachAiBom}
               >
                 <Check size={14} /> {busy ? "Attaching & syncing…" : `Attach BOM (${aiPreview.autoCreateMissing ? aiPreview.rows.length : matchedCount} items) & Sync Order Package`}
