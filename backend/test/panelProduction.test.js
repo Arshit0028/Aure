@@ -69,6 +69,7 @@ test('even high-confidence AI cannot override rating, family or stock unit',asyn
   assert.equal(pick.item,null);
   assert.deepEqual(pick.candidates,[]);
   assert.ok(!compatible({rawName:'16A socket'}, {name:'16A capacitor contactor'}));
+  assert.ok(!compatible(row,{name:row.rawName}), 'missing stock unit requires review');
   assert.ok(!compatible({...row,rawUom:'SET'},{...item,name:row.rawName}));
   assert.ok(panelWarning({description:'11 kV VCB'},{name:'33kV MV Panel'}));
 });
