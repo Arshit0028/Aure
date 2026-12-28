@@ -272,6 +272,7 @@ function MarkdownBody({ text, question }) {
 export default function Copilot() {
   const [status, setStatus] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [language, setLanguage] = useState('auto');
   const [format, setFormat] = useState('auto');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -304,7 +305,7 @@ export default function Copilot() {
     setBusy(true);
     try {
       const history = conversationHistory(messages);
-      const r = await post('/ai/ask', { question: q, history, format: style }, { silent: true, timeout: 120000 });
+      const r = await post('/ai/ask', { question: q, history, language, format: style }, { silent: true, timeout: 120000 });
       const tools = r.data?.tools || r.meta?.tools || [];
       setMessages((m) => [
         ...m,
@@ -348,7 +349,7 @@ export default function Copilot() {
             <Sparkles size={20} color="var(--accent)" /> ERP AI Copilot
           </h1>
           <p>
-            Ask about your workspace in English, Hindi or Hinglish.
+            Chat in English, Hindi or Hinglish.
             {status?.enabled && status.model && (
               <span className="pill ok" style={{ marginLeft: 8, fontSize: 11, verticalAlign: 'middle' }}>
                 <span className="pill-dot" /> {PROVIDER_LABEL[status.provider] || status.provider} · {status.model}
@@ -396,10 +397,10 @@ export default function Copilot() {
                   <Bot size={22} />
                 </div>
                 <h3 style={{ margin: '0 0 6px', fontSize: 18, letterSpacing: '-0.02em' }}>
-                  {firstName ? `Hi ${firstName}, what would you like to check?` : 'What would you like to check?'}
+                  {firstName ? `Hi ${firstName}, what’s on your mind?` : 'What’s on your mind?'}
                 </h3>
                 <p style={{ color: 'var(--text-2)', fontSize: 13.5, margin: 0 }}>
-                  Start with an order number, a question about stock or a report. You can ask follow-up questions here.
+                  {status?.enabled ? 'Try “Hi, kaise ho?” or “Aaj plant mein kya pending hai?”' : 'Ask about an order, stock or a report.'}
                 </p>
               </div>
 
@@ -574,6 +575,13 @@ export default function Copilot() {
           {Object.entries(FORMATS).map(([value, label]) => (
             <button type="button" key={value} aria-pressed={format === value} onClick={() => setFormat(value)}>{label}</button>
           ))}
+          <select aria-label="Reply language" value={language} onChange={e => setLanguage(e.target.value)}
+            style={{ marginLeft: 'auto', color: 'var(--text)', background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, padding: '5px 8px', fontSize: 13 }}>
+            <option value="auto">Language · Auto</option>
+            <option value="hinglish">Hinglish</option>
+            <option value="hi">हिन्दी</option>
+            <option value="en">English</option>
+          </select>
         </div>}
         <div style={{ padding: 12, display: 'flex', gap: 8, alignItems: 'flex-end', background: 'var(--surface)' }}>
           <textarea
@@ -590,7 +598,7 @@ export default function Copilot() {
             }}
             aria-label="Ask Copilot"
             maxLength={2000}
-            placeholder="Ask about an order, a customer or your plant…"
+            placeholder={language === 'hinglish' ? 'Bataiye, kya baat karni hai?' : 'Chat or ask about your plant…'}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
