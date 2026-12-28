@@ -57,3 +57,11 @@ test('DPR formatting says plainly when nothing was recorded', () => {
   assert.match(text, /PRESENT 09:02/);
   assert.match(text, /Nothing recorded in the ERP/);
 });
+
+test('team activity accepts an omitted or null department for a plant-wide briefing', async () => {
+  const tool = toolsFor(userWith('ai.read', 'admin.read')).find(t => t.name === 'team_activity');
+  assert.ok(!tool.parameters.required?.includes('department'));
+  assert.deepEqual(tool.parameters.properties.department.type, ['string', 'null']);
+  const denied = await runTool('team_activity', { period: 'aaj', department: null }, userWith('ai.read'));
+  assert.equal(denied.ok, false);
+});
