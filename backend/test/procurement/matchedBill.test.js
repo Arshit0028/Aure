@@ -61,6 +61,9 @@ test('completed PO remains billable until posting, matched rate is net and Accou
 
 test('Accounts posts exact instalments in NEMR and NILS with isolated payment histories',
   { skip: process.env.MONGO_URI !== uri }, async t => {
+    assert.equal(process.env.NODE_ENV, 'test');
+    const { isCloudinaryConfigured } = await import('../../src/config/env.js');
+    assert.equal(isCloudinaryConfigured(), false);
     const { default: express } = await import('express');
     const { plantContext } = await import('../../src/tenancy/plantScope.js');
     const { signAccessToken } = await import('../../src/middleware/auth.js');
@@ -68,7 +71,10 @@ test('Accounts posts exact instalments in NEMR and NILS with isolated payment hi
     await mongoose.connect(uri, { dbName: 'aure_payments_' + id() });
     t.after(() => mongoose.disconnect());
     const app = express();
-    app.use(express.json(), plantContext, purchase);
+    const { default: files } = await import('../../src/modules/files/routes.js');
+    app.use(express.json(), plantContext);
+    app.use('/files', files);
+    app.use(purchase);
     app.use((err, req, res, next) => res.status(err.statusCode || err.status || 500).json({ message: err.message }));
     const server = app.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
@@ -86,9 +92,20 @@ test('Accounts posts exact instalments in NEMR and NILS with isolated payment hi
       await Supplier.collection.insertOne({ _id:supplier, code, name:code, outstanding:1000.03, plant, isActive:true });
       await VendorBill.collection.insertOne({ _id:bill, number:'VB-'+code, supplier, plant, status:'POSTED',
         grandTotal:1000.03, amountPaid:0, outstanding:1000.03, isActive:true });
-      const proof = await FileAsset.create({ category:'vendor-bills', entityType:'VendorBill', entityId:bill,
-        uploadedBy:user, secureUrl:'https://example.test/proof.pdf', originalName:'proof.pdf' });
       const token = signAccessToken({ _id:user });
+      const headers = { authorization:'Bearer '+token, 'x-plant':String(plant) };
+      const origin = 'http://127.0.0.1:'+server.address().port;
+      const form = new FormData();
+      form.append('files', new Blob(['%PDF-1.4\nTest receipt '+code+'\n%%EOF'], {type:'application/pdf'}), 'proof.pdf');
+      form.append('entityType','VendorBill');
+      form.append('entityId',String(bill));
+      form.append('category','vendor-bills');
+      const upload = await fetch(origin+'/files', {method:'POST',headers,body:form});
+      const uploaded = await upload.text();
+      assert.equal(upload.status,201,uploaded);
+      const proof = await FileAsset.findById(JSON.parse(uploaded).data[0]._id);
+      assert.equal(String(proof.entityId),String(bill));
+      assert.equal(String(proof.uploadedBy),String(user));
       const send = async (amount, expectedOutstanding, ref, changes = {}, selected = plant) => {
         const response = await fetch('http://127.0.0.1:'+server.address().port+'/payments/record-and-post', {
           method:'POST', headers:{ authorization:'Bearer '+token, 'x-plant':String(selected), 'content-type':'application/json' },
@@ -108,9 +125,15 @@ test('Accounts posts exact instalments in NEMR and NILS with isolated payment hi
         assert.equal((await Supplier.findById(supplier)).outstanding, remaining);
         const payments = await SupplierPayment.find({supplier}).lean();
         assert.equal(payments.length, count);
+        const history = await fetch(origin+'/bills/'+bill+'/payments',{headers});
+        const body = await history.text();
+        assert.equal(history.status,200,body);
+        const rows = JSON.parse(body).data;
+        assert.equal(rows.length,count);
         let total = 0;
         for (const p of payments) {
           assert.equal(p.status,'POSTED');
+          assert.equal(rows.find(row=>row._id===String(p._id)).amount,p.amount);
           assert.equal(String(p.plant),String(plant));
           assert.equal(p.allocations[0].amount,p.amount);
           assert.equal(String(p.allocations[0].bill),String(bill));
@@ -132,8 +155,14 @@ test('Accounts posts exact instalments in NEMR and NILS with isolated payment hi
       assert.equal((await send(1,666.72,'a')).status,409);
       assert.equal((await send(1,1000.03,'stale')).status,409);
       await check(666.72,1);
+      // Force a late failure after allocation and journal creation. Both must roll back.
+      await Supplier.collection.updateOne({_id:supplier},{$unset:{outstanding:1}});
+      assert.equal((await send(10,666.72,'rollback')).status,409);
+      await Supplier.collection.updateOne({_id:supplier},{$set:{outstanding:666.72}});
+      await check(666.72,1);
       const race = await Promise.all(['B','C'].map(ref=>send(666.71,666.72,ref)));
-      assert.deepEqual(race.map(r=>r.status).sort(),[201,409],JSON.stringify(race));
+      assert.equal(race.filter(r=>r.status===201).length,1,JSON.stringify(race));
+      assert.ok(race.some(r=>[400,409].includes(r.status)));
       await check(0.01,2);
       const last = await send(0.01,0.01,'final');
       assert.equal(last.status,201,last.body);

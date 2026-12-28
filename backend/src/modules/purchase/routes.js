@@ -380,7 +380,7 @@ function protectBillWorkflow(payload) {
   if (Object.keys(payload).some(k=>/^(sourceMatch|grnLinks|accountsSentAt|accountsSentBy|accountsMailedAt|accountsMailPending|match)(\.|$)/.test(k)))
     throw conflict('Use the bill workflow for matching and Accounts review.');
 }
-router.get('/bills/:id/payments', requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+router.get('/bills/:id/payments', authenticate, requirePermission('accounts.read'), asyncHandler(async (req, res) => {
   const bill = await VendorBill.findById(req.params.id).select('supplier').lean();
   if (!bill) throw notFound('Vendor bill not found');
   const payments = await SupplierPayment.find({ supplier: bill.supplier, 'allocations.bill': bill._id, status: 'POSTED' })
