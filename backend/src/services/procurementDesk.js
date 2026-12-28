@@ -1,3 +1,4 @@
+import { paise, storedPaise, settlement } from './procurement/paymentAmounts.js';
 import {withTransaction} from '../config/db.js';
 import {fromMatch,checkLines,verifyAllocation} from './procurement/billSource.js';
 import mongoose from 'mongoose';
@@ -600,34 +601,40 @@ export async function claimBilledQty(bill, session, actor) {
 
 /** Checks a payment's allocations against the bills as they stand. */
 export async function validatePayment({ supplier, amount, allocations = [], session = null }) {
-  const amt = r2(amount);
-  if (!(amt > 0)) throw badRequest('The amount must be more than zero.');
-  const list = (allocations || []).filter((a) => Number(a.amount) > 0).map((a) => ({ bill: S(a.bill), amount: r2(a.amount) }));
-  if (new Set(list.map((a) => a.bill)).size !== list.length) throw badRequest('A bill appears twice in the allocations.');
-  const allocated = r2(list.reduce((t, a) => t + a.amount, 0));
-  if (allocated > amt + 0.004) throw badRequest(`Allocations (₹${allocated}) are more than the payment (₹${amt}).`);
-  const bills = list.length ? await M('VendorBill').find({ _id: { $in: list.map((a) => a.bill) } }).select('number supplier status outstanding').session(session).lean() : [];
+  const total = paise(amount);
+  if (!total) throw badRequest('The amount must be more than zero.');
+  if (!Array.isArray(allocations)) throw badRequest('Invalid payment allocations.');
+  let sum = 0;
+  const list = allocations.map(a => {
+    const part = paise(a?.amount, 'Bill allocation');
+    if (!part || !S(a.bill)) throw badRequest('Choose a bill and a positive allocation.');
+    sum += part;
+    if (sum > total) throw badRequest('Allocations are more than the payment.');
+    return { bill: S(a.bill), amount: part / 100 };
+  });
+  if (new Set(list.map(a => a.bill)).size !== list.length) throw badRequest('A bill appears twice in the allocations.');
+  const bills = list.length ? await M('VendorBill').find({ _id: { $in: list.map((a) => a.bill) } }).select('number supplier status outstanding amountPaid grandTotal').session(session).lean() : [];
   for (const a of list) {
     const b = bills.find((x) => S(x._id) === a.bill);
     if (!b) throw badRequest('An allocation names a bill that does not exist.');
     if (S(b.supplier) !== S(supplier)) throw badRequest(`${b.number} is another supplier's bill.`);
     if (b.status !== 'POSTED') throw conflict(`${b.number} is ${String(b.status).toLowerCase()} — pay only posted, unpaid bills.`);
-    if (a.amount > r2(b.outstanding) + 0.004) throw badRequest(`${b.number} has ₹${r2(b.outstanding)} outstanding; ₹${a.amount} was allocated.`);
+    if (paise(a.amount) > storedPaise(b.outstanding)) throw badRequest(`${b.number} has ₹${r2(b.outstanding)} outstanding; ₹${a.amount} was allocated.`);
   }
-  return { amount: amt, allocations: list, allocated, onAccount: r2(amt - allocated) };
+  return { amount: total / 100, allocations: list, allocated: sum / 100, onAccount: (total - sum) / 100, bills };
 }
 
 /** Inside the posting transaction: settle each bill only if it still owes the amount. */
-export async function applyPaymentAllocations(pay, session) {
-  for (const a of pay.allocations || []) {
-    const amt = r2(a.amount);
-    if (!(amt > 0)) continue;
+export async function applyPaymentAllocations(pay, session, checked, expected) {
+  const { bills, allocations } = checked || await validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
+  for (const a of allocations) {
+    const bill = bills.find(b => S(b._id) === a.bill);
+    const next = settlement(bill, a.amount, expected);
     const res = await M('VendorBill').updateOne(
-      { _id: a.bill, supplier: pay.supplier, status: 'POSTED', outstanding: { $gte: amt - 0.004 } },
-      { $inc: { amountPaid: amt, outstanding: -amt } }, { session },
+      { _id: a.bill, supplier: pay.supplier, status: 'POSTED', outstanding: bill.outstanding, amountPaid: bill.amountPaid },
+      { $set: next }, { session },
     );
-    if (res.modifiedCount !== 1) throw conflict('A bill on this payment no longer has that much outstanding (paid elsewhere?). Nothing was posted.', { code: 'OUTSTANDING_CHANGED' });
-    await M('VendorBill').updateOne({ _id: a.bill, outstanding: { $lte: 0.004 } }, { $set: { status: 'CLOSED', paidAt: new Date() } }, { session });
+    if (res.modifiedCount !== 1) throw conflict('Bill balance changed. Nothing was posted.', { code: 'OUTSTANDING_CHANGED' });
   }
 }
 

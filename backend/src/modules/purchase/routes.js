@@ -1,10 +1,11 @@
+import { billEvidence } from '../../services/procurement/paymentAmounts.js';
 import { thresholdStock } from '../../services/thresholdStock.js';
 import { withPartySearch } from '../../services/orderSearch.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import {
   MaterialRequest, Rfq, SupplierQuotation, PurchaseOrder, Grn, VendorBill,
-  SupplierPayment, PurchaseReturn, Supplier, Account, Item, StockBalance, StockLedgerEntry
+  FileAsset, SupplierPayment, PurchaseReturn, Supplier, Account, Item, StockBalance, StockLedgerEntry
 } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { idempotent } from '../../middleware/idempotency.js';
@@ -379,6 +380,16 @@ function protectBillWorkflow(payload) {
   if (Object.keys(payload).some(k=>/^(sourceMatch|grnLinks|accountsSentAt|accountsSentBy|accountsMailedAt|accountsMailPending|match)(\.|$)/.test(k)))
     throw conflict('Use the bill workflow for matching and Accounts review.');
 }
+router.get('/bills/:id/payments', requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+  const bill = await VendorBill.findById(req.params.id).select('supplier').lean();
+  if (!bill) throw notFound('Vendor bill not found');
+  const payments = await SupplierPayment.find({ supplier: bill.supplier, 'allocations.bill': bill._id, status: 'POSTED' })
+    .select('number date mode referenceNo allocations attachments').sort({ date: -1, _id: -1 }).lean();
+  ok(res, payments.map(({ allocations, ...pay }) => ({
+    ...pay, amount: allocations.find(a => String(a.bill) === String(bill._id)).amount,
+  })));
+}));
+
 router.use('/bills', crudRouter({
   access: { read: ['purchase.read', 'accounts.read'] },
   model: VendorBill, module: 'purchase', entityType: 'VendorBill',
@@ -495,11 +506,23 @@ router.use('/payments', crudRouter({
   searchable: ['number', 'referenceNo'], filters: ['supplier', 'status'], numberField: 'number',
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'allocations.bill', select: 'number supplierBillNo' }],
   /* Allocations: same supplier, posted bills, within each bill's outstanding and the amount. A repeat reference is refused. */
-  beforeCreate: (payload) => checkPayment(payload),
+  beforeCreate: async (payload, req) => {
+    await checkPayment(payload);
+    if (payload.evidenceIds !== undefined) {
+      if (payload.allocations.length !== 1) throw badRequest('Attach evidence to one bill at a time.');
+      payload.attachments = await billEvidence({ ids: payload.evidenceIds, billId: payload.allocations[0].bill, userId: req.user._id, FileAsset });
+      delete payload.evidenceIds;
+    } else delete payload.attachments;
+  },
   beforeUpdate: async (doc, body) => {
     if (doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${doc.status.toLowerCase()} — only a draft payment can change.`);
+    delete body.attachments;
+    delete body.supplier;
     const merged = { supplier: doc.supplier, mode: body.mode ?? doc.mode, referenceNo: body.referenceNo ?? doc.referenceNo, amount: body.amount ?? doc.amount, allocations: body.allocations ?? doc.allocations, bankAccount: body.bankAccount !== undefined ? body.bankAccount : doc.bankAccount };
     await checkPayment(merged, { exceptId: doc._id });
+    if (doc.attachments?.length && (merged.allocations.length !== 1 || merged.allocations[0].bill !== String(doc.allocations[0]?.bill))) {
+      throw badRequest('This draft has evidence on the original bill. Keep the same bill.');
+    }
     body.amount = merged.amount; body.allocations = merged.allocations;
     if (body.referenceNo !== undefined) body.referenceNo = merged.referenceNo;
     if (body.bankAccount !== undefined) body.bankAccount = merged.bankAccount || undefined;
@@ -518,9 +541,18 @@ router.use('/payments', crudRouter({
       const b = req.body || {};
       const payload = { supplier: b.supplier, date: b.date, mode: b.mode, referenceNo: b.referenceNo, amount: b.amount, bankAccount: b.bankAccount || undefined, remarks: b.remarks, allocations: b.allocations };
       await checkPayment(payload, { forPosting: true });
+      if (b.billId !== undefined) {
+        const [line] = payload.allocations;
+        if (payload.allocations.length !== 1 || line.bill !== b.billId || line.amount !== payload.amount || b.expectedOutstanding == null) {
+          throw badRequest('The entire payment must be allocated to the selected bill. Refresh the balance.');
+        }
+      }
       const out = await withTransaction(async (session) => {
+        if (b.evidenceIds !== undefined) {
+          payload.attachments = await billEvidence({ ids: b.evidenceIds, billId: b.billId, userId: req.user._id, FileAsset, session });
+        }
         const [pay] = await SupplierPayment.create([{ ...payload, number: await nextNumber('SupplierPayment'), status: 'DRAFT', createdBy: req.user._id }], { session });
-        return postPayment(pay, req.user, req.idempotencyKey, session);
+        return postPayment(pay, req.user, req.idempotencyKey, session, b.billId ? b.expectedOutstanding : undefined);
       });
       await recordAudit({ action: 'CREATE', module: 'accounts', entityType: 'SupplierPayment', entityId: out.payment._id, entityNumber: out.payment.number, actor: req.user, message: `Paid and posted ₹${out.payment.amount} (${out.payment.mode}${out.payment.referenceNo ? ` ${out.payment.referenceNo}` : ''})` });
       created(res, out);
@@ -540,13 +572,7 @@ async function checkPayment(payload, { forPosting = false, exceptId = null } = {
   const ref = String(payload.referenceNo || '').trim();
   payload.referenceNo = ref || undefined;
   if (payload.mode !== 'CASH' && !ref) throw badRequest('Enter the payment reference (UTR / cheque number).');
-  if (ref) {
-    const rx = new RegExp(`^\\s*${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
-    const dup = await SupplierPayment.findOne({ supplier: payload.supplier, referenceNo: rx, status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select('number status').lean();
-    if (dup) {
-      throw conflict(`${dup.number} (${String(dup.status).toLowerCase()}) already records reference ${ref} to this supplier. ${dup.status === 'DRAFT' ? `Open ${dup.number} and post it` : 'The same payment cannot be made twice'} — a second entry would pay the bills twice.`, { code: 'DUPLICATE_PAYMENT', payment: dup.number });
-    }
-  }
+  await checkReference(payload.supplier, ref, exceptId);
   delete payload.confirmDuplicate;
   if (payload.bankAccount || forPosting) {
     const { resolveMoneyAccount } = await import('../../services/moneyAccounts.js');
@@ -554,13 +580,32 @@ async function checkPayment(payload, { forPosting = false, exceptId = null } = {
   }
 }
 
+async function checkReference(supplier, ref, exceptId, session = null) {
+  if (ref) {
+    const rx = new RegExp(`^\\s*${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+    const dup = await SupplierPayment.findOne({ supplier, referenceNo: rx, status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select('number status').session(session).lean();
+    if (dup) {
+      throw conflict(`${dup.number} (${String(dup.status).toLowerCase()}) already records reference ${ref} to this supplier. ${dup.status === 'DRAFT' ? `Open ${dup.number} and post it` : 'The same payment cannot be made twice'} — a second entry would pay the bills twice.`, { code: 'DUPLICATE_PAYMENT', payment: dup.number });
+    }
+  }
+}
+
 /** Dr payable · Cr bank / cash, bills settled, supplier balance — inside the caller's transaction. */
-async function postPayment(pay, user, idempotencyKey, session) {
+async function postPayment(pay, user, idempotencyKey, session, expected) {
   assertReadyToPost(pay, 'payment');
+  await checkReference(pay.supplier, pay.referenceNo, pay._id, session);
   const { resolveMoneyAccount } = await import('../../services/moneyAccounts.js');
   const ap = await Account.findOne({ code: '2000' }).session(session).lean();
   if (!ap) throw badRequest('Chart of accounts is missing Trade payables (2000). Add it with Finance › Chart of accounts › Standard accounts.');
   const bank = await resolveMoneyAccount(pay.bankAccount, { session, purpose: 'the payment was made from' });
+
+  /* Re-checked inside the transaction: each bill must still owe what is allocated to it. */
+  const desk = await import('../../services/procurementDesk.js');
+  const checked = await desk.validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
+  if (pay.attachments?.length && pay.allocations.length === 1) {
+    await billEvidence({ ids: pay.attachments.map(String), billId: pay.allocations[0].bill, userId: pay.createdBy, FileAsset, session });
+  }
+  await desk.applyPaymentAllocations(pay, session, checked, expected);
 
   const je = await postJournal({
     date: pay.date, type: 'PAYMENT',
@@ -573,16 +618,16 @@ async function postPayment(pay, user, idempotencyKey, session) {
     user, idempotencyKey: idempotencyKey || `supplier-payment:${pay._id}`
   }, session);
 
-  /* Re-checked inside the transaction: each bill must still owe what is allocated to it. */
-  const desk = await import('../../services/procurementDesk.js');
-  await desk.validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
-  await desk.applyPaymentAllocations(pay, session);
-
+  if (je.referenceType !== 'SupplierPayment' || String(je.referenceId) !== String(pay._id)) {
+    throw conflict('Payment request already posted. Check the payment history.');
+  }
   pay.journalEntry = je._id;
   pay.bankAccount = bank._id;
   pay.status = 'POSTED';
   await pay.save({ session });
-  await Supplier.updateOne({ _id: pay.supplier }, { $inc: { outstanding: -pay.amount } }, { session });
+  const result = await Supplier.updateOne({ _id: pay.supplier, outstanding: { $type: 'number' } },
+    { $inc: { outstanding: -pay.amount } }, { session });
+  if (result.matchedCount !== 1) throw conflict('Supplier balance could not be updated. Nothing was posted.');
   return { payment: pay, journalEntry: je };
 }
 

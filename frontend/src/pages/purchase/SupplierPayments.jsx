@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Banknote, CircleAlert, Plus, Search, Wand2 } from "lucide-react";
-import { get, post, patch } from "../../api/client.js";
+import { validMoney, remainingPayable } from "../../lib/billPayment.js";
+import { get, post, patch, upload } from "../../api/client.js";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
@@ -24,7 +25,8 @@ const MODES = ["NEFT", "RTGS", "UPI", "CHEQUE", "BANK", "CASH"];
 
 export default function SupplierPayments() {
   const { id } = useParams();
-  return id ? <PaymentForm id={id === "new" ? null : id} /> : <PaymentList />;
+  const [query] = useSearchParams();
+  return id ? <PaymentForm key={id + query.toString()} id={id === "new" ? null : id} /> : <PaymentList />;
 }
 
 function PaymentList() {
@@ -99,36 +101,52 @@ function PaymentForm({ id }) {
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const draft = !pay || pay.status === "DRAFT";
-  const preBill = params.get("bill");
+  const preBill = !id && params.get("bill");
+  const [receipt, setReceipt] = useState(null);
+  const [uploaded, setUploaded] = useState(null);
+  const [attempt, setAttempt] = useState(null);
 
   useEffect(() => {
-    get("/masters/suppliers", { limit: 500 }, { silent: true }).then((r) => setSuppliers(r.data || [])).catch(() => {});
+    if (!preBill) get("/masters/suppliers", { limit: 500 }, { silent: true }).then((r) => setSuppliers(r.data || [])).catch(() => {});
     get("/sales/receipts/accounts", undefined, { silent: true }).then((r) => setAccounts(r.data || [])).catch(() => {});
     if (id) get(`/purchase/payments/${id}`, undefined, { silent: true }).then((r) => {
       const x = r.data; setPay(x);
       setF({ supplier: idOf(x.supplier), date: String(x.date).slice(0, 10), mode: x.mode, referenceNo: x.referenceNo || "", amount: String(x.amount), bankAccount: idOf(x.bankAccount) || "", remarks: x.remarks || "" });
       setAlloc(Object.fromEntries((x.allocations || []).map((a) => [idOf(a.bill), String(a.amount)])));
     }).catch((e) => setErr(errText(e)));
-  }, [id]);
+  }, [id, preBill]);
   useEffect(() => {
-    if (!f.supplier) { setBills([]); return; }
+    if (!draft || !f.supplier) { setBills([]); return; }
     setBills(null);
-    get("/purchase/bills", { supplier: f.supplier, status: "POSTED", limit: 200, sort: "dueDate" }, { silent: true }).then((r) => {
-      const open = (r.data || []).filter((b) => Number(b.outstanding) > 0.004);
+    let current = true;
+    const request = preBill
+      ? get(`/purchase/bills/${encodeURIComponent(preBill)}`, undefined, { silent: true })
+      : get("/purchase/bills", { supplier: f.supplier, status: "POSTED", limit: 200, sort: "dueDate" }, { silent: true });
+    request.then(({ data }) => {
+      if (!current) return;
+      const open = (preBill ? [data] : data || []).filter(b => b?.status === "POSTED" && Number(b.outstanding) > 0 &&
+        (!preBill || (b._id === preBill && idOf(b.supplier) === f.supplier)));
       setBills(open);
-      if (preBill && !id) {
-        const b = open.find((x) => x._id === preBill);
-        if (b) { setAlloc({ [b._id]: String(b.outstanding) }); setF((x) => ({ ...x, amount: x.amount || String(b.outstanding) })); }
+      if (preBill && open.length) {
+        setSuppliers([open[0].supplier]);
       }
-    }).catch(() => setBills([]));
-  }, [f.supplier]); // eslint-disable-line react-hooks/exhaustive-deps
+    }).catch(e => { if (current) { setBills([]); setErr(errText(e)); } });
+    return () => { current = false; };
+  }, [f.supplier, preBill, draft]);
 
-  const allocated = useMemo(() => r2(Object.values(alloc).reduce((t, v) => t + Number(v || 0), 0)), [alloc]);
+  const target = preBill && bills?.[0];
   const amount = Number(f.amount || 0);
+  const remaining = remainingPayable(target?.outstanding, f.amount);
+  const allocated = preBill ? amount : r2(Object.values(alloc).reduce((t, v) => t + Number(v || 0), 0));
   const billOf = (bid) => (bills || []).find((b) => b._id === bid);
   const problems = [
     !f.supplier && "Choose the supplier.",
-    !(amount > 0) && "Enter the amount paid.",
+    (!validMoney(f.amount) || !(amount > 0)) && "Enter a positive amount with up to two decimal places.",
+    receipt && (!receipt.size || receipt.size > 25 * 1024 * 1024) && "Choose a non-empty file up to 25 MB.",
+    !f.date && "Choose the payment date.",
+    preBill && !target && "A posted bill with a remaining balance is required.",
+    target && amount > 0 && remaining === null && "Check the amount against the remaining payable.",
+    !preBill && Object.values(alloc).some(v => v !== "" && !validMoney(v)) && "Check allocations for negative amounts or extra decimals.",
     f.mode !== "CASH" && !f.referenceNo.trim() && "Enter the payment reference (UTR / cheque number).",
     allocated > amount + 0.004 && `Allocations (${fmtMoney(allocated)}) are more than the payment.`,
     ...Object.entries(alloc).filter(([bid, v]) => Number(v) > 0 && billOf(bid) && Number(v) > Number(billOf(bid).outstanding) + 0.004).map(([bid]) => `${billOf(bid).number} has only ${fmtMoney(billOf(bid).outstanding)} outstanding.`),
@@ -141,22 +159,48 @@ function PaymentForm({ id }) {
   };
   const body = () => ({
     supplier: f.supplier, date: f.date, mode: f.mode, referenceNo: f.referenceNo.trim() || undefined, amount, bankAccount: f.bankAccount || undefined, remarks: f.remarks || undefined,
-    allocations: Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([bill, v]) => ({ bill, amount: r2(v) })),
+    allocations: preBill ? [{ bill: preBill, amount }] : Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([bill, v]) => ({ bill, amount: r2(v) })),
   });
   /* A new payment is recorded and posted in one step on the server — if the posting is
      refused, nothing is saved, so there is never a stray draft to pay twice. */
   const save = async (andPost) => {
+    if (busy || problems.length || (andPost && needAccount)) return;
+    if (andPost && target && !window.confirm(`Post ${fmtMoney(amount)} against ${target.number} for ${target.supplier.name}? Remaining payable will be ${fmtMoney(remaining)}. This records a payment already made.`)) return;
     setBusy(true); setErr(null);
     try {
       let saved;
+      let evidence = uploaded;
+      if (target && receipt && !evidence) {
+        const form = new FormData();
+        form.append("files", receipt);
+        form.append("entityType", "VendorBill");
+        form.append("entityId", target._id);
+        form.append("category", "vendor-bills");
+        const result = await upload("/files", form, undefined, { silent: true });
+        evidence = result.data?.[0]?._id;
+        if (!evidence) throw new Error("Evidence upload could not be confirmed. Check the bill.");
+        setUploaded(evidence);
+      }
       if (id) {
         saved = (await patch(`/purchase/payments/${id}`, body(), { silent: true })).data;
         if (andPost) saved = (await post(`/purchase/payments/${saved._id}/post`, {}, { silent: true })).data?.payment || saved;
-      } else if (andPost) saved = (await post("/purchase/payments/record-and-post", body(), { silent: true })).data?.payment;
-      else saved = (await post("/purchase/payments", body(), { silent: true })).data;
-      toast.success(andPost ? `${saved.number} posted — bills settled` : `${saved.number} saved as a draft`);
-      navigate("/accounts/supplier-payments");
-    } catch (e) { setErr(id ? errText(e) : `Nothing was saved. ${errText(e)}`); } finally { setBusy(false); }
+      } else if (andPost) {
+        const payload = body();
+        if (target) {
+          payload.billId = target._id;
+          payload.expectedOutstanding = r2(target.outstanding);
+          if (evidence) payload.evidenceIds = [evidence];
+        }
+        const signature = JSON.stringify(payload);
+        const key = attempt?.signature === signature ? attempt.key : crypto.randomUUID();
+        setAttempt({ signature, key });
+        saved = (await post("/purchase/payments/record-and-post", payload,
+          { silent: true, headers: { "Idempotency-Key": key } })).data?.payment;
+      }
+      else saved = (await post("/purchase/payments", { ...body(), ...(evidence ? { evidenceIds: [evidence] } : {}) }, { silent: true })).data;
+      toast.success(andPost ? `${saved.number} posted` : `${saved.number} saved as a draft`);
+      navigate(target && andPost ? `/purchase/bills/${target._id}` : "/accounts/supplier-payments");
+    } catch (e) { setErr(id ? errText(e) : `${errText(e)} Check the bill and payment history before retrying.`); } finally { setBusy(false); }
   };
   /* Posting names the account the money left from; with one bank / cash account there is nothing to choose. */
   const needAccount = accounts.length !== 1 && !f.bankAccount;
@@ -167,13 +211,13 @@ function PaymentForm({ id }) {
   return (
     <>
       <Link to="/accounts/supplier-payments" className="dsk-back muted"><ArrowLeft size={14} /> Supplier payments</Link>
-      <PageHeader eyebrow="Finance" title={pay ? pay.number : "New supplier payment"} subtitle="Allocate the payment to the supplier's posted bills, oldest first or by hand. Anything left stays on account."
+      <PageHeader eyebrow="Finance" title={pay ? pay.number : "New supplier payment"} subtitle={preBill ? "Record the amount already paid against this bill. This does not transfer funds." : "Allocate to posted bills. Anything left stays on account."}
         actions={pay && <StatusPill value={pay.status} />} />
       <div className="pc-grid">
         <Panel title="Payment">
           <div className="dsk-form-grid">
             <Field label="Supplier *">
-              <select className="select" aria-label="Supplier" value={f.supplier} disabled={!draft || Boolean(pay)} onChange={(e) => { setF({ ...f, supplier: e.target.value }); setAlloc({}); }}>
+              <select className="select" aria-label="Supplier" value={f.supplier} disabled={!draft || Boolean(pay) || Boolean(preBill)} onChange={(e) => { setF({ ...f, supplier: e.target.value }); setAlloc({}); }}>
                 <option value="">Choose…</option>
                 {suppliers.map((s) => <option key={s._id} value={s._id}>{s.code} — {s.name}</option>)}
               </select>
@@ -181,7 +225,7 @@ function PaymentForm({ id }) {
             <Field label="Date"><TextInput type="date" value={f.date} disabled={!draft} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
             <Field label="Mode"><select className="select" aria-label="Mode" value={f.mode} disabled={!draft} onChange={(e) => setF({ ...f, mode: e.target.value })}>{MODES.map((m) => <option key={m}>{m}</option>)}</select></Field>
             <Field label={f.mode === "CASH" ? "Reference" : "UTR / cheque no. *"}><TextInput value={f.referenceNo} disabled={!draft} onChange={(e) => setF({ ...f, referenceNo: e.target.value })} /></Field>
-            <Field label="Amount (₹) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.amount} disabled={!draft} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+            <Field label="Amount paid now (₹) *"><TextInput type="number" min="0.01" step="0.01" inputMode="decimal" value={f.amount} disabled={!draft} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
             <Field label="Paid from *" hint={accounts.length ? undefined : "No bank / cash account — add one in Finance › Chart of accounts and tick “Cash or bank account”."}>
               <select className="select" aria-label="Paid from" value={f.bankAccount} disabled={!draft || !accounts.length} onChange={(e) => setF({ ...f, bankAccount: e.target.value })}>
                 <option value="">{accounts.length ? "Choose bank / cash…" : "No bank / cash account in the chart"}</option>
@@ -189,13 +233,20 @@ function PaymentForm({ id }) {
               </select>
             </Field>
           </div>
+          {target && can("files.create") && <Field label="Payment evidence" hint="Saved on this vendor bill before posting. Uploaded files stay on the bill even if posting fails.">
+            <input type="file" disabled={busy || Boolean(uploaded)} onChange={e => setReceipt(e.target.files?.[0] || null)} />
+            {uploaded && <span>Attached to bill</span>}
+          </Field>}
           <Field label="Remarks"><TextArea rows={2} value={f.remarks} disabled={!draft} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
         </Panel>
         <div className="pc-sticky stack">
-          <Panel title="Settles" actions={draft && (bills || []).length > 0 && <button className="btn btn--sm" onClick={autoAllocate} disabled={!(amount > 0)}><Wand2 size={13} /> Oldest first</button>} padded={false}>
+          <Panel title={target?.number || "Bill allocation"} actions={!preBill && draft && (bills || []).length > 0 && <button className="btn btn--sm" onClick={autoAllocate} disabled={!(amount > 0)}><Wand2 size={13} /> Oldest first</button>} padded={false}>
             {f.supplier && !bills && <TableSkeleton rows={3} cols={3} />}
-            {bills && !bills.length && <p className="muted" style={{ padding: "10px 14px", margin: 0 }}>{f.supplier ? "No posted bill is waiting to be paid — the whole amount goes on account." : "Choose the supplier."}</p>}
-            {(bills || []).length > 0 && (
+            {draft && !preBill && bills && !bills.length && <p className="muted" style={{ padding: "10px 14px", margin: 0 }}>{f.supplier ? "No posted bill is waiting to be paid — the whole amount goes on account." : "Choose the supplier."}</p>}
+            {!draft && pay?.allocations?.map(a => <p key={idOf(a.bill)} style={{ padding: "0 14px" }}>
+              <Link to={`/purchase/bills/${idOf(a.bill)}`}>{a.bill?.number || "Vendor bill"}</Link> · {fmtMoney(a.amount)}
+            </p>)}
+            {draft && !preBill && (bills || []).length > 0 && (
               <div className="table-wrap"><table className="grid-table dsk-table">
                 <thead><tr><th>Bill</th><th className="num">Outstanding</th><th className="num">Pay</th></tr></thead>
                 <tbody>{bills.map((b) => {
@@ -212,9 +263,18 @@ function PaymentForm({ id }) {
             )}
             <div style={{ padding: "10px 14px" }}>
               <dl className="pc-sum">
+                {preBill ? target && <>
+                  <dt>Bill total</dt><dd>{fmtMoney(target.grandTotal)}</dd>
+                  <dt>Paid previously</dt><dd>{fmtMoney(target.amountPaid)}</dd>
+                  <dt>Outstanding now</dt><dd>{fmtMoney(target.outstanding)}</dd>
+                  <dt>This payment</dt><dd>{remaining === null ? "—" : fmtMoney(amount)}</dd>
+                  <dt className="is-total">Remaining payable after posting</dt>
+                  <dd aria-live="polite" className="is-total">{remaining === null ? "—" : fmtMoney(remaining)}</dd>
+                </> : <>
                 <dt>Payment</dt><dd>{fmtMoney(amount)}</dd>
                 <dt>Allocated to bills</dt><dd>{fmtMoney(allocated)}</dd>
                 <dt className="is-total">On account</dt><dd className="is-total">{fmtMoney(r2(amount - allocated))}</dd>
+                </>}
               </dl>
               {problems.length > 0 && f.supplier && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
               {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
