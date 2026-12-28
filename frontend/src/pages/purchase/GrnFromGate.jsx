@@ -1,3 +1,4 @@
+import { receiptRows } from "../../components/receiptLines.js";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
@@ -45,7 +46,7 @@ export default function GrnFromGate() {
       const { data } = await P2P.gateLookup(n.trim());
       setGate(data);
       setWarehouse(idOf(data.warehouse) || "");
-      setRows(Object.fromEntries((data.lines || []).filter((l) => l.toCount > 0).map((l) => [idOf(l._id), { counted: String(l.toCount), rejected: "", reason: "", batchNo: "" }])));
+      setRows(Object.fromEntries((data.lines || []).filter((l) => l.toCount > 0).map((l) => [idOf(l._id), { counted: "", rejected: "", reason: "", batchNo: "" }])));
     } catch (e) { setLookErr(errText(e)); } finally { setLooking(false); }
   };
   useEffect(() => { if (params.get("number")) lookup(params.get("number")); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -55,6 +56,8 @@ export default function GrnFromGate() {
   for (const l of open) {
     const r = rows[idOf(l._id)] || {};
     const c = Number(r.counted || 0); const rej = Number(r.rejected || 0);
+    if (!Number.isFinite(c) || c > l.toCount) issues.push(`${l.item?.sku}: enter at most ${l.toCount} for this delivery.`);
+    if (rej < 0 || !Number.isFinite(rej)) issues.push(`${l.item?.sku}: check the rejected quantity.`);
     if (c < 0) issues.push(`${l.item?.sku}: counted cannot be negative.`);
     if (!l.inspectionRequired && rej > 0 && rej > c) issues.push(`${l.item?.sku}: rejected is more than counted.`);
     if (!l.inspectionRequired && rej > 0 && String(r.reason || "").trim().length < 3) issues.push(`${l.item?.sku}: say why ${rej} is rejected.`);
@@ -193,21 +196,37 @@ export default function GrnFromGate() {
                 />
               </div>
             )}
-            {open.length > 0 && (
-              <div className="table-wrap"><table className="grid-table dsk-table">
-                <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Pending</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Rejection reason</th></tr></thead>
-                <tbody>{open.map((l) => {
+            {Boolean(gate.lines?.length || gate.poLines?.length) && (
+              <div className="table-wrap">
+                <p>All PO lines are shown. Enter only what you counted on this delivery. Blank quantities stay open unless you close the balance short.</p><table className="grid-table dsk-table">
+                <thead><tr><th>PO line / item</th><th>Ordered</th><th>PO accepted</th><th>PO pending</th><th>On documents</th><th>Counted here</th><th>Left here</th><th>Counted now</th><th>Rejected</th><th>Rejection reason</th></tr></thead>
+                <tbody>{receiptRows(gate.poLines, gate.lines).map(({ line: l, po, number }) => {
+                  const cells = <>
+                    <td data-label="Ordered">{po?.ordered ?? "—"}</td>
+                    <td data-label="PO accepted">{po?.accepted ?? "—"}</td>
+                    <td data-label="PO pending">{po?.pending ?? "—"}</td>
+                  </>;
+                  if (!l || !(l.toCount > 0)) return (
+                    <tr key={l?._id || po._id}>
+                      <td data-label="Item">{number} {po?.sku || l?.item?.sku} {po?.description || l?.item?.name}</td>
+                      {cells}
+                      <td data-label="On documents">{l?.documentQty ?? "—"}</td>
+                      <td data-label="Counted here">{l?.receivedQty ?? "—"}</td>
+                      <td colSpan={4}>{l ? "No open quantity here" : po.pending > 0 ? "Outside this delivery" : "Settled"}</td>
+                    </tr>
+                  );
                   const id = idOf(l._id); const r = rows[id] || {};
                   const set = (k, v) => setRows((x) => ({ ...x, [id]: { ...x[id], [k]: v } }));
                   const rejBad = !l.inspectionRequired && Number(r.rejected || 0) > Number(r.counted || 0);
                   return (
                     <tr key={id}>
-                      <td data-label="Item"><b className="mono-xs">{l.item?.sku}</b> {l.item?.name}
+                      <td data-label="Item">{number} <b className="mono-xs">{l.item?.sku}</b> {l.item?.name}
                         {l.inspectionRequired && <div><span className="pc-tag pc-tag--warn"><ShieldCheck size={11} /> goes to quality inspection</span></div>}</td>
+                      {cells}
                       <td data-label="On documents" className="num">{fmtNum(l.documentQty)}</td>
-                      <td data-label="Already received" className="num">{fmtNum(l.receivedQty || 0)}</td>
-                      <td data-label="Pending" className="num"><strong>{fmtNum(l.toCount)}</strong></td>
-                      <td data-label="Counted now" className="num"><input className="input pc-num" type="number" min="0" step="any" inputMode="decimal" value={r.counted ?? ""} onChange={(e) => set("counted", e.target.value)} aria-label={`Counted ${l.item?.sku}`} /></td>
+                      <td data-label="Counted here" className="num">{fmtNum(l.receivedQty || 0)}</td>
+                      <td data-label="Left here" className="num"><strong>{fmtNum(l.toCount)}</strong></td>
+                      <td data-label="Counted now" className="num"><input className="input pc-num" type="number" min="0" max={l.toCount} step="any" inputMode="decimal" value={r.counted ?? ""} onChange={(e) => set("counted", e.target.value)} aria-label={`Counted ${l.item?.sku}`} /></td>
                       <td data-label="Rejected" className="num">
                         {l.inspectionRequired ? <span className="muted cr-small">at QC</span>
                           : <input className={`input pc-num${rejBad ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" value={r.rejected ?? ""} onChange={(e) => set("rejected", e.target.value)} aria-label={`Rejected ${l.item?.sku}`} aria-invalid={rejBad || undefined} />}

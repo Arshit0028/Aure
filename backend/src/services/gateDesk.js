@@ -77,7 +77,14 @@ export async function inward({ view = 'ONSITE', search } = {}) {
 export async function openOrders(search) {
   const { openOrdersForGate } = await import('./procurement/receiving.js');
   const rows = await desk(() => openOrdersForGate({ search, limit: 30 }));
-  return rows.map((p) => ({ _id: p._id, number: p.number, supplier: p.supplier?.name || p.supplierName || null, lines: (p.lines || []).map((l) => ({ _id: l._id, item: l.item?.name || l.description || '', pending: l.outstandingQty ?? l.pendingQty ?? l.pending ?? null, uom: l.uom?.code || '' })) }));
+  return rows.map((p) => ({
+    _id: p._id, number: p.number, supplier: p.supplier?.name || p.supplierName || null,
+    lines: p.lines.map((l) => ({
+      _id: l._id, item: [l.item?.sku, l.item?.name || l.description].filter(Boolean).join(' · '),
+      pending: l.outstandingQty, outstandingQty: l.outstandingQty, orderedQty: l.orderedQty,
+      acceptedQty: l.acceptedQty, inProcessQty: l.inProcessQty, uom: l.uom?.code || '',
+    })),
+  }));
 }
 
 export async function vehicleIn({ body = {}, actor }) {
@@ -87,6 +94,11 @@ export async function vehicleIn({ body = {}, actor }) {
     vehicleNumber: String(body.vehicleNumber || '').toUpperCase().replace(/\s+/g, ''), driverName: body.driverName, driverPhone: body.driverPhone,
     supplierInvoiceNo: body.invoiceNo, remarks: body.remarks, lines: body.lines,
   };
+  if (payload.sourceType === 'PURCHASE_ORDER' && payload.lines !== undefined) {
+    if (!Array.isArray(payload.lines) || !payload.lines.length) throw E(400, 'Enter at least one invoice quantity.', 'QTY_INVALID');
+    const { checkGateEntry } = await import('./procurement/receiving.js');
+    await desk(() => checkGateEntry(payload));
+  }
   const g = await desk(() => svc.createGateEntry({ payload, actor }));
   await recordAudit({ action: 'CREATE', module: 'gate', entityType: 'GateEntry', entityId: g._id, entityNumber: g.number, actor, message: `Vehicle ${payload.vehicleNumber} in` }).catch(() => {});
   return inwardView(await desk(() => svc.getGateEntry(g._id)));

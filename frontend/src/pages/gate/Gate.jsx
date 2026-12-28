@@ -1,3 +1,5 @@
+import GateQuantities from "../../components/GateQuantities.jsx";
+import { invoiceLines } from "../../components/receiptLines.js";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { Refused } from "../../auth/RequirePermission.jsx";
@@ -296,7 +298,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
       driverName: "",
       driverPhone: "",
       invoiceNo: "",
-      purchaseOrder: "",
+      purchaseOrder: "", qty: {},
       partyName: "",
       remarks: "",
     });
@@ -324,6 +326,16 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const selectedOrder = orders.find((o) => o._id === form?.purchaseOrder);
+  const recordArrival = () => {
+    const { qty, ...payload } = form;
+    if (payload.sourceType === "PURCHASE_ORDER") {
+      payload.lines = invoiceLines(selectedOrder?.lines, qty);
+      if (!payload.lines.length) throw new Error("Enter at least one invoice quantity.");
+    } else delete payload.purchaseOrder;
+    return api.post("/gate/inward", payload);
   };
 
   const visible = useMemo(() => {
@@ -382,7 +394,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
                 <span>Purchase order *</span>
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(240px, 2fr)", gap: 8 }}>
                   <input className="input" placeholder="Search PO or supplier…" onChange={(e) => findPo(e.target.value)} />
-                  <select className="input" value={form.purchaseOrder} onChange={(e) => setForm({ ...form, purchaseOrder: e.target.value })}>
+                  <select className="input" value={form.purchaseOrder} onChange={(e) => setForm({ ...form, purchaseOrder: e.target.value, qty: {} })}>
                     <option value="">Choose PO…</option>
                     {orders.map((o) => (
                       <option key={o._id} value={o._id}>
@@ -419,6 +431,9 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
               <input className="input" value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Seal no., packages, notes…" />
             </label>
           </div>
+          {form.sourceType === "PURCHASE_ORDER" && selectedOrder && (
+            <GateQuantities lines={selectedOrder.lines} qty={form.qty} onChange={(qty) => setForm({ ...form, qty })} />
+          )}
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setForm(null)}>
               Cancel
@@ -427,7 +442,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
               type="button"
               className="btn btn--primary"
               disabled={busy || !form.vehicleNumber.trim() || (form.sourceType === "PURCHASE_ORDER" && !form.purchaseOrder)}
-              onClick={() => act(() => api.post("/gate/inward", form), "Vehicle logged in — Store notified")}
+              onClick={() => act(recordArrival, "Vehicle logged in — Store notified")}
             >
               <CheckCircle2 size={14} /> {busy ? "Recording…" : "Record vehicle in"}
             </button>
