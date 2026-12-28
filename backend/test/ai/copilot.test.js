@@ -63,5 +63,5 @@ test('team activity accepts an omitted or null department for a plant-wide brief
   assert.ok(!tool.parameters.required?.includes('department'));
   assert.deepEqual(tool.parameters.properties.department.type, ['string', 'null']);
   const denied = await runTool('team_activity', { period: 'aaj', department: null }, userWith('ai.read'));
-  assert.equal(denied.ok, false);
+  assert.match(denied.error, /admin or HR/);
 });
