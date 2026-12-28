@@ -1,4 +1,4 @@
-import { billEvidence } from '../../services/procurement/paymentAmounts.js';
+import { billEvidence, paise, storedPaise } from '../../services/procurement/paymentAmounts.js';
 import { thresholdStock } from '../../services/thresholdStock.js';
 import { withPartySearch } from '../../services/orderSearch.js';
 import { Router } from 'express';
@@ -625,8 +625,14 @@ async function postPayment(pay, user, idempotencyKey, session, expected) {
   pay.bankAccount = bank._id;
   pay.status = 'POSTED';
   await pay.save({ session });
-  const result = await Supplier.updateOne({ _id: pay.supplier, outstanding: { $type: 'number' } },
-    { $inc: { outstanding: -pay.amount } }, { session });
+  // A supplier advance can make the ledger negative. Preserve the sign and settle in paise.
+  const supplier = await Supplier.findById(pay.supplier).select('outstanding').session(session).lean();
+  const before = supplier?.outstanding;
+  if (!Number.isFinite(before)) throw conflict('Missing supplier balance. Nothing was posted.');
+  const after = Math.sign(before) * storedPaise(Math.abs(before)) - paise(pay.amount);
+  if (storedPaise(Math.abs(after) / 100) !== Math.abs(after)) throw conflict('Supplier balance out of range.');
+  const result = await Supplier.updateOne({ _id: pay.supplier, outstanding: before },
+    { $set: { outstanding: after / 100 } }, { session });
   if (result.matchedCount !== 1) throw conflict('Supplier balance could not be updated. Nothing was posted.');
   return { payment: pay, journalEntry: je };
 }

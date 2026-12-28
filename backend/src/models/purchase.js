@@ -540,6 +540,7 @@ export const VendorBill = model(
     /** The total printed on the supplier's invoice, as entered. */
     invoiceTotal: Number,
     amountPaid: money(0),
+    paidAt: Date,
     outstanding: money(0),
     status: docStatusField("DRAFT"),
     approval: approvalStateField(),
