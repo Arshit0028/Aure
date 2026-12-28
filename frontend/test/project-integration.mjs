@@ -28,6 +28,9 @@ try{
  await db.collection('users').insertMany([[manager,'manager'],[approver,'approver'],[firstUser,'first']].map(([uid,n])=>({_id:uid,name:n,email:n+'@example.test',passwordHash:hash,roles:[role],isActive:true})));
  await db.collection('users').insertOne({_id:viewerUser,name:'viewer',email:'viewer@example.test',passwordHash:hash,roles:[viewerRole],isActive:true});
  await db.collection('user_plant_access').insertMany([{user:viewerUser,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:manager,allPlants:true,plants:[national,first],defaultPlant:national,version:1},{user:approver,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:firstUser,allPlants:false,plants:[first],defaultPlant:first,version:1}]);
+ const editor=id();
+ await db.collection('users').insertOne({_id:editor,name:'editor',email:'editor@example.test',passwordHash:hash,roles:[],extraPermissions:['projects.read','projects.update','admin.update'],isActive:true});
+ await db.collection('user_plant_access').insertOne({user:editor,allPlants:false,plants:[national],defaultPlant:national,version:1});
  const hrUser=id(),hrRole=id();
  await db.collection("roles").insertOne({_id:hrRole,code:"HR_MANAGER",name:"HR manager",permissions:["hr.read","hr.update","hr.approve"],isActive:true});
  await db.collection("users").insertOne({_id:hrUser,name:"National HR fixture",email:"hr-fixture@example.test",passwordHash:hash,roles:[hrRole],isActive:true});
@@ -194,6 +197,43 @@ try{
  assert.ok(Array.isArray(createdProject.termsAndConditions)&&createdProject.termsAndConditions.some(t=>t.category==='PAYMENT'));
  await importPage.waitForURL('**/projects/'+createdProject._id);
  console.log('Separated mixed tender, automatic rounded price and master review, T&C filter, and 1-click Create project passed.');
+ // Use a disposable imported tender, never a production project.
+ {
+   const path='/'+createdProject._id;
+   const editorSession=await signIn('editor');
+   const original=(await request(m,'get',path)).project;
+   const update={version:original.version,name:'Corrected National tender'};
+   const deletion={version:original.version,confirmNumber:original.number};
+   for(const who of [viewer,editorSession,f]){
+     await request(who,'patch',path,{data:update},403);
+     await request(who,'delete',path,{data:deletion},403);
+   }
+   assert.equal((await request(editorSession,'get',path)).canAdminProject,false);
+   await request(editorSession,'post',path+'/actions',{data:{action:'HEADER',requestKey:String(id()),awardNo:'blocked'}},403);
+   await request(m,'patch',path,{data:{...update,contractValue:0}},400);
+   await request(m,'patch',path,{data:{...update,awardDate:'2026-12-01',completionDate:'2026-11-30'}},400);
+   await request(m,'delete',path,{data:{...deletion,confirmNumber:'wrong'}},400);
+   await importPage.getByRole('button',{name:'Edit project',exact:true}).click();
+   await importPage.getByLabel('Project name',{exact:true}).fill(update.name);
+   await importPage.getByRole('button',{name:'Save project',exact:true}).click();
+   await importPage.getByRole('heading',{name:update.name,exact:true}).waitFor();
+   const edited=(await request(m,'get',path)).project;
+   assert.equal(edited.name,update.name);
+   assert.equal(edited.contractValue,original.contractValue);
+   assert.deepEqual(edited.points,original.points);
+   await request(m,'patch',path,{data:update},409);
+   await request(m,'delete',path,{data:deletion},409);
+   await importPage.getByRole('button',{name:'Delete project',exact:true}).click();
+   const confirm=importPage.getByRole('button',{name:'Confirm deletion'});
+   assert.ok(await confirm.isDisabled());
+   await importPage.getByLabel('Confirm project number').fill(original.number);
+   await confirm.click();
+   await importPage.waitForURL(web+'/projects');
+   await request(m,'get',path,{},404);
+   assert.equal((await request(m,'get','?q='+original.number)).count,0);
+   await editorSession.c.close();
+   console.log('National admin edit/delete, protected fields, stale requests and plant isolation passed');
+ }
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
  await m.p.getByRole('heading',{name:/BOQ & Pricing · 3 lines/}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
@@ -219,6 +259,7 @@ try{
  // Re-review after creation; same schedule is still blocked with fresh token.
  const nextReview=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(nextReview.newCount,0);await submit({...data,token:nextReview.token},409);
  const base='/'+project._id,point=project.points[0]._id;
+ await request(m,'delete',base,{data:{version:project.version,confirmNumber:project.number}},409);
  const action=(name,data={},expected=200)=>request(m,'post',base+'/actions',{data:{action:name,requestKey:id().toString(),...data}},expected);
  await request(viewer,'get',base,{},404);await action('VIEWER',{viewer:String(viewerUser)});
  const visibleProject=await request(viewer,'get',base);assert.equal(visibleProject.viewer,true);assert.equal(visibleProject.project.sourceReview,undefined);assert.equal(visibleProject.purchaseOrders,undefined);

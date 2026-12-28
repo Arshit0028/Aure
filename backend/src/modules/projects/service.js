@@ -340,6 +340,59 @@ export function computeProjectFinancials(p,purchaseOrders,vendorCash,{linkedBill
     modeCounts,pointFinancials,
   };
 }
+const isProjectAdmin = actor => actor?.roles?.some(role =>
+  role?.code === 'ADMIN' && role.isActive !== false) === true;
+function requireProjectAdmin(actor) {
+  if (!isProjectAdmin(actor)) throw forbidden('Only an administrator can edit or delete a project.');
+}
+
+export async function manageProject({plant,id,actor,body,session,remove=false}) {
+  requireProjectAdmin(actor);
+  const p = await project(id,plant,session);
+  if (p.status === 'CLOSED') throw conflict('Closed projects are locked.');
+  if (body?.version !== p.version) throw conflict('Project changed. Refresh and review before continuing.');
+  const contractOpen = ['TENDERING','AWARDED'].includes(p.status);
+  let message;
+  if (remove) {
+    if (body.confirmNumber !== p.number) throw badRequest('Confirm the exact project number.');
+    if (p.salesOrder || [p.cashIn,p.cashOut,p.totalExpense,p.totalMaterial,p.totalBilled].some(Boolean)
+        || p.points.some(x=>x.executed || x.billed || x.materials.some(m=>m.issued))
+        || await M('PurchaseOrder').exists({plant,nationalProject:p._id}).session(session)
+        || await Event.exists({plant,project:p._id,$or:[
+          {status:'PENDING'}, {accountingRef:{$ne:null}},
+          {kind:{$in:['ISSUE','EXECUTION','RA_BILL','EXPENSE','PAYMENT']},status:'POSTED'}
+        ]}).session(session)) {
+      throw conflict('This project has linked orders, pending approvals or recorded transactions. Keep it for reconciliation.');
+    }
+    p.deletedAt = new Date();
+    p.deletedBy = actor._id;
+    p.isActive = false;
+    // Release both unique keys for a corrected re-import without losing the originals.
+    p.archivedKeys = {contractKey:p.contractKey,sourceSelectionKey:p.sourceSelectionKey};
+    p.contractKey = p.sourceSelectionKey = 'deleted:'+p._id;
+    message = 'Deleted project '+p.name+' from the National portal. Source files retained.';
+  } else {
+    const limits = {name:200,site:300};
+    if (contractOpen) Object.assign(limits,{clientName:200,tenderNo:120,awardNo:120,poNo:120,schedule:100,awardDate:10,completionDate:10});
+    const fields = Object.keys(body).filter(k=>k!=='version');
+    if (!fields.length || fields.some(k=>!Object.hasOwn(limits,k) || typeof body[k]!=='string'))
+      throw badRequest('Choose only editable project fields.');
+    for (const key of fields) {
+      p[key] = key.endsWith('Date') ? date(body[key],key)
+        : text(body[key],key,limits[key],['name','clientName'].includes(key));
+    }
+    if (!p.tenderNo && !p.awardNo && !p.poNo) throw badRequest('Enter a tender, award or PO reference.');
+    if (p.awardDate && p.completionDate < p.awardDate) throw badRequest('Completion cannot precede award.');
+    if (contractOpen) p.contractKey = digest([identity(p.clientName),identity(p.awardNo||p.poNo||p.tenderNo),identity(p.schedule)]);
+    message = 'Edited project fields: '+fields.join(', ');
+  }
+  p.updatedBy = actor._id;
+  p.version++;
+  await p.save({session});
+  await audit(p,actor,remove?'DELETE':'UPDATE',message,session);
+  return {_id:p._id,number:p.number,version:p.version,deleted:remove};
+}
+
 export async function listProjects(plant,query,actor){
   const page=Math.max(1,Math.min(10000,Math.floor(Number(query.page)||1))),limit=Math.min(100,Math.max(1,Math.floor(Number(query.limit)||30)));
   const condition={plant,...(!internal(actor)?{viewers:actor._id}:{})};
@@ -442,7 +495,7 @@ export async function detail(plant,id,actor,{page=1}={}){
     const st=poBillingMap.get(String(o._id))||{billedGrandPaise:0,paidPaise:0,billCount:0};
     return {...o,billedGrandPaise:st.billedGrandPaise,paidPaise:st.paidPaise,billCount:st.billCount};
   });
-  return {project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
+  return {canAdminProject:isProjectAdmin(actor),project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
@@ -500,6 +553,7 @@ export async function downloadDocument({plant,id,docId,actor}){
 export async function actionProject({plant,id,body,actor,session}){
   const p=await project(id,plant,session);
   const action=text(body.action,'Action',30),key=text(body.requestKey,'Request key',100);
+  if(action==='HEADER') requireProjectAdmin(actor);
   const fingerprint=digest(body),prior=await Event.findOne({plant,project:p._id,requestKey:key}).session(session).lean();
   if(prior){if(prior.data?.fingerprint!==fingerprint)throw conflict('Request key was already used for different data.');return prior;}
   if(p.status==='CLOSED')throw conflict('Closed project is locked.');

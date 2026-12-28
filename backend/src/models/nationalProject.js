@@ -31,6 +31,8 @@ const termClause=new Schema({
   annexure:String,
 },{_id:false});
 const projectSchema=makeSchema({
+  deletedAt:Date, deletedBy:oid('User',false),
+  archivedKeys:{contractKey:String,sourceSelectionKey:String},
   plant:oid('Plant'),number:{type:String,required:true},contractKey:{type:String,required:true},name:{type:String,required:true},
   clientName:{type:String,required:true},tenderNo:String,awardNo:String,poNo:String,schedule:String,site:String,awardDate:Date,completionDate:Date,
   salesOrder:oid('SalesOrder',false),manager:oid('User'),viewers:[oid('User',false)],status:{type:String,enum:STATUSES,default:'TENDERING'},
@@ -40,6 +42,10 @@ const projectSchema=makeSchema({
   termsAndConditions:{type:[termClause],default:[]},
   totalBilled:{...cents(false),default:0},totalDiscount:{...cents(false),default:0},totalExpense:{...cents(false),default:0},totalMaterial:{...cents(false),default:0},cashOut:{...cents(false),default:0},cashIn:{...cents(false),default:0},
   approvalMatrix:{revisionApprover:oid('User',false),excessApprover:oid('User',false),expenseApprover:oid('User',false),finalApprover:oid('User',false),expenseLimit:{...cents(false),default:0},approvers:[oid('User',false)]},closedAt:Date,closedBy:oid('User',false)
+});
+// Keep deleted projects out of cards, lookups, detail, reports and reminders.
+projectSchema.pre(/^find|^countDocuments$/, function () {
+  this.where({ deletedAt: null });
 });
 projectSchema.index({plant:1,contractKey:1},{unique:true});
 projectSchema.index({plant:1,number:1},{unique:true});

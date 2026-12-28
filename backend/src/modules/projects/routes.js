@@ -16,7 +16,7 @@ import { inspectPackage } from './tenderPackage.js';
 import { reviewMasters } from './import.js';
 import { digest, extendedPaise, MAX_PROJECT_FILE_BYTES } from './policy.js';
 import { accountingHandoff } from './accounting.js';
-import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent,stageLargeAttachments,dropLargeAttachments } from './service.js';
+import { manageProject,createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent,stageLargeAttachments,dropLargeAttachments } from './service.js';
 import { sourceManifest } from './tenderPackage.js';
 import { suggestRawMaterials, applyProjectMaterialPlans } from './aiMaterials.js';
 import { emitProjectHandoverAsync, sendProjectStatusEmail, getNationalTrail } from './automation.js';
@@ -79,6 +79,13 @@ r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  }else throw badRequest('Unknown lookup.');
  ok(res,rows);
 }));
+const manage = remove => asyncHandler(async (req,res) => {
+  const result = await tx(session => manageProject({plant:req.nationalPlant._id,id:req.params.id,
+    body:req.body,actor:req.user,session,remove}));
+  ok(res,result);
+});
+r.patch('/:id',read,manage(false));
+r.delete('/:id',read,manage(true));
 r.get('/:id',read,asyncHandler(async(req,res)=>ok(res,await detail(req.nationalPlant._id,req.params.id,req.user,{page:Math.max(1,Math.min(10000,Math.floor(Number(req.query.page)||1)))}))));
 r.get('/:id/trail',read,asyncHandler(async(req,res)=>{
   if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
