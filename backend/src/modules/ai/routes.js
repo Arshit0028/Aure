@@ -51,7 +51,7 @@ router.post('/ask', requirePermission('ai.read'), asyncHandler(async (req, res) 
   const scope = await currentPlantScope();
   const plant = scope?.ids?.length === 1
     ? await Plant.findById(scope.ids[0]).select('code name').lean() : null;
-  const result = await runCopilot({ question, user: req.user, history, format: req.body?.format,
+  const result = await runCopilot({ question, user: req.user, history, format: req.body?.format, language: req.body?.language,
     workspace: plant ? { code: plant.code, name: plant.name } : null });
   if (!String(result.answer || '').trim()) {
     result.answer = 'I could not generate an answer. Please retry or ask about one record at a time.';
