@@ -163,13 +163,13 @@ export async function openOrdersForGate({ supplier, search, purchaseOrder, limit
     if (!p.lines.some((l) => l.receivable > 0)) continue;
     out.push({
       _id: po._id, number: po.number, supplier: po.supplier, warehouse: po.warehouse, expectedDate: po.expectedDate, receiptState: p.receiptState,
-      lines: p.lines.filter((l) => l.receivable > 0).map((l) => {
+      lines: p.lines.map((l) => {
         const raw = po.lines.find((x) => S(x._id) === S(l._id));
         return {
           _id: l._id, item: raw?.item, uom: raw?.uom, description: raw?.description,
           quantity: l.ordered, orderedQty: l.ordered, acceptedQty: l.accepted, inProcessQty: l.inProcess,
           shortClosedQty: l.shortClosed, pendingQty: l.pending,
-          outstandingQty: l.receivable, // the gate form pre-fills this
+          outstandingQty: l.receivable,
           inspectionRequired: needsInspection(raw?.item),
         };
       }),

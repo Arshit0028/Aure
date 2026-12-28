@@ -122,9 +122,12 @@ export async function gateEntryForGrn(number) {
     ...gate,
     reopenableQty: r3(reopen.reopenableQty),
     poReceivableTotal,
+    // Include the full PO for context, without prices or synthetic gate line IDs.
+    poLines: position?.lines.map(({ _id, sku, description, ordered, accepted, pending, inProcess }) =>
+      ({ _id, sku, description, ordered, accepted, pending, inProcess })) || [],
     lines: (gate.lines || []).map((l) => {
       const rInfo = reopenByLine.get(S(l._id));
-      const toCount = gate.gateStatus === 'CLOSED'
+      const toCount = ['CLOSED', 'TURNED_AWAY'].includes(gate.gateStatus)
         ? 0
         : r3(Math.max(0, Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)));
       return {

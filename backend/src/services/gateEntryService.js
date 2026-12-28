@@ -114,7 +114,10 @@ export async function createGateEntry({ payload = {}, actor }) {
        but when lines are explicitly provided (e.g. a partial vehicle bringing only some PO
        items), NEVER pull in omitted PO lines — otherwise those omitted lines get falsely
        reserved "at gate" and disappear from subsequent gate entries. */
-    const hasExplicitLines = Array.isArray(payload.lines) && payload.lines.length > 0;
+    if (Array.isArray(payload.lines) && !payload.lines.length) {
+      throw badRequest("Enter an invoice quantity for at least one PO line.");
+    }
+    const hasExplicitLines = Array.isArray(payload.lines);
     const declared = new Map(
       (payload.lines || []).map((l) => [
         String(l.purchaseOrderLine || l.item),

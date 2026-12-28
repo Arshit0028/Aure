@@ -1,3 +1,5 @@
+import GateQuantities from "../../components/GateQuantities.jsx";
+import { invoiceLines } from "../../components/receiptLines.js";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -153,19 +155,9 @@ export default function GateEntryList() {
     if (creating) reloadOpenOrders({ fresh: true });
   }, [creating]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* Pre-fill the declared quantities from the order's outstanding lines the
-     moment an order is picked — the gate is copying an invoice, not composing
-     a document, and an empty grid invites them to skip it. */
   useEffect(() => {
-    if (!selectedPo) return;
-    setForm((f) => ({
-      ...f,
-      warehouse: f.warehouse || selectedPo.warehouse || "",
-      qty: Object.fromEntries(
-        selectedPo.lines.map((l) => [l._id, String(l.outstandingQty)]),
-      ),
-    }));
-  }, [form.purchaseOrder, selectedPo]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (selectedPo) setForm((f) => ({ ...f, warehouse: f.warehouse || selectedPo.warehouse || "" }));
+  }, [selectedPo]);
 
   const run = async (fn, message) => {
     setBusy(true);
@@ -197,12 +189,8 @@ export default function GateEntryList() {
       if (!form.vehicleNumber.trim())
         throw new Error("Record the vehicle number");
 
-      const lines = (selectedPo?.lines || [])
-        .map((l) => ({
-          purchaseOrderLine: l._id,
-          documentQty: Number(form.qty[l._id] || 0),
-        }))
-        .filter((l) => l.documentQty > 0);
+      const lines = invoiceLines(selectedPo?.lines, form.qty);
+      if (!lines.length) throw new Error("Enter an invoice quantity for at least one PO line.");
 
       const { data } = await post(
         "/store/gate-entries",
@@ -603,11 +591,11 @@ export default function GateEntryList() {
           <Select
             value={form.purchaseOrder}
             onChange={(e) =>
-              setForm({ ...form, purchaseOrder: e.target.value })
+              setForm({ ...form, purchaseOrder: e.target.value, qty: {} })
             }
             options={(openOrders || []).map((p) => ({
               value: p._id,
-              label: `${p.number} — ${p.supplier?.name || ""} (${p.lines.length} line${p.lines.length === 1 ? "" : "s"} due)`,
+              label: `${p.number} — ${p.supplier?.name || ""} (${p.lines.length} line${p.lines.length === 1 ? "" : "s"} on PO)`,
             }))}
           />
         </Field>
@@ -688,53 +676,7 @@ export default function GateEntryList() {
         </Field>
 
         {selectedPo && (
-          <>
-            <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
-              What the invoice says
-            </div>
-            <p className="hint" style={{ marginTop: 0 }}>
-              Copy the figures from the supplier's document, even where they
-              differ from the order. The store counts later; the difference
-              between the two is the discrepancy.
-            </p>
-            <table className="grid-table">
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th className="right">Still due on PO</th>
-                  <th className="right">Invoice qty</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectedPo.lines.map((l) => (
-                  <tr key={l._id}>
-                    <td>
-                      <ItemCell item={l.item} />
-                    </td>
-                    <td className="right cell-num muted">
-                      {fmtNum(l.outstandingQty)} {l.uom?.code || ""}
-                    </td>
-                    <td className="right">
-                      <input
-                        className="input num-input"
-                        style={{ width: 100, height: 28 }}
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={form.qty[l._id] ?? ""}
-                        onChange={(e) =>
-                          setForm((f) => ({
-                            ...f,
-                            qty: { ...f.qty, [l._id]: e.target.value },
-                          }))
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </>
+          <GateQuantities lines={selectedPo.lines} qty={form.qty} onChange={(qty) => setForm({ ...form, qty })} />
         )}
 
         <Field label="Remarks">
