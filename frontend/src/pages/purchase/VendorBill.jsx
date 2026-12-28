@@ -314,6 +314,25 @@ function NewBill() {
   );
 }
 
+function PostedPayments({ id, files }) {
+  const { data, loading, error, reload } = useResource(`/purchase/bills/${id}/payments`, undefined, { live: ["SupplierPayment"] });
+  return <Panel title="Posted payments against this bill">
+    {error ? <button className="btn" onClick={reload}>Retry payment history</button>
+      : loading ? <TableSkeleton rows={2} cols={4} />
+      : !data?.length ? <p>No posted payments found.</p>
+      : <div className="table-wrap"><table className="grid-table">
+        <thead><tr><th>Date</th><th>Payment</th><th>Mode / reference</th><th>Evidence on bill</th><th className="num">Applied</th></tr></thead>
+        <tbody>{data.map(payment => <tr key={payment._id}>
+          <td>{fmtDate(payment.date)}</td>
+          <td><Link to={`/accounts/supplier-payments/${payment._id}`}>{payment.number}</Link></td>
+          <td>{payment.mode} {payment.referenceNo}</td>
+          <td>{payment.attachments?.map(file => files?.find(f => f._id === file)?.originalName || "Check attachments").join(", ") || "—"}</td>
+          <td className="num">{fmtMoney(payment.amount)}</td>
+        </tr>)}</tbody>
+      </table></div>}
+  </Panel>;
+}
+
 function BillDetail({ id }) {
   const toast = useToast();
   const { can } = useAuth();
@@ -388,7 +407,7 @@ function BillDetail({ id }) {
           {bill.status === "DRAFT" && can("purchase.create") && <button className="btn btn--ghost" disabled={busy || m.status === "EXCEPTION"} title={m.status === "EXCEPTION" ? "Clear the match exceptions first — accounts accepts the difference, or cancel the bill" : undefined} onClick={() => act(() => post(`/purchase/bills/${id}/submit`, {}, { silent: true }), "Submitted — approval runs where a policy applies")}>Submit for approval</button>}
           {cancellable && mayBillEdit && <button className="btn btn-danger" onClick={() => setAsk("cancel")}><XCircle size={14} /> Cancel bill</button>}
           {mayPost && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/purchase/bills/${id}/post`, {}, { silent: true }), `${bill.number} posted — payable recorded`)}><BookCheck size={14} /> Post</button>}
-          {["POSTED"].includes(bill.status) && can("accounts.create") && <Link className="btn btn-signal" to={`/accounts/supplier-payments/new?supplier=${idOf(bill.supplier)}&bill=${id}`}><Banknote size={14} /> Pay</Link>}
+          {bill.status === "POSTED" && bill.outstanding > 0 && can("accounts.create", "accounts.post") && <Link className="btn btn-signal" to={`/accounts/supplier-payments/new?supplier=${idOf(bill.supplier)}&bill=${id}`}><Banknote size={14} /> Record part or full payment</Link>}
         </div>} />
       {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
 
@@ -420,7 +439,7 @@ function BillDetail({ id }) {
           <div className="pc-kpi"><div className="pc-kpi__label">Rate variance vs PO</div><div className="pc-kpi__value" style={{ color: priceVariance > 0 ? "var(--alert, #dc2626)" : "var(--ok, #16a34a)" }}>{priceVariance > 0 ? "+" : ""}{fmtMoney(priceVariance)}</div></div>
         )}
         <div className="pc-kpi"><div className="pc-kpi__label">Paid</div><div className="pc-kpi__value">{fmtMoney(bill.amountPaid)}</div></div>
-        <div className="pc-kpi is-liability"><div className="pc-kpi__label">Outstanding</div><div className="pc-kpi__value">{fmtMoney(bill.outstanding)}</div></div>
+        <div className="pc-kpi is-liability"><div className="pc-kpi__label">Remaining payable</div><div className="pc-kpi__value">{fmtMoney(bill.outstanding)}</div></div>
       </div>
 
       {["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(bill.status) && mayBillEdit && <Accounts id={id} busy={busy} act={act} />}
@@ -459,6 +478,7 @@ function BillDetail({ id }) {
         </div>
       </Panel>
 
+      {can("accounts.read") && ["POSTED", "CLOSED"].includes(bill.status) && <PostedPayments id={id} files={files} />}
       <Panel
         title={`Payment & invoice evidence${files?.length ? ` · ${files.length}` : ""}`}
         actions={bill.supplier && can("accounts.read") ? (
