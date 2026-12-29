@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { nextNumber } from '../../services/numberSeries.js';
 import { recordAudit } from '../../services/audit.js';
-import { digest, identity, MAX_POINTS, text } from './policy.js';
+import { digest, identity, MAX_POINTS, text, unit as normalizeUnit } from './policy.js';
 
 const M = name => mongoose.model(name);
 const key = (point, item) => String(point) + '/' + String(item);
@@ -11,7 +11,8 @@ const id = value => {
   return value.toLowerCase();
 };
 const stockable = new Set(['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET']);
-const stages = new Set(['AWARDED','IN_PROGRESS','TESTING']);
+export const OPEN_REQUISITION_STAGES = new Set(['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED']);
+const stages = OPEN_REQUISITION_STAGES;
 
 export function allowedPoints(project, actor) {
   if (!actor?._id) return [];
@@ -220,8 +221,10 @@ async function boqLineMaterials(project, points, session, precomputedTotals = nu
   const byId = new Map(items.map(m => [String(m._id), m]));
   for (const row of rows) {
     const item = byId.get(row.item);
-    const validType = item && (row.kind === 'WORK' ? item.type === 'SERVICE' : stockable.has(item.type));
-    if (!validType || !item?.uom?.code || item.uom.isActive === false || identity(item.uom.code) !== identity(row.uom)) {
+    const validType = Boolean(item && (item.type === 'SERVICE' || stockable.has(item.type)));
+    const uomMatches = Boolean(item?.uom?.code && item.uom.isActive !== false &&
+      (identity(item.uom.code) === identity(row.uom) || normalizeUnit(item.uom.code) === normalizeUnit(row.uom)));
+    if (!validType || !uomMatches) {
       row.blocked = 'Check active item and unit in Item Master';
       continue;
     }
@@ -354,7 +357,7 @@ export async function projectRequisitions({ plant, projectId, actor, body, sessi
     if (existing.boqFingerprint !== fingerprint) throw conflict('That submission reference is already in use.');
     return { _id: existing._id, number: existing.number, status: existing.status, replayed: true };
   }
-  if (!stages.has(project.status)) throw conflict('Request materials after award and before project completion.');
+  if (!stages.has(project.status)) throw conflict('Closed projects cannot raise new purchase requisitions.');
   if (project.version !== body.version || project.revision !== body.revision)
     throw conflict('The project has changed. Refresh the available quantities and try again.');
 
@@ -426,7 +429,7 @@ export function orderOrigin(requests, lines) {
 }
 
 export async function validateOrderPlan(project, origin, session) {
-  if (!stages.has(project.status)) throw conflict('The project is no longer open for material orders.');
+  if (!stages.has(project.status)) throw conflict('Closed projects cannot receive new purchase orders.');
   const ids = new Set(origin.selected.map(a => String(a.source.projectPoint)));
   const scopedPoints = project.points.filter(p => ids.has(String(p._id)));
   const totals = await coverage(project, scopedPoints, session);
