@@ -236,7 +236,7 @@ export const productionFloor = Router();
     const floorsIMaySee = visibleFloors.map(f=>f.key).filter(k=>!mine || mine.includes(k));
     const onFloors = (keys) => (keys.length === 0 ? { _id: null } : keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
 
-    const blocked = (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null })
+    const blocked = (await OrderLifecycle.find({ enforced: { $ne: false }, 'productionHandover.at': null })
       .select('salesOrder').lean()).map(l => l.salesOrder);
     const started = { $or: [{ status: { $in: ON_FLOOR } }, { productionStage: { $in: BUILT_OR_BUILDING } }] };
     /* $nin also matches a work order with no sales order at all, which is what we want. */

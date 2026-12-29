@@ -16,7 +16,8 @@ test('HT floor includes confirmed pending Design jobs as view-only, preserving a
   const order = { _id: id(), confirmedAt: new Date(), status: 'CONFIRMED', lines: Array.from({length:6}, (_,i) => ({
     _id:id(), panel:{title:(i<4?'33':'11')+' kV VCB'}
   })) };
-  const rows = order.lines.map((line,i) => ({ _id:id(), salesOrder:order._id, salesOrderLine:line._id,
+  const customer = String(id());
+  const rows = order.lines.map((line,i) => ({ _id:id(), customer, salesOrder:order._id, salesOrderLine:line._id,
     salesOrderNumber:'SO/2026/00010', quantity:i?1:2, item:item._id, status:'DRAFT', productionStage:'ORDER_RECEIVED' }));
   const query = data => ({ select(){return this}, populate(){return this}, setOptions(){return this},
     sort(){return this}, skip(){return this}, limit(){return this}, lean: async()=>data });
@@ -28,9 +29,9 @@ test('HT floor includes confirmed pending Design jobs as view-only, preserving a
   t.mock.method(WorkOrder,'countDocuments',async f=>rows.filter(sift(f)).length);
   t.mock.method(WorkOrder,'find',f=>query(rows.filter(sift(f)).map(r=>({...r,item}))));
   const handler = productionFloor.stack.find(l=>l.route?.path==='/work-orders').route.stack.at(-1).handle;
-  const get = async (includeDesign, floor='HT_PANEL') => {
+  const get = async (includeDesign, floor='HT_PANEL', filters={}) => {
     let result;
-    await handler({user:{shopfloors:['HT_PANEL']},query:{floor,includeDesign,search:'SO/2026/0010'}},
+    await handler({user:{shopfloors:['HT_PANEL']},query:{floor,includeDesign,...filters,search:'SO/2026/0010'}},
       {json:r=>{result=r}},e=>{throw e});
     return result;
   };
@@ -41,6 +42,10 @@ test('HT floor includes confirmed pending Design jobs as view-only, preserving a
   assert.equal(data.filter(w=>w.productWarning).length,2);
   assert.ok(data.every(w=>w.withDesign && !w.planningAvailable && w.shopfloor==='HT_PANEL'));
   await assert.rejects(get('1','LT_PANEL'),e=>e.status===403);
+  const selected = await get('1', 'HT_PANEL', { customer, product: String(item._id) });
+  assert.equal(selected.meta.total, 6);
+  assert.equal((await get('1', 'HT_PANEL', { customer: String(id()) })).meta.total, 0);
+  assert.equal((await get('1', 'HT_PANEL', { customer, product: String(id()) })).data.length, 0);
   order.confirmedAt=null;
   assert.equal((await get('1')).data.length,0);
 });

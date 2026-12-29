@@ -3,7 +3,7 @@ export const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLO
 export const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
 
 export function awaitingHandover(wo, lifecycle) {
-  return Boolean(wo.salesOrder && lifecycle?.enforced && !lifecycle.productionHandover?.at
+  return Boolean(wo.salesOrder && lifecycle && lifecycle.enforced !== false && !lifecycle.productionHandover?.at
     && !ON_FLOOR.includes(wo.status) && !BUILT_OR_BUILDING.includes(wo.productionStage));
 }
 

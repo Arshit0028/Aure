@@ -11,6 +11,7 @@ const pending = { enforced: true };
 const wo = { salesOrder: order, status: 'DRAFT', productionStage: 'ORDER_RECEIVED' };
 
 test('pending jobs lock and reopening engineering restores the lock', () => {
+  assert.equal(awaitingHandover(wo, { salesOrder: order }), true);
   const lc = { ...pending, productionHandover: {} };
   assert.equal(awaitingHandover(wo, lc), true);
   lc.productionHandover.at = new Date();
