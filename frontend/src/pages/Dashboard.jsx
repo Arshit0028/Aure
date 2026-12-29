@@ -66,31 +66,31 @@ const STAGES = [
   {
     key: "AWAITING_PRODUCTION",
     label: "Awaiting production",
-    to: "/workflow",
+    to: "/production/work-orders",
     tone: "info",
   },
   {
     key: "ENGINEERING",
     label: "In engineering",
-    to: "/workflow/work-orders?stage=ENGINEERING",
+    to: "/production/work-orders",
     tone: "warn",
   },
   {
     key: "MATERIAL_CHECK",
     label: "Material check",
-    to: "/workflow/work-orders?stage=MATERIAL_CHECK",
+    to: "/production/work-orders",
     tone: "info",
   },
   {
     key: "MATERIAL_SHORTAGE",
     label: "Short of material",
-    to: "/workflow/work-orders?stage=MATERIAL_SHORTAGE",
+    to: "/production/work-orders",
     tone: "bad",
   },
   {
     key: "IN_PRODUCTION",
     label: "In production",
-    to: "/workflow/work-orders?stage=IN_PRODUCTION",
+    to: "/production/work-orders",
     tone: "good",
   },
 ];
@@ -111,8 +111,8 @@ function ChainStrip({ workOrders, orders }) {
     <Panel
       title="Order to purchase"
       actions={
-        <Link className="btn btn-sm btn-ghost" to="/workflow">
-          Open the board <ArrowRight size={12} />
+        <Link className="btn btn-sm btn-ghost" to="/production/work-orders">
+          Open production desk <ArrowRight size={12} />
         </Link>
       }
     >
@@ -174,7 +174,7 @@ function NeedsAttention({ workOrders, requisitions, kpis }) {
         )}
         {short.length > 0 && (
           <Link
-            to="/workflow/work-orders?stage=MATERIAL_SHORTAGE"
+            to="/production/work-orders"
             className="s-nudge s-nudge--bad"
             style={{ display: "block", textDecoration: "none" }}
           >

@@ -3,7 +3,7 @@ export const MODULE_READ = Object.freeze({
  overview:[], projects:["projects.read"],
  equipment:["projects.read","sales.read","production.read"],
  sop:["projects.read","production.read","sales.read","accounts.read","inventory.read","quality.read","dispatch.read"],
- workflow:['production.read','inventory.read'], sales:['sales.read'],
+ sales:['sales.read'],
  hr:['hr.read'], costing:['design.read','costing.read'], purchase:['purchase.read'],
  store:['inventory.read'], production:['production.read'], quality:['quality.read'],
  upkeep:['maintenance.read'], dispatch:['dispatch.read'], finance:['accounts.read'],

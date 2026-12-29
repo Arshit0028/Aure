@@ -105,6 +105,18 @@ export default function WorkOrderDetail() {
   if (woError) return <Panel title="Work order unavailable"><p role="alert">{woError.message || "The work order could not be loaded."}</p><button type="button" className="btn" onClick={reload}>Try again</button> <Link className="btn" to="/production/work-orders">Back to work orders</Link></Panel>;
   if (loading || !wo) return <Skeleton height={320} />;
 
+  if (wo.withDesign) return <>
+    <PageHeader eyebrow="Awaiting Design · View only" title={wo.number} subtitle={wo.salesOrderNumber}
+      actions={<Link className="btn" to="/production/work-orders">Back to work desk</Link>} />
+    <Panel title={wo.item?.name || "Order details"}>
+      <p>{wo.item?.sku} · Quantity {fmtNum(wo.quantity, 6)}{wo.requiredBy && ` · Due ${fmtDate(wo.requiredBy)}`}</p>
+      {wo.customerPoNumber && <p>Customer PO {wo.customerPoNumber}</p>}
+      <p>Design is preparing this order. Planning and production actions unlock after handover.</p>
+      <button type="button" className="btn" onClick={reload}>Refresh status</button>
+    </Panel>
+    {can("production.read") && <ApprovedOrderDocuments workOrderId={id} />}
+  </>;
+
   const refreshAll = () => Promise.all([reload(), reloadAvailability(), reloadIssues(), reloadEntries(), reloadFlow(), reloadBom()]);
 
   const release = async () => {

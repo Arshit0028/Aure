@@ -1,3 +1,4 @@
+import QueueFilter from "./QueueFilter.jsx";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert, Factory, ArrowRight, RefreshCw, LayoutGrid, List, Calendar } from "lucide-react";
@@ -18,9 +19,7 @@ import "../../styles/easy-workspace.css";
 
 /**
  * Production's work orders, by shop floor: HT Panel | LT Panel | Transformer | Medical Equipment |
- * Other (GET /api/production/floor/work-orders). A sales order's work orders appear here once Design
- * has handed the order over; each person sees the floors assigned to them on Setup › Access.
- * Cards open the work order, where material, AI BOM/design upload, production entries, WIP and completion are booked.
+ * Confirmed sales jobs are visible before handover. The server owns write access.
  */
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
@@ -35,18 +34,29 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const [sp, setSp] = useSearchParams();
   const floor = sp.get("floor") || "";
   const status = sp.get("status") || "open";
+  const customer = sp.get("customer") || "";
+  const product = sp.get("product") || "";
+  const waiting = sp.get("view") === "incoming";
   const search = sp.get("search") || "";
   /* The queue is read a screenful at a time: the floor tabs above still count every work order,
      so switching floor or searching shows the same totals it always did. */
   const PAGE = 25;
   const [offset, setOffset] = useState(0);
-  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { includeDesign: 1, floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
+  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { includeDesign: 1, options: 1, customer: customer || undefined, product: product || undefined, view: waiting ? "waiting" : undefined, floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
   const rows = data || [];
   const { busy, run } = useRunner(reload);
-  const canPlan = w => can("production.create") && Boolean(w.salesOrder && w.planningAvailable) && eligibleForSharedPlan(w);
+  const canPlan = w => !w.withDesign && can("production.create") && Boolean(w.salesOrder && w.planningAvailable) && eligibleForSharedPlan(w);
   const activePlan = planning && rows.find(w => String(w._id) === String(planning) && canPlan(w));
   const total = meta?.total ?? rows.length;
-  const set = (k, v) => { setSp((prev) => { const n = new URLSearchParams(prev); if (v) n.set(k, v); else n.delete(k); return n; }, { replace: true }); setOffset(0); };
+  function set(key, value) {
+    const next = new URLSearchParams(sp);
+    if (key === "customer" && value !== customer) next.delete("product");
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSp(next, { replace: true });
+    setOffset(0);
+    setPlanning(null);
+  }
   const [draftSearch, setDraftSearch] = useState(search);
   useEffect(() => setDraftSearch(search), [search]);
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
@@ -57,8 +67,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   return (
     <>
       {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
-        subtitle="Work orders Design has handed over, by shop floor. Open one to upload BOM/design, issue material, book production, track WIP and complete it for Quality."
-        actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
+        subtitle="View incoming jobs and plan work after Design handover." />}
       <section className="easy-surface">
         <div className="easy-heading">
           <div><h2>{scope || "Work orders"}</h2><p>{scope ? `${total} matching work orders` : error ? "Could not verify your work queue" : "Checking your access and loading jobs"}{scope && meta?.waitingOnDesign ? ` · ${meta.waitingOnDesign} still with Design across your authorized floors` : ""}</p></div>
@@ -84,8 +93,17 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
             {search && <button className="btn btn--ghost" type="button" onClick={() => { setDraftSearch(""); set("search", ""); }}>Clear</button>}
           </form>
         </div>
+        <div className="queue-choices">
+          <QueueFilter label="Customer" placeholder="Search customer name or code" value={customer}
+            options={meta?.choices?.customers} disabled={!scope} onChange={id => set("customer", id)} />
+          <QueueFilter key={customer} label="Product" placeholder={customer ? "Search this customer’s products" : "Search product name or SKU"}
+            value={product} options={meta?.choices?.products} disabled={!scope} onChange={id => set("product", id)} />
+        </div>
+        <label style={{ display: "inline-flex", gap: 8, marginTop: 12 }}>
+          <input type="checkbox" checked={waiting} onChange={event => set("view", event.target.checked ? "incoming" : "")} />
+          Awaiting Design only
+        </label>
       </section>
-      {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
       {scope && assigned && meta.floors.length === 0 &&
         <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
       <div className="prod-queue-bar">
@@ -117,12 +135,12 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       <Panel padded={false}>
         {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
           : (loading || refreshing) ? <TableSkeleton rows={4} cols={6} />
-            : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Check the selected floor and order number." : "Nothing here."} />
+            : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "No matching jobs. Try clearing a filter or changing the shop floor." : "Nothing here."} />
               : viewMode === "cards" ? (
                 <div className="prod-card-grid">
                   {rows.map((w) => {
                     const needsPlan = canPlan(w) && (!w.plannedStart || !w.plannedEnd);
-                    const act = w.withDesign ? { stage: "Awaiting Design", action: "View work order", detail: "Design handover required before planning" } : productionAction(w);
+                    const act = w.withDesign ? { stage: "Awaiting Design", action: "View work order", detail: "View only until Design handover" } : productionAction(w);
                     const builtPct = Number(w.quantity) > 0 ? Math.min(100, Math.round((Number(w.producedQty || 0) / Number(w.quantity)) * 100)) : 0;
                     return (
                       <article
@@ -202,7 +220,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                         <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                         <td data-label="Floor">{w.shopfloorLabel}</td>
                         <td data-label="Built" className="num">{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</td>
-                        <td data-label="Stage">{w.productWarning && <div role="alert">{w.productWarning}</div>}<b>{w.withDesign ? "Awaiting Design" : canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Awaiting planning" : productionAction(w).stage}</b><div className="o2c-muted o2c-small">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Set the production schedule" : w.withDesign ? "Design handover required before planning" : productionAction(w).detail}</div></td>
+                        <td data-label="Stage">{w.productWarning && <div role="alert">{w.productWarning}</div>}<b>{w.withDesign ? "Awaiting Design" : canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Awaiting planning" : productionAction(w).stage}</b><div className="o2c-muted o2c-small">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Set the production schedule" : w.withDesign ? "View only until Design handover" : productionAction(w).detail}</div></td>
                         <td data-label="Plan" className="o2c-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}{w.requiredBy ? <div className="o2c-muted">due {fmtDate(w.requiredBy)}</div> : null}</td>
                         <td data-label="Priority"><StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} /></td>
                         <td data-label="Next action">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Plan WO <ArrowRight size={13}/></button> : <><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{w.withDesign ? "View work order" : productionAction(w).action} <ArrowRight size={13} /></Link>{canPlan(w) && <button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Re-plan</button>}</>}</td>
@@ -223,8 +241,6 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {scope && (
         <p className="o2c-muted o2c-small">
           {rows.length ? `${offset + 1}–${offset + rows.length} of ${total} work order(s)` : `${total} matching work order(s)`} shown.
-          {meta.waitingOnDesign ? <> {meta.waitingOnDesign} {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
-
         </p>
       )}
     </>

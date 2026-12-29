@@ -328,6 +328,22 @@ export function createApp() {
     Pass-through listeners — mounted before every router they observe.
   */
   installSalesLifecycle(app);
+  // Shared by legacy links, shop-floor booking and the production desk.
+  const guardWrite = (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    return authenticate(req, res, error => {
+      if (error) return next(error);
+      import('./middleware/designHandover.js')
+        .then(({ checkWrite }) => checkWrite(req))
+        .then(() => next(), next);
+    });
+  };
+  app.use([
+    '/api/production/work-orders/:woId', '/api/workflow/work-orders/:woId',
+    '/api/shopfloor/work-orders/:woId', '/api/bom-engineering/work-orders/:woId',
+    '/api/workflow/orders/:soId', '/api/production/material-issues',
+    '/api/production/entries', '/api/production/work-orders',
+  ], guardWrite);
 
   /*
     Business documents — customer POs and client files on leads and orders

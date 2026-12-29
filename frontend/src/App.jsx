@@ -145,7 +145,7 @@ const CustomerDecision = lazyPage(
    lives; the existing production, inventory and purchase screens are unchanged
    and still own posting stock and money.
    -------------------------------------------------------------------------- */
-const WorkflowBoard = lazyPage(() => import("./pages/workflow/WorkflowBoard.jsx"));
+
 const DeskRedirect = lazyPage(() => import("./pages/workflow/DeskRedirect.jsx"));
 const WorkOrderEngineering = lazyPage(
   () => import("./pages/workflow/WorkOrderEngineering.jsx"),
@@ -596,9 +596,8 @@ function routeTree() {
           to one, back steps between them, and "the requisitions board" is
           a URL somebody can paste into a message.
         */}
-        {/* Plant flow: the work order queue only (round 65). */}
-        <Route path="workflow" element={<WorkflowBoard />} />
-        <Route path="workflow/work-orders" element={<Navigate to="/workflow" replace />} />
+        <Route path="workflow" element={<Navigate to="/production/work-orders" replace />} />
+        <Route path="workflow/work-orders" element={<Navigate to="/production/work-orders" replace />} />
         {/*
           Requisitions get a real screen rather than a board tab: they are
           created, edited and cancelled here, and a tab that only lists
