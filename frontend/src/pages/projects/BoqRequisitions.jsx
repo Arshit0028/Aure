@@ -46,6 +46,7 @@ export default function BoqRequisitions({ project }) {
     });
   }, [project, plan]);
   const selected = rows.filter(row => picked.has(row.key));
+  const selectedPoints = new Set(selected.map(row => row.point)).size;
   const invalid = row => {
     const qty = Number(picked.get(row.key));
     return !available(row) || !(qty > 0 && qty <= row.open) || Number(qty.toFixed(row.decimals)) !== qty;
@@ -149,7 +150,7 @@ export default function BoqRequisitions({ project }) {
         {stale && <p role="alert">A selected material is unavailable or has an invalid quantity. Check selected lines or clear the selection.</p>}
         {selected.length > 1000 && <p role="alert">Choose up to 1,000 materials per request.</p>}
         <div className="bqr-tools">
-          <strong aria-live="polite">{picked.size} selected · {new Set(selected.map(r => r.point)).size} BOQ points</strong>
+          <strong aria-live="polite">{picked.size} selected · {selectedPoints} BOQ {selectedPoints === 1 ? 'point' : 'points'}</strong>
           <button type="button" className={secondary} disabled={!picked.size} onClick={() => { setPicked(new Map()); setSelectedOnly(false); }}>Clear selection</button>
           <button type="submit" className="np-btn np-btn-primary" disabled={!selected.length || stale || selected.length > 1000}>
             {busy ? 'Creating draft…' : 'Create draft requisition'}

@@ -664,7 +664,7 @@ try{
    {code:'NEMR',user:f,other:m,plant:first,item:firstItem,warehouse:otherWarehouse},
  ]});
  const {projectRequisitions}=await import('./projectRequisitions.mjs');
- await projectRequisitions({db:finalCatDb,id,api,web,national,manager,m,a,f,viewer,warehouse,projectSupplier,materialId});
+ await projectRequisitions({db:finalCatDb,id,api,web,national,manager,m,a,f,viewer,warehouse,projectSupplier,materialId,hash,signIn});
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
 

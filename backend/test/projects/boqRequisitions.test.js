@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowedPoints, requirements, selection, orderOrigin } from '../../src/modules/projects/boqRequisitions.js';
+import { allowedPoints, applyOrderCoverage, requirements, selection, orderOrigin } from '../../src/modules/projects/boqRequisitions.js';
 
 const id = n => String(n).padStart(24,'0');
 const item = id(3);
@@ -46,6 +46,23 @@ test('requests strip prices, identity overrides and client-side approval data', 
   assert.deepEqual(result.lines,[line]);
   assert.equal(result.status,undefined);
   assert.equal(selection({...body, lines:[line,{...line,point:id(2)}]}).lines.length,2);
+});
+
+test('count receipts once in allocation order, including released and out-of-scope points', () => {
+  const totals = new Map([[id(1)+'/'+item, {requested:5, ordered:4}]]);
+  const visible = new Set([id(1)]);
+  applyOrderCoverage(totals, {materialRequest:id(20),lines:[{item,receivedQty:4,allocations:[
+    {projectPoint:id(2),quantity:3,releasedQty:1},
+    {projectPoint:id(1),quantity:4},
+  ]}]},visible);
+  assert.equal(totals.size,1);
+  assert.deepEqual(totals.get(id(1)+'/'+item), {requested:5,ordered:4,received:2});
+  assert.equal(requirements(points, totals)[0].open,6);
+  // Two cancelled units of a manual PO release two units of the plan.
+  applyOrderCoverage(totals,{projectPoint:id(1),lines:[{item,quantity:5,receivedQty:1,cancelledQty:2}]},visible);
+  const row = requirements(points, totals)[0];
+  assert.equal(row.open,4);
+  assert.equal(row.orderCapacity,5);
 });
 
 test('reject invalid dates, keys, duplicates and unsafe quantities', () => {

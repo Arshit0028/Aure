@@ -44,7 +44,9 @@ const draftsOnly = (label) => async (doc) => {
 // The BOQ route derives every project key and allocation from a locked plan.
 const guardBoqRequest = (body, doc) => {
   if (doc?.nationalProject || body?.source === 'PROJECT_BOQ' ||
-      Object.keys(body || {}).some(k => /^(nationalProject|projectNumber|projectRevision|boqFingerprint|boqRequestKey)([.]|$)|^lines[.]/.test(k)) ||
+      Object.entries(body || {}).some(([k,v]) =>
+        /^(nationalProject|projectNumber|projectRevision|boqFingerprint|boqRequestKey)([.]|$)/.test(k) ||
+        (k.startsWith('lines.') && (k.includes('.projectPoint') || v?.projectPoint != null || v?.projectPointCode != null))) ||
       (Array.isArray(body?.lines) && body.lines.some(l => l?.projectPoint != null || l?.projectPointCode != null))) {
     throw conflict('Use the National project to request materials. Cancel a linked requisition to release its quantities.');
   }

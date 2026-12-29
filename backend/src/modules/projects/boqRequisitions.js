@@ -14,6 +14,7 @@ const stockable = new Set(['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET']);
 const stages = new Set(['AWARDED','IN_PROGRESS','TESTING']);
 
 export function allowedPoints(project, actor) {
+  if (!actor?._id) return [];
   const can = k => actor.permissionSet?.has(k) || actor.permissionSet?.has('*');
   if (!can('projects.read') || !can('inventory.read') || !(can('inventory.create') || can('inventory.update'))
       || !['projects.create','projects.post','projects.update','projects.approve','projects.export','admin.read'].some(can)) return [];
@@ -60,16 +61,43 @@ export function requirements(points, totals = new Map()) {
       const own = point.kind === 'MATERIAL' && String(m.item) === String(point.item);
       const planned = Number(own ? point.quantity : m.planned);
       const limit = Math.max(planned, Number(m.approvedLimit || 0));
-      const { requested = 0, received = 0 } = totals.get(key(point._id,m.item)) || {};
+      const { requested = 0, received = 0, ordered = 0 } = totals.get(key(point._id,m.item)) || {};
       const issued = Number(m.issued || 0);
       // A receipt followed by an issue must not consume the same allowance twice.
-      const used = requested + Math.max(0, issued - received);
+      const fromStock = Math.max(0, issued - received);
+      const used = requested + fromStock;
       const open = Math.max(0, Math.floor(Number((limit - used).toFixed(6)) * 100 + 1e-6) / 100);
       rows.push({ point: String(point._id), code: point.code, item: String(m.item),
-        name: m.name, sku: m.sku, uom: m.uom, limit, issued, requested, open });
+        name: m.name, sku: m.sku, uom: m.uom, limit, issued, requested, open,
+        orderCapacity: Math.max(0, limit - ordered - fromStock) });
     }
   }
   return rows;
+}
+
+// Posted receipts live on PO lines. Follow the same allocation order as the
+// work-order shortage calculation, including prior releases to the PR.
+export function applyOrderCoverage(totals, po, pointIds) {
+  for (const line of po.lines) {
+    let left = Number(line.receivedQty || 0);
+    if (!po.materialRequest && pointIds.has(String(po.projectPoint))) {
+      const k = key(po.projectPoint, line.item);
+      const row = totals.get(k) || { requested:0, ordered:0, received:0 };
+      const active = Math.max(0, line.quantity - (line.cancelledQty || 0));
+      row.requested += active;
+      row.ordered += active;
+      row.received = (row.received || 0) + Math.min(active, left);
+      totals.set(k, row);
+      continue;
+    }
+    for (const a of line.allocations || []) {
+      if (left <= 0) break;
+      const take = Math.min(left, Math.max(0, a.quantity - (a.releasedQty || 0)));
+      const row = totals.get(key(a.projectPoint, line.item));
+      if (row) row.received = (row.received || 0) + take;
+      left -= take;
+    }
+  }
 }
 
 async function coverage(project, points, session) {
@@ -83,22 +111,18 @@ async function coverage(project, points, session) {
     { $unwind: '$lines' },
     { $match: { 'lines.projectPoint': { $in: ids }, 'lines.status': { $ne: 'CANCELLED' } } },
     { $group: { _id: { point: '$lines.projectPoint', item: '$lines.item' },
-      requested: { $sum: '$lines.quantity' }, received: { $sum: '$lines.receivedQty' } } },
+      requested: { $sum: '$lines.quantity' }, ordered: { $sum: '$lines.orderedQty' } } },
   ], { session }).toArray();
   const totals = new Map(sums.map(s => [key(s._id.point,s._id.item), s]));
-  // Pre-existing manual POs can be attributed only when they name a single
-  // point. Orders allocated from PRs are already counted above.
-  const direct = await M('PurchaseOrder').collection.aggregate([
-    { $match: { ...scope, projectPoint: { $in: ids }, materialRequest: null,
-      poType: 'MATERIAL', status: { $nin: ['CANCELLED','REJECTED'] } } },
-    { $unwind: '$lines' },
-    { $group: { _id: { point: '$projectPoint', item: '$lines.item' },
-      requested: { $sum: '$lines.quantity' }, received: { $sum: '$lines.receivedQty' } } },
-  ], { session }).toArray();
-  for (const row of direct) {
-    const k = key(row._id.point,row._id.item), prior = totals.get(k);
-    totals.set(k, { requested: row.requested + (prior?.requested || 0), received: row.received + (prior?.received || 0) });
-  }
+  const orders = M('PurchaseOrder').collection.find({
+    ...scope, poType:'MATERIAL', status:{ $nin:['CANCELLED','REJECTED'] },
+    $or: [{ projectPoint:{ $in:ids }, materialRequest:null },
+      { 'lines.allocations.projectPoint':{ $in:ids }, 'lines.receivedQty':{ $gt:0 } }],
+  }, { session, projection:{ projectPoint:1, materialRequest:1, 'lines.item':1, 'lines.quantity':1,
+    'lines.receivedQty':1, 'lines.cancelledQty':1, 'lines.allocations.projectPoint':1,
+    'lines.allocations.quantity':1, 'lines.allocations.releasedQty':1 } });
+  const pointIds = new Set(ids.map(String));
+  for await (const po of orders) applyOrderCoverage(totals, po, pointIds);
   return totals;
 }
 
@@ -134,7 +158,10 @@ export async function projectRequisitions({ plant, projectId, actor, body, sessi
   const scope = { plant: project.plant, nationalProject: project._id, source: 'PROJECT_BOQ' };
   const Request = M('MaterialRequest');
   if (body === undefined) {
-    const recent = await Request.find(scope).select('number createdBy status procurementStatus requiredBy').sort({createdAt:-1}).limit(20).lean();
+    const visible = points.length === project.points.length ? scope : {
+      ...scope, lines:{ $not:{ $elemMatch:{ projectPoint:{ $nin:points.map(p => p._id) } } } },
+    };
+    const recent = await Request.find(visible).select('number status procurementStatus').sort({createdAt:-1}).limit(20).lean();
     return { revision: project.revision, version: project.version, recent,
       open: stages.has(project.status), rows: stages.has(project.status) ? await materials(project, points, session) : [] };
   }
@@ -212,5 +239,10 @@ export async function validateOrderPlan(project, origin, session) {
     if (!row || row.blocked || String(row.unit) !== String(source.uom) || row.requested > row.limit + 1e-6)
       throw conflict('The BOQ plan, item or unit has changed. Recheck the project before ordering.');
     if (qty !== Number(qty.toFixed(row.decimals))) throw badRequest('Check the quantity precision for ' + row.sku + '.');
+    // Other issues can consume stock after acceptance. Check all allocations
+    // together, including several requests against the same point and item.
+    row.orderCapacity -= qty;
+    if (row.orderCapacity < -1e-6)
+      throw conflict('Point ' + row.code + ' · ' + row.sku + ' exceeds the current plan after issues and orders. Check the remaining quantity.');
   }
 }

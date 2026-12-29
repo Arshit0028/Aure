@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 
 // Same disposable replica set and authenticated sessions as project-integration.mjs.
-export async function projectRequisitions({ db, id, api, web, national, manager, m, a, f, viewer, warehouse, projectSupplier, materialId }) {
+export async function projectRequisitions({ db, id, api, web, national, manager, m, a, f, viewer, warehouse, projectSupplier, materialId, hash, signIn }) {
   const _id = id(), pointA = id(), pointB = id();
+  const employee = id();
+  await db.collection('users').insertOne({_id:employee, name:'Requester', email:'requester@example.test',
+    passwordHash:hash, roles:[], extraPermissions:['projects.read','projects.update','inventory.read','inventory.update'],isActive:true});
+  await db.collection('user_plant_access').insertOne({user:employee,allPlants:false,plants:[national],defaultPlant:national,version:1});
+  const requester = await signIn('requester');
   const stock = await db.collection('items').findOne({_id:materialId});
   const unit = await db.collection('uoms').findOne({_id:stock.uom});
   const material = {item:materialId, name:stock.name, sku:stock.sku, uom:unit.code, planned:5, issued:0};
@@ -12,7 +17,7 @@ export async function projectRequisitions({ db, id, api, web, national, manager,
   await db.collection('nationalprojects').insertOne({_id, number:link, contractKey:link, sourceSelectionKey:link,
     name:'CI requisition project', clientName:'Test', plant:national, revision:1, version:0, manager, viewers:[],
     status:'IN_PROGRESS', contractValue:500000, isActive:true, points:[
-      {...point, _id:pointA, code:'A', kind:'MATERIAL'},
+      {...point, _id:pointA, manager:employee, code:'A', kind:'MATERIAL'},
       {...point, _id:pointB, code:'B', kind:'WORK', item:id(), description:'Installation with approved takeoff'}
     ]});
   async function call(who, path, data, status=200, method=data ? 'post' : 'get') {
@@ -28,6 +33,8 @@ export async function projectRequisitions({ db, id, api, web, national, manager,
   assert.deepEqual(plan.rows.map(r=>r.open),[5,5]);
   const body = {version:0,revision:1,requiredBy:'2031-01-01',requestKey:String(id()),
     lines:[{item:String(materialId),point:String(pointA),quantity:6}]};
+  assert.deepEqual((await call(requester,path)).rows.map(r=>r.code),['A']);
+  await call(requester,path,{...body,lines:[{...body.lines[0],point:String(pointB),quantity:1}]},403);
   await call(m,path,body,409);
   await call(m,path,{...body,lines:[{...body.lines[0],item:String(id()),quantity:1}]},403);
   await call(f,path,body,403);
@@ -66,6 +73,7 @@ export async function projectRequisitions({ db, id, api, web, national, manager,
     lines:doc.lines.map(l=>({requisitionLine:l._id,quantity:1,rate:100}))};
   await call(a,pr+'/purchase-order',order,409);
   await call(m,pr+'/submit',{});
+  await call(requester,pr+'/decision',{action:'ACCEPT'},403);
   await call(a,pr+'/decision',{action:'ACCEPT'});
   const preview = await call(a,pr+'/purchase-order/preview',order);
   assert.equal(preview.projectNumber,link);
@@ -80,14 +88,33 @@ export async function projectRequisitions({ db, id, api, web, national, manager,
   assert.deepEqual((await call(m,path)).rows.map(r=>r.open),[3,2]);
   const single = await call(a,pr+'/purchase-order/preview',{...order, lines:order.lines.slice(1)});
   assert.equal(single.projectPointCode,'B');
+  // Simulate a later issue from existing stock and a posted receipt. Only
+  // point A is covered by the first unit on this combined PO line.
+  const project = db.collection('nationalprojects');
+  await project.updateOne({_id},{$set:{'points.0.materials.0.issued':4}});
+  await call(a,pr+'/purchase-order/preview',order,409);
+  const orders = db.collection('purchaseorders');
+  await orders.updateOne({nationalProject:_id},{$set:{'lines.0.receivedQty':1}});
+  assert.deepEqual((await call(m,path)).rows.map(r=>r.open),[0,2]);
+  await call(a,pr+'/purchase-order/preview',order);
+  await project.updateOne({_id},{$set:{'points.0.materials.0.issued':0}});
+  await orders.updateOne({nationalProject:_id},{$set:{'lines.0.receivedQty':0}});
   const before = await call(m,path);
-  const send = () => m.c.request.post(api+'/api'+path,{headers:m.h,data:{...body, version:before.version,
+  assert.deepEqual((await call(requester,path)).recent,[]);
+  const send = (who,version=before.version) => who.c.request.post(api+'/api'+path,{headers:who.h,data:{...body, version,
     requestKey:String(id()),lines:[{...body.lines[0], quantity:3}]}});
-  const results = await Promise.all([send(),send()]);
+  const results = await Promise.all([send(m),send(requester)]);
   assert.deepEqual(results.map(r=>r.status()).sort(),[201,409]);
   const second = (await results.find(r=>r.status()===201).json()).data;
   assert.equal((await call(m,path)).rows[0].open,0);
   await call(m,'/workflow/requisitions/'+second._id+'/cancel',{reason:'CI release'});
-  assert.equal((await call(m,path)).rows[0].open,3);
+  const reopened = await call(requester,path);
+  assert.equal(reopened.rows[0].open,3);
+  const own = await send(requester,reopened.version);
+  assert.equal(own.status(),201,await own.text());
+  const recent = (await call(requester,path)).recent;
+  assert.equal(recent[0]._id,(await own.json()).data._id);
+  assert.ok(!recent.some(mr=>mr._id===created._id));
+  await requester.c.close();
   console.log('National BOQ multi-select, PR review, partial PO allocations, retry, race, cancellation and isolation passed.');
 }

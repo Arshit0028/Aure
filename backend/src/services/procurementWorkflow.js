@@ -374,10 +374,20 @@ export async function cancelRequisition({ id, reason, actor }) {
       "A cancellation needs a reason — the store will want to know why.",
     );
 
+  if (doc.source === "PROJECT_BOQ") {
+    // Do not release the plan if a buyer has claimed a line since this read.
+    doc.$where = { status: doc.status, "lines.orderedQty": { $not: { $gt: 0 } } };
+  }
   doc.status = "CANCELLED";
   doc.remarks = `${doc.remarks ? `${doc.remarks}\n` : ""}Cancelled: ${reason}`;
   doc.updatedBy = actor?._id;
-  await doc.save();
+  try {
+    await doc.save();
+  } catch (error) {
+    if (doc.source === "PROJECT_BOQ" && error.name === "DocumentNotFoundError")
+      throw conflict("This requisition changed during cancellation. Reload and check its orders.");
+    throw error;
+  }
 
   if (doc.workOrder) {
     await WorkOrder.updateOne(
