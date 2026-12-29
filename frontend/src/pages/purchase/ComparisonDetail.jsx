@@ -1,14 +1,14 @@
 import ComparisonEditor from "./ComparisonEditor.jsx";
 import { Fragment, useCallback, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, Sparkles, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post, put, request } from "../../api/client.js";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Select, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
 import ComparisonApproverNames from "../../components/purchase/ComparisonApproverNames.jsx";
 import PoTermsPicker from "../../components/purchase/PoTermsPicker.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
-import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
+import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, isZeroRate, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -70,9 +70,40 @@ function CreateItemDialog({ line, reference, busy, onClose, onSubmit }) {
   );
 }
 
-function ItemDetailsDialog({ rows, reference, canOverwrite, busy, onClose, onSave }) {
+function ItemDetailsDialog({ comparisonId, rows, reference, canOverwrite, busy, onClose, onSave }) {
   const [vals, setVals] = useState(() => Object.fromEntries(rows.map((l) => [l._id, { hsnSac: l.itemInfo.hsnSac || "", tax: l.itemInfo.taxId || "" }])));
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotes, setAiNotes] = useState({});
+  const [aiStatus, setAiStatus] = useState("");
   const set = (id, k, v) => setVals((x) => ({ ...x, [id]: { ...x[id], [k]: v } }));
+  const runAiHsn = async () => {
+    setAiBusy(true); setAiStatus("");
+    try {
+      const { data } = await post(`/procurement/comparisons/${comparisonId}/check-hsn`, {}, { silent: true });
+      const byLine = new Map((data?.lines || []).map((x) => [String(x.lineId), x.hsnCheck]));
+      const notes = {};
+      let filled = 0;
+      setVals((prev) => {
+        const next = { ...prev };
+        for (const l of rows) {
+          const check = byLine.get(String(l._id));
+          if (!check) continue;
+          notes[l._id] = check;
+          if (!prev[l._id]?.hsnSac && !l.itemInfo.hsnSac && check.suggestedHsn) {
+            next[l._id] = { ...next[l._id], hsnSac: check.suggestedHsn };
+            filled += 1;
+          }
+        }
+        return next;
+      });
+      setAiNotes(notes);
+      setAiStatus(data?.summary?.error || (data?.summary?.enabled ? `Groq AI checked ${data.summary.checked} item(s)${filled ? ` · filled ${filled} blank HSN(s)` : ""}.` : "Groq AI is not enabled on this server."));
+    } catch (e) {
+      setAiStatus(e?.message || "Could not check HSN codes with Groq AI.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
   const changed = rows.filter((l) => {
     const v = vals[l._id];
     return (v.hsnSac && v.hsnSac !== (l.itemInfo.hsnSac || "")) || (v.tax && String(v.tax) !== String(l.itemInfo.taxId || ""));
@@ -80,18 +111,29 @@ function ItemDetailsDialog({ rows, reference, canOverwrite, busy, onClose, onSav
   const bad = changed.filter((l) => vals[l._id].hsnSac && !/^\d{4,8}$/.test(vals[l._id].hsnSac.replace(/\s+/g, "")));
   return (
     <Modal open onClose={onClose} title="Complete the items' details" width={780}
-      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !changed.length || bad.length > 0} onClick={() => onSave(changed.map((l) => ({ line: l._id, body: Object.fromEntries(Object.entries(vals[l._id]).filter(([k, v]) => v && v !== (k === "tax" ? String(l.itemInfo.taxId || "") : l.itemInfo.hsnSac || ""))) })))}>{busy ? "Saving…" : `Save ${changed.length || ""} item(s)`}</button></>}>
-      <p className="o2c-muted" style={{ marginTop: 0 }}>The HSN / SAC and GST rate the purchase order and the bill need. Saved on the Item Master and in the comparison's history.{canOverwrite ? "" : " What is already on the Item Master is changed there."}</p>
+      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || aiBusy || !changed.length || bad.length > 0} onClick={() => onSave(changed.map((l) => ({ line: l._id, body: Object.fromEntries(Object.entries(vals[l._id]).filter(([k, v]) => v && v !== (k === "tax" ? String(l.itemInfo.taxId || "") : l.itemInfo.hsnSac || ""))) })))}>{busy ? "Saving…" : `Save ${changed.length || ""} item(s)`}</button></>}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
+        <p className="o2c-muted" style={{ margin: 0, flex: "1 1 320px" }}>The HSN / SAC and GST rate the purchase order and the bill need. Saved on the Item Master and in the comparison's history.{canOverwrite ? "" : " What is already on the Item Master is changed there."}</p>
+        <button type="button" className="btn btn--sm" disabled={busy || aiBusy} onClick={runAiHsn}><Sparkles size={13} aria-hidden="true" /> {aiBusy ? "Checking HSN…" : "Check HSN with Groq AI"}</button>
+      </div>
+      {aiStatus && <div className="cmp-ai-bar" role="status" style={{ marginBottom: 10 }}><Sparkles size={13} aria-hidden="true" /> <span>{aiStatus}</span></div>}
       <div className="table-wrap">
         <table className="twr-table">
           <thead><tr><th>Item</th><th>HSN / SAC</th><th>GST</th></tr></thead>
-          <tbody>{rows.map((l) => (
+          <tbody>{rows.map((l) => {
+            const check = aiNotes[l._id];
+            return (
             <tr key={l._id}>
               <td data-label="Item"><b>{l.itemInfo.sku}</b><div className="twr-small">{l.itemInfo.name}</div></td>
-              <td data-label="HSN / SAC"><TextInput value={vals[l._id].hsnSac} onChange={(e) => set(l._id, "hsnSac", e.target.value)} inputMode="numeric" readOnly={Boolean(l.itemInfo.hsnSac) && !canOverwrite} aria-label={`${l.itemInfo.sku} HSN / SAC`} aria-invalid={bad.includes(l) || undefined} /></td>
+              <td data-label="HSN / SAC">
+                <TextInput value={vals[l._id].hsnSac} onChange={(e) => set(l._id, "hsnSac", e.target.value)} inputMode="numeric" readOnly={Boolean(l.itemInfo.hsnSac) && !canOverwrite} aria-label={`${l.itemInfo.sku} HSN / SAC`} aria-invalid={bad.includes(l) || undefined} />
+                {check?.status === "VERIFIED" && <div className="twr-small cmp-ok">AI verified{check.reason ? ` · ${check.reason}` : ""}</div>}
+                {check?.status === "SUGGESTED" && <div className="twr-small cmp-hsn-hint">AI suggested {check.suggestedHsn}{check.reason ? ` · ${check.reason}` : ""}</div>}
+                {check?.status === "MISMATCH" && <div className="twr-small cmp-diff">AI suggests {check.suggestedHsn}{check.reason ? ` · ${check.reason}` : ""}</div>}
+              </td>
               <td data-label="GST"><Select value={vals[l._id].tax} onChange={(e) => set(l._id, "tax", e.target.value)} disabled={Boolean(l.itemInfo.taxId) && !canOverwrite} options={reference.taxes.map((t) => ({ value: t._id, label: `${t.code} (${t.rate}%)` }))} aria-label={`${l.itemInfo.sku} GST`} /></td>
             </tr>
-          ))}</tbody>
+          );})}</tbody>
         </table>
       </div>
       {bad.length > 0 && <p className="dw-why">HSN / SAC is 4 to 8 digits.</p>}
@@ -106,6 +148,7 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
   const [termsChoice, setTermsChoice] = useState({});
   const [checkedScope, setCheckedScope] = useState(false);
   const extras = c.lines.filter(l => quoteOf(l,vendor)?.included);
+  const zeroRateLines = c.lines.filter(l => isZeroRate(quoteOf(l, vendor)));
   const problems = awardProblems(c, vendor);
   const ids = c.lines.filter(l => l.item).map(l => String(l.item?._id ?? l.item));
   const repeated = new Set(ids).size < ids.length;
@@ -114,7 +157,7 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
   return (
     <Modal open onClose={onClose} title="Award the comparison" width={720}
       footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !ok} onClick={() => onSubmit({ vendor, confirmedIncluded: checkedScope, reason: reason.trim() || undefined, ...termsChoice })}>{busy ? "Submitting…" : "Submit for approval"}</button></>}>
-      <p className="o2c-muted" style={{ marginTop: 0 }}>The purchase manager approves the award. Approving it approves the supplier for every item here at its quoted rate; the purchase order is then raised from the comparison.</p>
+      <p className="o2c-muted" style={{ marginTop: 0 }}>The purchase manager approves the award. Approving it approves the supplier for every priced item here at its quoted rate; the purchase order is then raised from the comparison.</p>
       <div className="cmp-award" role="radiogroup" aria-label="Supplier to award">
         {c.vendors.map((v) => {
           const t = totals.vendors[v.key];
@@ -134,6 +177,11 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
         <ul>{extras.map(l=><li key={l._id}>{l.sno} · {quoteOf(l,vendor).offer} · {l.quantity} {l.uom}</li>)}</ul>
         <label><input type="checkbox" checked={checkedScope} onChange={e=>setCheckedScope(e.target.checked)}/> I verified these accessories are included. Print them on the PO without separate stock or billing lines.</label>
       </section>}
+      {zeroRateLines.length > 0 && <div className="cmp-info-box" role="note">
+        <strong>{zeroRateLines.length} zero-rate item(s) excluded from PO</strong>
+        <div className="twr-small twr-muted">These lines have a ₹0 rate and will be skipped automatically when raising the purchase order (no error):</div>
+        <ul>{zeroRateLines.slice(0, 6).map(l => <li key={l._id}>{l.sno ? `#${l.sno} · ` : ""}{l.description} ({l.quantity} {l.uom})</li>)}{zeroRateLines.length > 6 && <li>…and {zeroRateLines.length - 6} more</li>}</ul>
+      </div>}
       {repeated && <p className="o2c-muted">Repeated items stay on separate PO lines with their own quantities, rates and lot headings. Check the linked SKU for each distinct model.</p>}
       <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />
       <p className="twr-small twr-muted">The selected clauses are saved with the award and carried into the purchase order.</p>
@@ -170,7 +218,7 @@ function toDraft(c) {
   return {
     title: c.title, preparedByName: c.preparedByName || "", approvedByNames: sheetApproverNames(c), gstPct: c.gstPct ?? "", notes: c.notes || "",
     vendors: c.vendors.map((v) => ({ key: v.key, name: v.name, supplier: v.supplier || "", location: v.location || "", contactPerson: v.contactPerson || "", gstPct: v.gstPct ?? "", paymentTerms: v.paymentTerms || "", delivery: v.delivery || "", freight: v.freight || "", warranty: v.warranty || "" })),
-    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, offer:q.offer, included:q.included, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
+    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, offer: q.offer, ...(q.included !== undefined ? { included: q.included } : {}), listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
   };
 }
 
@@ -361,12 +409,13 @@ export default function ComparisonDetail() {
                   {view.vendors.map((v) => {
                     const q = quoteOf(l, v.key);
                     const best = totals.lineL1[i] === v.key;
+                    const zero = isZeroRate(q);
                     return [
                       <td key={`${v.key}r`} data-label={`${v.name} rate`} className={`num${best ? " cmp-l1" : ""}`}>
                         {q?.offer && <div className="twr-small cmp-offer">{q.offer}</div>}
-                          <>{q?.included ? "Included" : q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>
+                          <>{q?.included ? "Included" : zero ? <><span className="twr-muted">₹0</span><div className="cmp-zero-tag">Not on PO</div></> : q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>
                       </td>,
-                      <td key={`${v.key}a`} data-label={`${v.name} amount`} className={`num${best ? " cmp-l1" : ""}`}>{q?.rate != null && q.rate !== "" ? inr(Math.round(Number(q.rate) * Number(l.quantity || 0) * 100) / 100) : ""}</td>,
+                      <td key={`${v.key}a`} data-label={`${v.name} amount`} className={`num${best ? " cmp-l1" : ""}`}>{zero ? <span className="twr-muted">—</span> : q?.rate != null && q.rate !== "" ? inr(Math.round(Number(q.rate) * Number(l.quantity || 0) * 100) / 100) : ""}</td>,
                     ];
                   })}
                 </tr>
@@ -375,7 +424,7 @@ export default function ComparisonDetail() {
               </Fragment>)}
             </tbody>
             <tfoot>
-              <tr><th colSpan={3}>Total of basic price</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className={`num${totals.l1 === v.key ? " cmp-l1" : ""}`}><b>{inr(totals.vendors[v.key]?.basic)}</b>{!totals.vendors[v.key]?.complete && <div className="twr-small twr-muted">{totals.vendors[v.key]?.quotedLines}/{view.lines.length} lines quoted</div>}</td>)}</tr>
+              <tr><th colSpan={3}>Total of basic price</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className={`num${totals.l1 === v.key ? " cmp-l1" : ""}`}><b>{inr(totals.vendors[v.key]?.basic)}</b>{!totals.vendors[v.key]?.complete && <div className="twr-small twr-muted">{totals.vendors[v.key]?.quotedLines}/{view.lines.length} lines quoted</div>}{totals.vendors[v.key]?.zeroRateLines > 0 && <div className="twr-small twr-muted">{totals.vendors[v.key].zeroRateLines} zero-rate (not on PO)</div>}</td>)}</tr>
               <tr><th colSpan={3}>GST</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num">{totals.vendors[v.key]?.gstPct}% · {inr(totals.vendors[v.key]?.gst)}</td>)}</tr>
               <tr><th colSpan={3}>Total amount with tax</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num"><b>{inr(totals.vendors[v.key]?.total)}</b></td>)}</tr>
               {TERMS.map(([k, label]) => (
@@ -394,7 +443,7 @@ export default function ComparisonDetail() {
 
       {dlg?.k === "supplier" && <CreateSupplierDialog v={dlg.v} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`${base}/vendors/${dlg.v.key}/supplier`, b, { notify: "Supplier added to the master" }))} />}
       {dlg?.k === "item" && reference && <CreateItemDialog line={dlg.line} reference={reference} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`${base}/lines/${dlg.line._id}/item`, b, { notify: "Item added to the Item Master" }))} />}
-      {dlg?.k === "details" && reference && <ItemDetailsDialog rows={completable} reference={reference} canOverwrite={c.can.overwriteItems} busy={busy} onClose={() => setDlg(null)}
+      {dlg?.k === "details" && reference && <ItemDetailsDialog comparisonId={id} rows={completable} reference={reference} canOverwrite={c.can.overwriteItems} busy={busy} onClose={() => setDlg(null)}
         onSave={(list) => run(async () => { for (const x of list) await request("patch", `${base}/lines/${x.line}/item-details`, x.body, { silent: true }); })} />}
       {dlg?.k === "award" && <AwardDialog c={c} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`${base}/award`, b, { notify: "Award submitted for approval" }))} />}
       {dlg?.k === "approve" && <ReasonDialog title={`Approve the award to ${c.award.supplierName}`} intro={`${c.award.supplierName} becomes an approved supplier for the ${c.lines.length} item(s) at the quoted rates (${inr(c.award.basic)} + GST).`} label="Note (optional)" min={0} confirm="Approve" busy={busy} onClose={() => setDlg(null)} onSubmit={(note) => run(() => post(`${base}/decision`, { decision: "APPROVE", note: note || undefined }, { notify: "Award approved" }))} />}

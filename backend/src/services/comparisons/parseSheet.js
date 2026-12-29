@@ -124,12 +124,14 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
   const columns = re => Array.from({ length: width }, (_, c) => c).filter(c => re.test(alias(c)));
   const catCols = columns(/^(?:cat|catalog|catalogue|manufacturerpart|mfrpart|part)(?:no|number|#)$|^(?:mpn|catalogue|catalog|catno|catalogueno|catalogno)$/);
   const makeCols = columns(/^(?:make|brand|manufacturer|mfr)$/);
+  const hsnCols = columns(/^(?:hsn|sac|hsnsac|hsncode|saccode|hsnorsac)$/);
   const firstPrice = rateCols[0] - (IS.lp(head(rateCols[0] - 1)) ? 1 : 0);
   const cat = catCols.length === 1 && catCols[0] < firstPrice ? catCols[0] : -1;
   const make = makeCols.length === 1 && makeCols[0] < firstPrice ? makeCols[0] : -1;
+  const hsnCol = hsnCols.length === 1 && hsnCols[0] < firstPrice ? hsnCols[0] : -1;
   const ambiguous = (catCols.length && cat < 0) || (makeCols.length && make < 0);
   if (ambiguous) warnings.push("Catalogue/make columns are repeated or supplier-specific; verify the common item identity before importing.");
-  base = Math.max(base, cat, make);
+  base = Math.max(base, cat, make, hsnCol);
 
   const vendors = rateCols.map((c, i) => {
     const lp = c - 1 > base && !rateCols.includes(c - 1) && IS.lp(head(c - 1)) ? c - 1 : null;
@@ -220,7 +222,8 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
     if (h.lot >= 0 && text(row[h.lot])) currentLot = lotHeadingOf(text(row[h.lot]));
     const quotes = vendors.map((v) => {
       const lp = v.cols.lp != null ? num(row[v.cols.lp]) : null;
-      let rate = num(row[v.cols.rate]);
+      const rawRate = num(row[v.cols.rate]);
+      let rate = rawRate;
       let total = v.cols.total != null ? num(row[v.cols.total]) : null;
       if (rate == null && total > 0) rate = Math.round((total / qty) * 100) / 100;
       if (total == null && rate != null) total = Math.round(rate * qty * 100) / 100;
@@ -231,14 +234,21 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
       const included = rate === 0 && (total == null || total === 0) &&
         /\bINCLUDED$/i.test(model) && !/\b(?:not|never|isn.t)\s+included$/i.test(model);
       if (included) return { vendor:v.key, offer, included:true, rate:0, total:0 };
-      /* A zero or blank rate is no offer (an empty supplier column shows ₹0 totals). */
+      /* An explicit 0 in the supplier's rate column marks a zero-rate item:
+         keep rate 0 so it never raises an error and is excluded when raising a PO.
+         Blank cells remain unquoted (an empty supplier column shows ₹0 totals). */
+      if (rawRate === 0 && (total == null || total === 0)) {
+        return { vendor: v.key, ...(offer ? { offer } : {}), ...(lp != null ? { listPrice: lp } : {}), rate: 0, total: 0 };
+      }
       if (!(rate > 0)) { rate = null; total = null; }
       return { vendor: v.key, ...(offer ? {offer} : {}), listPrice: lp ?? undefined, rate: rate ?? undefined, total: total ?? undefined };
     });
     const codeCell = cat >= 0 ? readCatalogueCell(row[cat], cellAt(r, cat)) : { value: "" };
     const makeCell = make >= 0 ? readCatalogueCell(row[make], cellAt(r, make), 100) : { value: "" };
+    const rawHsn = hsnCol >= 0 ? text(row[hsnCol]).replace(/[\s.-]+/g, '') : '';
+    const sheetHsn = /^\d{4,8}$/.test(rawHsn) ? rawHsn : '';
     const catalogueReview = [ambiguous && "Multiple or supplier-specific catalogue/make columns: verify item identity.", codeCell.review, makeCell.review].filter(Boolean).join(" ");
-    lines.push({ row: r + 1 + rowOffset, ...(codeCell.value ? { catalogueNo: codeCell.value } : {}), ...(makeCell.value ? { catalogueMake: makeCell.value } : {}), ...(catalogueReview ? { catalogueReview } : {}), sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), ...(lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) ? { lotHeading: lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) } : {}), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
+    lines.push({ row: r + 1 + rowOffset, ...(codeCell.value ? { catalogueNo: codeCell.value } : {}), ...(makeCell.value ? { catalogueMake: makeCell.value } : {}), ...(sheetHsn ? { sheetHsn } : {}), ...(catalogueReview ? { catalogueReview } : {}), sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), ...(lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) ? { lotHeading: lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) } : {}), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
   }
 
   /* The footer: totals, GST, and each supplier's terms. */
@@ -307,20 +317,49 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /**
+ * Pure: true when a quote has an explicit 0 rate (and is NOT an included-accessory
+ * row or an explicitly rejected included flag). Zero-rate lines stay on the comparison
+ * without blocking import/award and are automatically omitted from the generated PO.
+ */
+export function isZeroRateQuote(q) {
+  return Boolean(
+    q &&
+    q.rate !== '' &&
+    q.rate != null &&
+    Number(q.rate) === 0 &&
+    q.included !== true &&
+    q.included !== false,
+  );
+}
+
+/**
  * Pure: each supplier's basic (Σ quantity × rate), GST, total, lines quoted, and the lowest (L1)
  * supplier — among those who quoted every line — overall and per line.
  */
 export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
   const out = {};
   for (const v of vendors) {
-    let basic = 0; let quotedLines = 0;
+    let basic = 0; let quotedLines = 0; let zeroRateLines = 0;
     for (const l of lines) {
       const q = (l.quotes || []).find((x) => x.vendor === v.key);
-      if (q && (q.rate > 0 || (q.included && q.rate === 0))) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
+      if (q && (q.rate > 0 || (q.included && q.rate === 0))) {
+        basic += Number(q.rate) * Number(l.quantity || 0);
+        quotedLines += 1;
+      } else if (isZeroRateQuote(q)) {
+        zeroRateLines += 1;
+      }
     }
     const pct = v.gstPct ?? gstPct ?? 0;
     const gst = r2(basic * (Number(pct) || 0) / 100);
-    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && basic > 0 };
+    out[v.key] = {
+      basic: r2(basic),
+      gst,
+      total: r2(basic + gst),
+      gstPct: pct,
+      quotedLines,
+      zeroRateLines,
+      complete: (quotedLines + zeroRateLines) === lines.length && basic > 0,
+    };
   }
   const complete = vendors.filter((v) => out[v.key].complete);
   const l1 = complete.length ? complete.reduce((a, b) => (out[b.key].basic < out[a.key].basic ? b : a)).key : null;
@@ -354,6 +393,6 @@ export function parseWorkbook(buffer) {
   return { sheets, skipped };
 }
 
-export default { parseWorkbook, parseGrid, gridOf, computeTotals, num, text, percentOf, dateOf };
+export default { parseWorkbook, parseGrid, gridOf, computeTotals, isZeroRateQuote, num, text, percentOf, dateOf };
 
 

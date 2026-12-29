@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { PurchaseComparison } from "../../models/purchaseComparison.js";
 import { ITEM_TYPES } from "../../models/masters.js";
-import { parseWorkbook, computeTotals } from "./parseSheet.js";
+import { parseWorkbook, computeTotals, isZeroRateQuote } from "./parseSheet.js";
+import { checkItemsHsn, cleanHsn } from "./hsnCheck.js";
 import { identityOf, hasCatalogue, identityConflict, catalogueCandidates, blankIdentityPatch, catalogueKey } from "./catalogueIdentity.js";
 import { approverNames, cleanHeading, lotHeadingOf, lotGroups, comparisonUnitProblems, MAX_LOT_LENGTH, MAX_APPROVERS, MAX_APPROVER_LENGTH } from "./lotMetadata.js";
 import { nextNumber } from "../numberSeries.js";
@@ -408,6 +409,7 @@ export async function previewImport({ buffer, fileName }) {
                 sku: hit.best.sku,
                 name: hit.best.name,
                 uom: hit.best.uom?.code || null,
+                hsnSac: hit.best.hsnSac || null,
                 catalogueNo: hit.best.catalogueNo,
                 catalogueMake: hit.best.catalogueMake,
                 how: hit.how,
@@ -417,6 +419,7 @@ export async function previewImport({ buffer, fileName }) {
             _id: x.c._id,
             sku: x.c.sku,
             name: x.c.name,
+            hsnSac: x.c.hsnSac || null,
             catalogueNo: x.c.catalogueNo,
             catalogueMake: x.c.catalogueMake,
             score: Math.round(x.score * 100),
@@ -427,17 +430,57 @@ export async function previewImport({ buffer, fileName }) {
             type: "RAW",
             materialGroup: null,
             tax: tax?._id || null,
-            hsnSac: "",
+            hsnSac: l.sheetHsn || "",
           },
         };
       }),
     };
   });
+
+  /* Automatically verify / suggest HSN codes via Groq AI for all uploaded lines (non-blocking). */
+  const hsnInput = [];
+  out.forEach((sheet, si) => {
+    sheet.lines.forEach((line, li) => {
+      hsnInput.push({
+        key: `${si}:${li}`,
+        description: line.description,
+        catalogueNo: line.catalogueNo || line.match?.catalogueNo || "",
+        catalogueMake: line.catalogueMake || line.match?.catalogueMake || "",
+        uom: line.uom,
+        currentHsn: line.match?.hsnSac || "",
+        sheetHsn: line.sheetHsn || "",
+      });
+    });
+  });
+  let hsnSummary = { enabled: false, model: null, checked: 0, verified: 0, suggested: 0, mismatches: 0, unchecked: hsnInput.length, cached: 0, error: null };
+  try {
+    const hsnOut = await checkItemsHsn(hsnInput);
+    hsnSummary = hsnOut.summary;
+    out.forEach((sheet, si) => {
+      sheet.lines.forEach((line, li) => {
+        const check = hsnOut.results.get(`${si}:${li}`);
+        if (!check) return;
+        line.hsnCheck = check;
+        const suggested = cleanHsn(check.suggestedHsn);
+        if (suggested && !line.newItem.hsnSac) {
+          line.newItem.hsnSac = suggested;
+        }
+        if (line.match && !line.match.hsnSac && suggested) {
+          line.saveHsn = true;
+          line.hsnSac = suggested;
+        }
+      });
+    });
+  } catch (e) {
+    hsnSummary = { ...hsnSummary, enabled: true, error: e?.message || "Groq AI HSN check temporarily unavailable." };
+  }
+
   return {
     fileName: fileName || null,
     fileHash,
     sheets: out,
     skipped,
+    hsnSummary,
     reference: {
       uoms: m.uoms,
       taxes: m.taxes,
@@ -486,13 +529,15 @@ async function readItemDraft(raw = {}, defaults = {}, ref, where) {
   const taxId = S(raw.tax || defaults.tax);
   const tax = taxId ? ref.taxes.find((t) => S(t._id) === taxId) : null;
   if (taxId && !tax) throw badRequest(`${where}: that GST rate was not found.`);
+  const rawHsn = txt(raw.hsnSac || defaults.hsnSac, 16);
+  const hsnSac = cleanHsn(rawHsn) || rawHsn.slice(0, 12) || undefined;
   return {
     name,
     uom: uom._id,
     materialGroup: group._id,
     type,
     tax: tax?._id,
-    hsnSac: txt(raw.hsnSac || defaults.hsnSac, 12) || undefined,
+    hsnSac,
     description: txt(raw.description, 1000) || undefined,
   };
 }
@@ -669,6 +714,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       comparisons: [],
       approvals: { added: 0, refreshed: 0 },
       catalogueUpdates: [],
+      hsnUpdates: [],
     };
     const reused = { suppliers: [], items: [] };
     // Preserve original choices if MongoDB retries a transaction.
@@ -678,6 +724,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
     }
     await withTransaction(async (session) => {
       created.catalogueUpdates.length = 0;
+      created.hsnUpdates.length = 0;
       for (const p of plans) {
         for (const lp of p.lPlans) { lp.item = lp.originalItem; lp.created = false; }
         for (const vp of p.vPlans) { vp.supplier = vp.originalSupplier; vp.created = false; }
@@ -702,7 +749,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       const supByName = new Map();
       const itemByName = new Map();
       const currentItems = await M("Item").find({ isProduct: { $ne: true } })
-        .select("sku name uom catalogueNo catalogueMake isActive").session(session || null).lean();
+        .select("sku name uom catalogueNo catalogueMake hsnSac isActive").session(session || null).lean();
       const identityByItem = new Map();
       for (const p of plans) {
         for (const vp of p.vPlans) {
@@ -785,6 +832,18 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
               if (result.matchedCount !== 1) throw conflict(`${where}: catalogue fields changed; re-read the workbook.`);
               Object.assign(lp.item, patch);
               created.catalogueUpdates.push({ _id: lp.item._id, sku: lp.item.sku, ...patch });
+            }
+            const nextHsn = lp.l.saveHsn === true && !lp.item.hsnSac ? cleanHsn(lp.l.hsnSac) : "";
+            if (nextHsn) {
+              const hsnRes = await M("Item").updateOne(
+                { _id: lp.item._id, $or: [{ hsnSac: { $exists: false } }, { hsnSac: null }, { hsnSac: "" }] },
+                { $set: { hsnSac: nextHsn, updatedBy: actor?._id } },
+                { ...opt, runValidators: true },
+              );
+              if (hsnRes.modifiedCount === 1) {
+                lp.item.hsnSac = nextHsn;
+                created.hsnUpdates.push({ _id: lp.item._id, sku: lp.item.sku, hsnSac: nextHsn });
+              }
             }
             continue;
           }
@@ -930,6 +989,9 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
     for (const x of created.catalogueUpdates)
       await recordAudit({ action: "UPDATE", module: "inventory", entityType: "Item", entityId: x._id, entityNumber: x.sku, actor,
         message: `Filled blank catalogue fields from comparison import (${fileName || "workbook"}): ${x.catalogueNo || ""} ${x.catalogueMake || ""}` }).catch(() => {});
+    for (const x of created.hsnUpdates)
+      await recordAudit({ action: "UPDATE", module: "inventory", entityType: "Item", entityId: x._id, entityNumber: x.sku, actor,
+        message: `Filled blank HSN/SAC (${x.hsnSac}) from comparison import (${fileName || "workbook"})` }).catch(() => {});
     for (const x of created.comparisons)
       await recordAudit({
         action: "CREATE",
@@ -1676,6 +1738,48 @@ export async function completeItemDetails({ id, lineId, body = {}, actor }) {
   });
 }
 
+/**
+ * Run Groq AI HSN verification on every line of a saved comparison without
+ * mutating any master data — returns advisory checks the buyer can review/apply.
+ */
+export async function checkComparisonHsn({ id }) {
+  const c = (await load(id)).toObject();
+  const itemIds = c.lines.map((l) => l.item).filter(Boolean);
+  const items = new Map(
+    (itemIds.length
+      ? await M("Item").find({ _id: { $in: itemIds } }).select("sku name hsnSac catalogueNo catalogueMake").lean()
+      : []
+    ).map((x) => [S(x._id), x]),
+  );
+  const input = c.lines.map((l, idx) => {
+    const it = l.item ? items.get(S(l.item)) : null;
+    return {
+      key: S(l._id) || String(idx),
+      description: l.description,
+      catalogueNo: l.catalogueNo || it?.catalogueNo || "",
+      catalogueMake: l.catalogueMake || it?.catalogueMake || "",
+      uom: l.uom,
+      currentHsn: it?.hsnSac || "",
+    };
+  });
+  const out = await checkItemsHsn(input);
+  return {
+    comparisonId: c._id,
+    summary: out.summary,
+    lines: c.lines.map((l, idx) => {
+      const k = S(l._id) || String(idx);
+      const it = l.item ? items.get(S(l.item)) : null;
+      return {
+        lineId: l._id,
+        itemId: l.item || null,
+        sku: it?.sku || l.itemSku || null,
+        currentHsn: it?.hsnSac || null,
+        hsnCheck: out.results.get(k) || null,
+      };
+    }),
+  };
+}
+
 /* ------------------------------------------------------------------------ *
  * Award → approval → supplier approved for the items → purchase order
  * ------------------------------------------------------------------------ */
@@ -1700,7 +1804,7 @@ export function awardProblems(c, vendorKey) {
   const bids = (c.lines || []).map(l => l.quotes?.find(q => q.vendor === vendorKey));
   const noRate = (c.lines || []).filter((_, i) => {
     const q = bids[i];
-    return !(q?.rate > 0 || (q?.included && q.rate === 0 && q.offer));
+    return !(q?.rate > 0 || (q?.included && q.rate === 0 && q.offer) || isZeroRateQuote(q));
   });
   if (!noRate.length && !bids.some(q => q?.rate > 0)) out.push('At least one priced line is required.');
   if (noRate.length)
@@ -1926,12 +2030,23 @@ export async function decideAward({ id, decision, note, actor }) {
 export function awardScope(c) {
   const problems = comparisonUnitProblems(c.lines);
   if (problems.length) throw conflict(problems.join(" "));
-  const lines = [], includedScope = [];
+  const lines = [], includedScope = [], skippedZeroRate = [];
   for (const {heading, rows} of lotGroups(c.lines)) for (const {line} of rows) {
     const bid = line.quotes.find(q => q.vendor === c.award.vendor);
     const description = [line.description, bid?.offer].filter(Boolean).join(' — ');
     if (bid?.included && bid.rate === 0 && bid.offer) {
       includedScope.push([heading, description, line.quantity + ' ' + line.uom].filter(Boolean).join(' · '));
+      continue;
+    }
+    if (isZeroRateQuote(bid)) {
+      skippedZeroRate.push({
+        lineId: line._id,
+        sno: line.sno,
+        description: line.description,
+        quantity: Number(line.quantity || 0),
+        uom: line.uom,
+        ...(heading ? { lotHeading: heading } : {}),
+      });
       continue;
     }
     if (!(bid?.rate > 0)) throw conflict('A comparison line has no awarded price.');
@@ -1944,7 +2059,7 @@ export function awardScope(c) {
       ...(heading ? { lotHeading:heading } : {}) });
   }
   if (!lines.length) throw conflict('At least one priced line is required.');
-  return { lines, includedScope };
+  return { lines, includedScope, skippedZeroRate };
 }
 
 export function poLinesOf(c) { return awardScope(c).lines; }
@@ -1968,7 +2083,7 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
       (S(body.termsTemplate) !== S(locked.template) || body.termsVersion !== locked.version)) {
       throw conflict("The PO must use the terms approved with this award.");
     }
-    const {lines, includedScope} = awardScope(c);
+    const { lines, includedScope, skippedZeroRate } = awardScope(c);
     const po = await createPurchaseOrder({
       supplier: c.award.supplier,
       ...(!locked ? { termsTemplate: body.termsTemplate, termsVersion: body.termsVersion } : {}),
@@ -1985,11 +2100,14 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
     });
     c.purchaseOrder = po._id;
     c.purchaseOrderNumber = po.number;
+    const skippedNote = skippedZeroRate.length
+      ? ` (${skippedZeroRate.length} zero-rate item(s) excluded from PO)`
+      : "";
     log(
       c,
       actor,
       "PO_RAISED",
-      `Purchase order ${po.number} raised to ${c.award.supplierName}`,
+      `Purchase order ${po.number} raised to ${c.award.supplierName}${skippedNote}`,
     );
     await c.save();
     await recordAudit({
@@ -1999,9 +2117,13 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
       entityId: c._id,
       entityNumber: c.number,
       actor,
-      message: `Purchase order ${po.number} raised from the award`,
+      message: `Purchase order ${po.number} raised from the award${skippedNote}`,
     }).catch(() => {});
-    return { purchaseOrder: { _id: po._id, number: po.number }, created: true };
+    return {
+      purchaseOrder: { _id: po._id, number: po.number },
+      created: true,
+      skippedZeroRateCount: skippedZeroRate.length,
+    };
   });
 }
 
@@ -2059,6 +2181,7 @@ export default {
   createSupplierFor,
   createItemFor,
   completeItemDetails,
+  checkComparisonHsn,
   readItemDetails,
   contentKeyOf,
   submitAward,
@@ -2073,6 +2196,7 @@ export default {
   taxFor,
   describeChanges,
   awardProblems,
+  awardScope,
   poLinesOf,
 };
 
