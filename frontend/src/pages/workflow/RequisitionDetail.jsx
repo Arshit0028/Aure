@@ -5,6 +5,7 @@ import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck, UserPl
 import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import {
+  cancelRequisition,
   decideRequisition,
   createRfq,
   createPurchaseOrder,
@@ -96,6 +97,7 @@ export default function RequisitionDetail() {
   const [supplierRefresh,setSupplierRefresh]=useState(0);
   const [decideOpen, setDecideOpen] = useState(null); // 'approve' | 'reject'
   const [comment, setComment] = useState("");
+  const [cancelReason, setCancelReason] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const navigate = useNavigate();
@@ -349,6 +351,23 @@ export default function RequisitionDetail() {
         }
       />
 
+      {mr.nationalProject && <div className="banner" style={{ marginBottom:14 }}>
+        {can("projects.read") ? <Link to={`/projects/${mr.nationalProject}`}>{mr.projectNumber}</Link> : mr.projectNumber}
+        {" · BOQ revision "}{mr.projectRevision}{" · "}{new Set(mr.lines.map(l => l.projectPoint)).size} BOQ points
+        {isDraft && <p>Quantities are held for this request. To change lines, cancel it and select materials again on the project.</p>}
+        {isDraft && desk === "store" && can("inventory.update","inventory.cancel") &&
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCancelReason("")}>Cancel BOQ request</button>}
+      </div>}
+      {cancelReason !== null && <Modal open title="Cancel BOQ request" onClose={() => setCancelReason(null)}>
+        <label>Reason for cancellation
+          <textarea value={cancelReason} maxLength={500} onChange={e => setCancelReason(e.target.value)}/>
+        </label>
+        <button type="button" className="btn btn-danger" disabled={busy || !cancelReason.trim()}
+          onClick={() => run(() => cancelRequisition(id,{reason:cancelReason.trim()}), () => setCancelReason(null))}>
+          Cancel and release quantities
+        </button>
+      </Modal>}
+
       {/* A draft is with the store and nowhere else: said plainly, on both desks. */}
       {isDraft && mr.review?.state !== "RETURNED" && (
         <div className="banner tone-warn" role="status" style={{ marginBottom: 14 }}>
@@ -364,7 +383,7 @@ export default function RequisitionDetail() {
       )}
       {mr.review?.state === "RETURNED" && isDraft && (
         <div className="banner tone-warn" role="status" style={{ marginBottom: 14 }}>
-          Returned by {mr.review.byName || "the purchase desk"}{mr.review.at ? ` on ${fmtDate(mr.review.at)}` : ""}: <b>{mr.review.comment}</b>. Change the requisition and send it again.
+          Returned by {mr.review.byName || "the purchase desk"}{mr.review.at ? ` on ${fmtDate(mr.review.at)}` : ""}: <b>{mr.review.comment}</b>. {mr.nationalProject ? "Check the BOQ before resubmitting." : "Change the requisition and send it again."}
         </div>
       )}
       {mr.review?.state === "REJECTED" && (

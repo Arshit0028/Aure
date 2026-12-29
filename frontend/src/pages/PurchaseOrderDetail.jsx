@@ -194,7 +194,7 @@ export default function PurchaseOrderDetail() {
         actions={
           <>
             <StatusPill value={po.status} />
-            {po.status === "DRAFT" && can("purchase.create", "purchase.update") && (
+            {po.status === "DRAFT" && !(po.nationalProject && po.materialRequest) && can("purchase.create", "purchase.update") && (
               <button className="btn" disabled={busy || printing} onClick={() => setAddingLines(true)}>
                 <Plus size={14} /> Add items
               </button>
@@ -271,7 +271,7 @@ export default function PurchaseOrderDetail() {
           {po.nationalProject&&<Panel title="National project"><Link to={`/projects/${po.nationalProject}`}>{po.projectNumber||"Open project"}</Link>{po.projectPointCode&&<p>BOQ point {po.projectPointCode}</p>}</Panel>}
           <Panel
             title={"Order lines · " + (po.lines?.length || 0)}
-            actions={po.status === "DRAFT" && can("purchase.create", "purchase.update") ? (
+            actions={po.status === "DRAFT" && !(po.nationalProject && po.materialRequest) && can("purchase.create", "purchase.update") ? (
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAddingLines(true)}>
                 <Plus size={13} /> Add items
               </button>
@@ -300,6 +300,10 @@ export default function PurchaseOrderDetail() {
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                         {l.catalogueNo && <div className="po-line-note">CAT No. {l.catalogueNo}</div>}
+                        {po.nationalProject && l.allocations?.filter(a => a.projectPoint).map(a =>
+                          <div className="po-line-note" key={a.materialRequestLine}>
+                            BOQ {a.projectPointCode} · {a.materialRequestNumber} · {a.quantity}
+                          </div>)}
                         {l.item?.name && l.description && l.description !== l.item.name && <div className="po-line-note">{l.description}</div>}
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}

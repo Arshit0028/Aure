@@ -1,3 +1,4 @@
+import { allowedPoints } from './boqRequisitions.js';
 import mongoose from 'mongoose';
 import { NationalProject as Project,NationalProjectEvent as Event,NationalProjectDocument as Doc } from '../../models/nationalProject.js';
 import { requireNationalPlant } from '../../services/civilBoq.js';
@@ -358,6 +359,7 @@ export async function manageProject({plant,id,actor,body,session,remove=false}) 
     if (p.salesOrder || [p.cashIn,p.cashOut,p.totalExpense,p.totalMaterial,p.totalBilled].some(Boolean)
         || p.points.some(x=>x.executed || x.billed || x.materials.some(m=>m.issued))
         || await M('PurchaseOrder').exists({plant,nationalProject:p._id}).session(session)
+        || await M('MaterialRequest').collection.findOne({plant:p.plant,nationalProject:p._id,source:'PROJECT_BOQ',status:{$ne:'CANCELLED'}},{session,projection:{_id:1}})
         || await Event.exists({plant,project:p._id,$or:[
           {status:'PENDING'}, {accountingRef:{$ne:null}},
           {kind:{$in:['ISSUE','EXECUTION','RA_BILL','EXPENSE','PAYMENT']},status:'POSTED'}
@@ -495,7 +497,7 @@ export async function detail(plant,id,actor,{page=1}={}){
     const st=poBillingMap.get(String(o._id))||{billedGrandPaise:0,paidPaise:0,billCount:0};
     return {...o,billedGrandPaise:st.billedGrandPaise,paidPaise:st.paidPaise,billCount:st.billCount};
   });
-  return {canAdminProject:isProjectAdmin(actor),project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
+  return {canRequestBoq:allowedPoints(projectObj,actor).length>0,canAdminProject:isProjectAdmin(actor),project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');

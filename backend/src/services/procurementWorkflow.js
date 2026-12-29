@@ -213,6 +213,7 @@ export async function assertItemMasterLines(rawLines = []) {
 }
 
 async function createRequisitionUnlocked({ payload = {}, actor }) {
+  if (payload.source === "PROJECT_BOQ") throw badRequest("Raise a BOQ requisition from its National project.");
   await assertItemMasterLines(payload.lines);
   const lines = (payload.lines || [])
     .map((l) => ({
@@ -301,6 +302,9 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
 export async function updateRequisition({ id, payload = {}, actor }) {
   const doc = await MaterialRequest.findById(id);
   if (!doc) throw notFound("Purchase requisition not found");
+  if (doc.nationalProject && payload.lines !== undefined) {
+    throw conflict("BOQ lines are locked. Cancel this request and select the corrected quantities on the project.");
+  }
   if (!["DRAFT", "REJECTED"].includes(doc.status)) {
     throw conflict(
       `${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} and can no longer be edited. Cancel it and raise a new one.`,
@@ -1398,7 +1402,9 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
   if (quoted && !quoted.length) throw conflict(`Nothing quoted on ${quote.number} is still open on ${mr.number}.`);
   const selected = lines?.length
     ? lines.map((input) => {
-        const match = outstanding.find((x) => String(x.line._id) === String(input.requisitionLine) || String(asId(x.line.item)) === String(input.item));
+        const match = mr.nationalProject
+          ? outstanding.find((x) => String(x.line._id) === String(input.requisitionLine))
+          : outstanding.find((x) => String(x.line._id) === String(input.requisitionLine) || String(asId(x.line.item)) === String(input.item));
         if (!match) throw badRequest("One of the order lines is not outstanding on this requisition.");
         const qty = round2(Number(input.quantity ?? match.remaining));
         if (!(qty > 0)) throw badRequest("Order quantity must be greater than zero.");

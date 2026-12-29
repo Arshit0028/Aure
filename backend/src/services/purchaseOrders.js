@@ -1,3 +1,4 @@
+import { orderOrigin, validateOrderPlan } from '../modules/projects/boqRequisitions.js';
 import { snapshot as termsSnapshot } from './termsLibrary.js';
 import mongoose from 'mongoose';
 import {choosePurchaseUnit} from './purchaseUnitPolicy.js';
@@ -118,16 +119,32 @@ export async function orderTerms(service, template, version) {
   return terms;
 }
 
+function requireProjectAccess(actor) {
+  const has = permission => actor?.permissionSet?.has(permission);
+  if (!has('*') && (!has('projects.read') || !['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(has)))
+    throw Object.assign(new Error('Operational National project access is required.'), { status:403, statusCode:403, expose:true });
+}
+
 async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, termsTemplate, termsVersion, freight = 0,
   supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }, { comparisonTerms, comparisonAward = false, includedScope = [] } = {}) {
   const national= nationalProject ? await requireNationalPlant() : null;
-  if(national&&!actor?.permissionSet?.has('*')&&(!actor?.permissionSet?.has('projects.read')||!['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>actor.permissionSet.has(k))))throw Object.assign(new Error('Operational National project access is required.'),{status:403,statusCode:403,expose:true});
+  if (national) requireProjectAccess(actor);
   if(projectPoint&&!nationalProject)throw badRequest('Choose the National project before its BOQ point.');
   if(national&&plant&&S(plant)!==S(national._id))throw conflict('Project purchase order must belong to National.');
   if(national&&(salesOrder||workOrder))throw badRequest('A project PO must use the project link, not a separate SO/WO cost target.');
   if(national&&Array.isArray(lines)&&lines.some(l=>(l.allocations||[]).length))throw badRequest('Project purchases use manual PO lines. Existing requisitions retain their original cost links.');
   if (requestKey && !dryRun) {
     const again = await M('PurchaseOrder').findOne({ requestKey: String(requestKey) }).lean();
+    if (again?.nationalProject && again.materialRequest && !nationalProject) {
+      const scope = await requireNationalPlant();
+      requireProjectAccess(actor);
+      const allocations = rows => rows.flatMap(l => (l.allocations || []).map(a =>
+        [S(a.materialRequest), S(a.materialRequestLine), S(l.item), Number(a.quantity)].join('/'))).sort().join('|');
+      if (S(again.plant) !== S(scope._id) || S(again.createdBy) !== S(actor?._id) || S(again.supplier) !== S(supplier)
+          || !Array.isArray(lines) || lines.some(l => !l.allocations?.length) || allocations(again.lines) !== allocations(lines))
+        throw conflict('This request was already used for another purchase order.');
+      return again;
+    }
     if (again) {if(S(again.nationalProject)!==S(nationalProject)||S(again.projectPoint)!==S(projectPoint)||(national&&S(again.plant)!==S(national._id)))throw conflict('This request was already used for another purchase order.');return again;}
   }
   if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
@@ -173,25 +190,36 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   const catOf=new Map(materials.map(i=>[S(i._id),i.catalogueNo]));
 
   const run = async (session) => {
-    let projectLink={};
-    if(national){
-      if(!mongoose.isValidObjectId(nationalProject)||projectPoint&&!mongoose.isValidObjectId(projectPoint))throw badRequest('Invalid National project or BOQ point.');
-      const project=await M('NationalProject').findOne({_id:nationalProject,plant:national._id}).select('number status points._id points.code').session(session).lean();
-      if(!project)throw notFound('Project not found in the working plant.');
-      if(project.status==='CLOSED')throw conflict('Closed project cannot receive a new purchase order.');
-      const point=projectPoint&&project.points.find(p=>S(p._id)===S(projectPoint));
-      if(projectPoint&&!point)throw badRequest('Choose a BOQ point belonging to this project.');
-      const owned=await M('Item').countDocuments({_id:{$in:itemIds},plant:national._id,isActive:{$ne:false},type:service?'SERVICE':{$in:['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET']}}).session(session);
-      if(owned!==itemIds.length)throw badRequest('Every project purchase item must belong to the National catalogue and match the material/service PO type.');
-      if(warehouse&&(!mongoose.isValidObjectId(warehouse)||!await M('Warehouse').exists({_id:warehouse,plant:national._id,isActive:{$ne:false}}).session(session)))throw badRequest('Choose a National warehouse.');
-      projectLink={nationalProject:project._id,projectNumber:project.number,...(point?{projectPoint:point._id,projectPointCode:point.code}:{})};
-      // Serialize creation with project closure/revision. No cost or stock is posted here.
-      if(!dryRun){const changed=await M('NationalProject').updateOne({_id:project._id,plant:national._id,status:{$ne:'CLOSED'}},{$inc:{version:1}},{session});if(changed.modifiedCount!==1)throw conflict('Project changed. Refresh and retry.');}
-    }
     const mrIds = [...new Set(lines.flatMap((l) => (l.allocations || []).map((a) => S(a.materialRequest))))];
     const mrs = mrIds.length ? await M('MaterialRequest').find({ _id: { $in: mrIds.map(oid) } }).session(session).lean() : [];
     const mrOf = new Map(mrs.map((m) => [S(m._id), m]));
 
+    const origin = orderOrigin(mrs, lines);
+    const purchasePlant = origin ? await requireNationalPlant() : national;
+    if (origin) {
+      requireProjectAccess(actor);
+      if (service || salesOrder || workOrder || (plant && S(plant) !== S(purchasePlant._id))
+          || mrs.some(m => S(m.plant) !== S(purchasePlant._id)))
+        throw conflict('BOQ requisitions must stay with the original National project and plant.');
+    }
+    let projectLink={};
+    if (purchasePlant) {
+      const projectId = origin?.project || nationalProject;
+      const pointId = origin?.point || projectPoint;
+      if(!mongoose.isValidObjectId(projectId)||pointId&&!mongoose.isValidObjectId(pointId))throw badRequest('Invalid National project or BOQ point.');
+      const project=await M('NationalProject').findOne({_id:projectId,plant:purchasePlant._id}).select(origin ? 'plant number status points' : 'number status points._id points.code').session(session).lean();
+      if(!project)throw notFound('Project not found in the working plant.');
+      if(project.status==='CLOSED')throw conflict('Closed project cannot receive a new purchase order.');
+      const point=pointId&&project.points.find(p=>S(p._id)===S(pointId));
+      if(pointId&&!point)throw badRequest('Choose a BOQ point belonging to this project.');
+      if (origin) await validateOrderPlan(project, origin, session);
+      const owned=await M('Item').countDocuments({_id:{$in:itemIds},plant:purchasePlant._id,isActive:{$ne:false},type:service?'SERVICE':{$in:['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET']}}).session(session);
+      if(owned!==itemIds.length)throw badRequest('Every project purchase item must belong to the National catalogue and match the material/service PO type.');
+      if(warehouse&&(!mongoose.isValidObjectId(warehouse)||!await M('Warehouse').exists({_id:warehouse,plant:purchasePlant._id,isActive:{$ne:false}}).session(session)))throw badRequest('Choose a National warehouse.');
+      projectLink={nationalProject:project._id,projectNumber:project.number,...(point?{projectPoint:point._id,projectPointCode:point.code}:{})};
+      // Serialize creation with project closure/revision. No cost or stock is posted here.
+      if(!dryRun){const changed=await M('NationalProject').updateOne({_id:project._id,plant:purchasePlant._id,status:{$ne:'CLOSED'}},{$inc:{version:1}},{session});if(changed.modifiedCount!==1)throw conflict('Project changed. Refresh and retry.');}
+    }
     const built = lines.map((l) => {
       const allocations = (l.allocations || []).filter((a) => Number(a.quantity) > 0).map((a) => {
         const mr = mrOf.get(S(a.materialRequest));
@@ -203,7 +231,9 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
         const open = r3(Number(ml.quantity || 0) - Number(ml.orderedQty || 0));
         const qty = r3(a.quantity);
         if (qty > open) throw conflict(`${mr.number}: ${qty} asked, ${open} still open on that line.`, { code: 'OVER_ORDER' });
-        return { materialRequest: mr._id, materialRequestNumber: mr.number, materialRequestLine: ml._id, quantity: qty, releasedQty: 0, _ml: ml, _mr: mr };
+        return { materialRequest: mr._id, materialRequestNumber: mr.number, materialRequestLine: ml._id, quantity: qty, releasedQty: 0,
+          ...(origin ? { projectPoint: ml.projectPoint, projectPointCode: ml.projectPointCode } : {}),
+          _ml: ml, _mr: mr };
       });
       const quantity = allocations.length ? r3(allocations.reduce((t, a) => t + a.quantity, 0)) : r3(l.quantity);
       if (!(quantity > 0)) throw badRequest('Every line needs a quantity above zero.');
@@ -238,7 +268,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
      * an order with no store (the one a comparison sheet raises) was refused the moment a second
      * plant had a document profile — for a missing GSTIN that both plants had (round 70).
      */
-    const deliveringPlant = national?._id || plant || (await derivePlant('PurchaseOrder', {
+    const deliveringPlant = purchasePlant?._id || plant || (await derivePlant('PurchaseOrder', {
       warehouse: whId,
       materialRequest: firstMr?._id,
       workOrder: (mrs.length === 1 ? firstMr.workOrder : undefined) || serviceFor.workOrder,
@@ -497,6 +527,8 @@ async function addDraftPurchaseOrderLinesUnlocked({ id, lines = [], manualReason
 
   const poPreview = await M('PurchaseOrder').findById(id).lean();
   if (!poPreview) throw notFound('Purchase order not found.');
+  if (poPreview.nationalProject && poPreview.materialRequest)
+    throw conflict('Order extra materials through the BOQ requisition. Manual items need a separate PO.');
   if (poPreview.status !== 'DRAFT') {
     throw conflict(`${poPreview.number} is ${String(poPreview.status).toLowerCase().replace(/_/g, ' ')} — items can only be added while a purchase order is in Draft state.`);
   }
