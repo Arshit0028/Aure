@@ -128,8 +128,8 @@ export default function BomUpload() {
         title="That order line is not waiting for a work order"
         body="It may have been cancelled, or a work order may already be open against it."
         action={
-          <Link className="btn btn-signal" to="/workflow">
-            Back to the work order queue
+          <Link className="btn btn-signal" to="/production/work-orders">
+            Back to production
           </Link>
         }
       />
@@ -216,7 +216,7 @@ export default function BomUpload() {
         subtitle={`${line.item?.name || ""} — ${line.item?.sku || ""} · ${fmtNum(quantity, 0)} off`}
         actions={
           <>
-            <Link className="btn btn-ghost" to="/workflow">
+            <Link className="btn btn-ghost" to="/production/work-orders">
               Cancel
             </Link>
             <button

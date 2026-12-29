@@ -433,6 +433,10 @@ router.get('/work-orders/:id/product-serials', authenticate, requirePermission('
 router.post('/work-orders/:id/product-serials', authenticate, requirePermission('production.update'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).assignWorkOrderSerials({id:req.params.id,serialIds:req.body?.serialIds,actor:req.user}))));
 router.use('/work-orders', crudRouter({
   model: WorkOrder, module: 'production', entityType: 'WorkOrder',
+  beforeRead: async doc => {
+    const { isWaiting } = await import('../../middleware/designHandover.js');
+    doc.withDesign = await isWaiting(doc);
+  },
   createDocument:async(payload,req)=>(await import('../../services/productSerials.js')).saveWorkOrderWithSerials(payload,req.user),
   searchable: ['number'], filters: ['status', 'priority', 'item', 'salesOrder'],
   populate: [{ path: 'item', select: 'sku name' }],

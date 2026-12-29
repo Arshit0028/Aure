@@ -1,0 +1,9 @@
+.queue-choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px }
+.queue-filter { position:relative; min-width:0 }
+.queue-filter label { display:block; color:var(--text-2); font-size:12px; margin-bottom:6px }
+.queue-filter .input { width:100%; padding-right:36px; text-overflow:ellipsis }
+.queue-filter > button { position:absolute; right:2px; bottom:2px; font-size:18px; height:31px }
+.queue-filter__list { position:absolute; inset:calc(100% + 4px) 0 auto; max-height:242px; overflow:auto; z-index:30; background:var(--surface,Canvas); color:var(--text,CanvasText); border:1px solid var(--border,#ced5df); box-shadow:0 8px 22px #18274320; border-radius:10px }
+.queue-filter__list > div { padding:10px 12px; font-size:13px; cursor:pointer; overflow-wrap:anywhere }
+.queue-filter__list > div:is(:hover,[aria-selected=true]) { background:#14988420 }
+@media(max-width:620px) { .queue-choices { grid-template-columns:1fr } }

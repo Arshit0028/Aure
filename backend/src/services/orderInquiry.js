@@ -571,6 +571,7 @@ export async function validateLinkedQuotation({ quote, session, forOrder = false
   return { inquiry: inq, fingerprint };
 }
 export async function convertToOrder(args) {
+  if (args.direct) throw conflict('Convert the inquiry through Design before Production handover.');
   return withInquiryLock(args.id, () => convertToOrderUnlocked(args));
 }
 async function convertToOrderUnlocked({ id, body = {}, actor, direct = false, reason }) {
@@ -815,7 +816,7 @@ export async function getInquiry({ id, actor }) {
       sendToDesign: salesWriter && inq.status === 'DRAFT', decide: salesWriter && ['SENT', 'ON_HOLD'].includes(inq.design?.approvalStatus),
       convert: salesWriter && inq.status === 'APPROVED' && !inq.salesOrder, close: salesWriter && !CLOSED.includes(inq.status),
       assign: dw.canAssignDesign(actor) && WITH_DESIGN.includes(inq.status), work: WITH_DESIGN.includes(inq.status) && dw.canWork(inq.design, actor).ok && has(actor, 'design.update'),
-      waive: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), directForward: dw.isManagement(actor) && OPEN.includes(inq.status) && !inq.salesOrder,
+      waive: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), directForward: false,
     },
     mine,
   };

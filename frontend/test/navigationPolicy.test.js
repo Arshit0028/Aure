@@ -16,13 +16,13 @@ test('national separates projects, equipment and sop modules while keeping worki
   const allPerms=['projects.read','production.read','maintenance.read','sales.read'];
   // Default (NEMR) preserves NEMR modules & items untouched and hides all National-only modules/items
   const nemr=filterNavigation(nav,allPerms,[]);
-  assert.deepEqual(nemr.map(m=>m.id),['overview','workflow','upkeep','sales','production']);
+  assert.deepEqual(nemr.map(m=>m.id),['overview','upkeep','sales','production']);
   assert.deepEqual(nemr.find(m=>m.id==='overview').sections[0].items.map(i=>i.to),['/']);
   assert.deepEqual(nemr.find(m=>m.id==='sales').sections[0].items.map(i=>i.to),['/sales/orders','/sales/complaints']);
   assert.deepEqual(nemr.find(m=>m.id==='production').sections[0].items.map(i=>i.to),['/production/work-orders','/production/panel-orders']);
-  // National separates Projects, SS & Clean Room, and SOP & Floor while retaining working shared modules (workflow, upkeep, complaints) and hiding HT/LT panel-orders
+  // National separates Projects, SS & Clean Room, and SOP & Floor while retaining working shared modules (upkeep, complaints) and hiding HT/LT panel-orders
   const national=filterNavigation(nav,allPerms,[],{national:true});
-  assert.deepEqual(national.map(m=>m.id),['overview','projects','equipment','sop','workflow','upkeep','sales','production']);
+  assert.deepEqual(national.map(m=>m.id),['overview','projects','equipment','sop','upkeep','sales','production']);
   assert.deepEqual(national.find(m=>m.id==='overview').sections[0].items.map(i=>i.to),['/national/hub','/']);
   assert.deepEqual(national.find(m=>m.id==='sales').sections[0].items.map(i=>i.to),['/sales/orders','/sales/proforma','/sales/complaints']);
   assert.deepEqual(national.find(m=>m.id==='production').sections[0].items.map(i=>i.to),['/sop','/production/work-orders']);

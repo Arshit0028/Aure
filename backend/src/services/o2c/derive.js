@@ -278,7 +278,7 @@ export function deriveOne(ctx, so, policy) {
   /* ---------------------------- 4. Planning & materials ---------------------------- */
   if (confirmed && !cancelled && wos.length) {
     const planned = wos.filter((w) => w.plannedAt || (!enforced && w.plannedStart));
-    const handed = Boolean(lc?.productionHandover?.at) || !enforced || !policy.managementApprovalBeforeRelease;
+    const handed = Boolean(lc?.productionHandover?.at) || !enforced;
     set('O2C-401', planned.length === wos.length ? { status: 'DONE', at: lc?.planning?.at, by: lc?.planning?.byName, summary: wos.map((w) => `${w.number} ${ymd(w.plannedStart) || '—'} → ${ymd(w.plannedEnd) || '—'}`).join('; ') }
       : { status: handed ? 'IN_PROGRESS' : 'WAITING', summary: `${planned.length} of ${wos.length} work order(s) planned` });
     const checked = wos.filter((w) => w.materialStatus && w.materialStatus !== 'NOT_CHECKED');

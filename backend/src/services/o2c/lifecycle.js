@@ -269,23 +269,44 @@ async function snapshotDocuments(soId) {
   return docs.map((d) => ({ doc: d._id, docType: d.docType, title: d.title, version: d.version || 1, reference: d.reference || undefined, approvalStatus: d.approval?.status || undefined }));
 }
 
+// Run only after commit. The line lock and remaining-quantity check live in
+// openWorkOrder. Do not acknowledge Production or set any planned dates here.
+export async function openConfirmedLines(order, actor, services = {}) {
+  if (!order.confirmedAt || ['CANCELLED', 'CLOSED'].includes(order.status)) return;
+  const openWorkOrder = services.openWorkOrder || (await import('../orderWorkflow.js')).openWorkOrder;
+  const linePlan = services.linePlan || (await import('../woMaterialPlan.js')).linePlan;
+  const failed = [];
+  for (const line of order.lines || []) {
+    if (!line.item || !(line.quantity > 0)) continue;
+    try {
+      if ((await linePlan(order._id, line)).remaining > 0) {
+        await openWorkOrder({ orderId: order._id, lineId: line._id, actor });
+      }
+    } catch (error) {
+      // Confirmation has committed. Keep processing other lines and give
+      // Design an actionable exception instead of inviting a second punch.
+      failed.push(String(line._id));
+      console.error('[confirmation] work order creation failed', order.number, line._id, error.message);
+    }
+  }
+  if (failed.length) {
+    await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: order._id,
+      entityNumber: order.number, actor, message: 'Review work orders for lines ' + failed.join(', ') });
+    await tell('design.update', { order, title: `${order.number} needs work order review`,
+      body: `Check ${failed.length} line(s) before handover. The sales order is already confirmed.`, severity: 'WARNING' });
+  }
+}
+
 /** Called by confirmOrder: the confirmed order goes to Design for technical review. */
 export async function onOrderConfirmed({ order, actor }) {
-  const policy = await getPolicy();
   const lc = await ensureLifecycle(order, { newOrder: true });
   pushHistory(lc, 'SALES_ORDER', `${order.number} confirmed`, actor);
   let docs = [];
-  /* Management forwarded the order (or its inquiry) straight to Production: it goes there now. */
-  if (lc.directForward?.at && !lc.productionHandover?.at) {
-    Object.assign(lc.productionHandover, { note: `Forwarded directly by management (Design unavailable): ${lc.directForward.reason}`, by: lc.directForward.by, byName: lc.directForward.byName, at: new Date() });
-    pushHistory(lc, 'PRODUCTION_HANDOVER', 'Confirmed — handed to Production as management directed', actor, lc.directForward.reason);
-    await lc.save();
-    await tell('production.update', { order, title: `${order.number} forwarded to Production by management`, body: `${lc.directForward.reason}. Plan its work orders (O2C-401).`, severity: 'WARNING' });
-    return lc;
-  }
+  // An unconfirmed legacy inquiry may have requested a direct transfer.
+  if (!lc.productionHandover?.at) lc.directForward = undefined;
   /* Converted from an order inquiry: Design already has it (same engineer, the customer's approval kept). */
   const fromInquiry = Boolean(lc.designWork?.fromInquiry?.inquiry);
-  const handedNow = policy.designHandoverOnConfirm && !lc.designHandover?.at;
+  const handedNow = !lc.designHandover?.at;
   if (handedNow) {
     docs = await snapshotDocuments(order._id);
     Object.assign(lc.designHandover, { note: 'Handed over on confirmation', by: actor?._id, byName: nameOf(actor), at: new Date(), documents: docs });
@@ -295,6 +316,7 @@ export async function onOrderConfirmed({ order, actor }) {
     }
   }
   await lc.save();
+  await openConfirmedLines(order, actor);
   if (handedNow) await sendHandoverDocuments(order, actor, 'Handed over on confirmation');
   if (lc.designHandover?.at) {
     const engineer = fromInquiry ? lc.designWork?.engineer : null;
@@ -498,9 +520,7 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
   if (!Array.isArray(workOrders) || !workOrders.length) throw badRequest('Plan at least one work order: planned start, planned end and sequence.');
   return withOrderLock(so._id, async () => {
     const lc = await ensureLifecycle(so);
-    const policy = await getPolicy();
-    const parallel = policy.parallelDesignActive && Boolean(so.confirmedAt) && !lc.productionHandover?.at && !['CANCELLED','CLOSED'].includes(so.status);
-    if (lc.enforced && policy.managementApprovalBeforeRelease && !lc.productionHandover?.at && !parallel) throw conflict(`${so.number} has not been handed over to Production yet (O2C-309) — it is planned once drawings and BOM are frozen.`);
+    if (lc.enforced && !lc.productionHandover?.at) throw conflict(`${so.number} has not been handed over to Production yet (O2C-309) — it is planned once drawings and BOM are frozen.`);
     const live = await M('WorkOrder').find({ salesOrder: so._id, status: LIVE_WO }).select('number productionStage plannedStart plannedEnd').lean();
     const byId = new Map(live.map((w) => [S(w._id), w]));
     const wcIds = workOrders.map((w) => w.workCenter).filter(Boolean);
@@ -530,10 +550,10 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
     if (lc.productionHandover?.at && !lc.productionHandover.acknowledgedAt) Object.assign(lc.productionHandover, { acknowledgedBy: actor?._id, acknowledgedByName: nameOf(actor), acknowledgedAt: now, acknowledgeNote: 'Acknowledged by planning' });
     Object.assign(lc.planning, { status: all ? 'PLANNED' : 'NOT_PLANNED', by: actor?._id, byName: nameOf(actor), at: now });
     lc.planning.workOrders = planned;
-    pushHistory(lc, 'PRODUCTION_PLANNING', `${rows.length} work order(s) planned${all ? ' — plan complete' : ` (${planned.length} of ${live.length})`}${parallel ? ' — temporary parallel Design mode' : ''}`, actor, note);
+    pushHistory(lc, 'PRODUCTION_PLANNING', `${rows.length} work order(s) planned${all ? ' — plan complete' : ` (${planned.length} of ${live.length})`}`, actor, note);
     await lc.save();
     await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor,
-      message: `Production plan${parallel ? ' (temporary parallel Design)' : ''}: ${rows.map((r) => `${r.number} ${r.plannedStart.toISOString().slice(0, 10)} → ${r.plannedEnd.toISOString().slice(0, 10)}${r.sequence ? ` #${r.sequence}` : ''}`).join('; ')}` });
+      message: `Production plan: ${rows.map((r) => `${r.number} ${r.plannedStart.toISOString().slice(0, 10)} → ${r.plannedEnd.toISOString().slice(0, 10)}${r.sequence ? ` #${r.sequence}` : ''}`).join('; ')}` });
     return lc;
   });
 }
@@ -550,9 +570,7 @@ export async function planSharedProduction({soId,workOrderIds,plannedStart,plann
       const order=await M('SalesOrder').findOne({_id:so._id,plant:so.plant,deletedAt:null,status:{$nin:['CANCELLED','CLOSED']}}).session(session);
       if(!order||!order.confirmedAt) throw conflict('Only confirmed open sales orders can be planned.');
       const lc=await ensureLifecycle(order,{session});
-      const policy=await getPolicy();
-      const parallel=policy.parallelDesignActive&&!lc.productionHandover?.at;
-      if(lc.enforced&&policy.managementApprovalBeforeRelease&&!lc.productionHandover?.at&&!parallel) throw conflict('Production handover is required for this order.');
+      if (lc.enforced && !lc.productionHandover?.at) throw conflict('Production handover is required for this order.');
       const filter={salesOrder:order._id,plant:order.plant,status:LIVE_WO};
       const live=await M('WorkOrder').find(filter).select('number status productionStage actualStart producedQty plannedStart plannedEnd planSequence planWorkCenter').session(session).lean();
       const byId=new Map(live.map(w=>[S(w._id),w]));

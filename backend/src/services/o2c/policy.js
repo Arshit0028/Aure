@@ -2,7 +2,7 @@ import { O2cPolicy } from '../../models/orderLifecycle.js';
 import { recordAudit } from '../audit.js';
 import { badRequest } from '../../utils/errors.js';
 import { remember, dependsOn } from '../cache.js';
-import { parallelDesignWindow } from './parallelDesign.js';
+
 
 /**
  * Company switches for the order-to-cash gates. Defaults follow the flowchart; an administrator
@@ -12,7 +12,7 @@ import { parallelDesignWindow } from './parallelDesign.js';
 
 export const SWITCHES = {
   commercialReviewToConfirm: 'Sales reviews the customer PO (commercial terms, scope, delivery) before the order is confirmed',
-  designHandoverOnConfirm: 'Confirming an order hands it to Design for technical review',
+
   technicalReviewBeforeCosting: 'Design completes the technical review before costing goes to management',
   finalCostSheetRequired: 'Each work order\'s cost sheet is finalised by costing before the order is costed (off: BOM at item rates is accepted)',
   managementApprovalBeforeRelease: 'Management approves the order\'s costing and margin, drawings and BOM are frozen and handed to production before any work order is released',
@@ -42,7 +42,7 @@ export async function getPolicy() {
   for (const k of Object.keys(DEFAULTS)) if (stored && stored[k] != null) p[k] = stored[k];
   const off = gatesOffByServer();
   if (off) for (const k of Object.keys(SWITCHES)) p[k] = false;
-  return { ...p, ...parallelDesignWindow(process.env.O2C_PARALLEL_DESIGN_UNTIL), overriddenByServer: off, note: stored?.note || '', updatedAt: stored?.updatedAt ? new Date(stored.updatedAt) : null, updatedBy: stored?.updatedByName || null, switches: SWITCHES };
+  return { ...p, designHandoverOnConfirm: true, parallelDesignActive: false, parallelDesignUntil: null, overriddenByServer: off, note: stored?.note || '', updatedAt: stored?.updatedAt ? new Date(stored.updatedAt) : null, updatedBy: stored?.updatedByName || null, switches: SWITCHES };
 }
 
 export async function setPolicy(body = {}, actor) {

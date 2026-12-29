@@ -254,51 +254,6 @@ const ALL_MODULES = [
   },
 
   {
-    id: "workflow",
-    domains: [],
-    label: "Plant flow",
-    caption: "Every work order, end to end",
-    icon: Route,
-    hue: "teal",
-    home: "/workflow",
-    /* Round 65: Plant flow tracks the work order queue only. Sales orders, purchase requisitions and
-       RFQs each live on their own desk (Sales, Design, Production, Store, Purchase); listing them
-       here as well made people think there were two of each. */
-    visibleWith: [
-      "production.update",
-      "production.create",
-      "inventory.update",
-    ],
-    match: (p) => p.startsWith("/workflow"),
-    /* A work order's engineering, material and planning screens open its BOM, drawings and store requisitions here. */
-    uses: ["/production/boms", "/production/work-orders", "/design/packages", "/inventory/purchase-requisitions"],
-    sections: [
-      {
-        label: "Track",
-        items: [
-          {
-            /* Where every work order stands — engineering, material, production — and, for
-               Production, the confirmed order lines still waiting for a work order. */
-            to: "/workflow",
-            label: "Work order queue",
-            icon: ListChecks,
-            perm: ["production.read", "inventory.read"],
-            /* On the menu of those who work the work orders (Production, the store) and management.
-               Others who may read it (Sales, Purchase) still open a work order from their own screens. */
-            menu: ["production.read", "inventory.read"],
-          },
-          /* No menu entry: kept so the links already sent (bell, e-mail, a work order's requisitions)
-             still open. Each person is taken to their own desk (store or purchase). */
-          { to: "/workflow/requisitions", label: "Purchase requisition", icon: ClipboardCheck, hidden: true, perm: ["purchase.read", "inventory.read", "production.read"] },
-          { to: "/workflow/rfqs", label: "RFQ", icon: Scale, hidden: true, perm: ["purchase.read", "inventory.read", "production.read"] },
-          /* An order's material plan and a line's BOM upload (opened from the queue's Lines to open). */
-          { to: "/workflow/orders", label: "Order material plan", icon: Layers, hidden: true, perm: ["production.read", "inventory.read", "purchase.read"] },
-        ],
-      },
-    ],
-  },
-
-  {
     id: "sales",
     domains: ["sales"],
     label: "Sales",
@@ -465,7 +420,7 @@ const ALL_MODULES = [
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.read","design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     /* A design job opens its work order and its order. */
-    uses: ["/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
     /* Round 124: grouped by the job, each with a one-line `hint` the sidebar shows under the name, so
        a new engineer can tell the screens apart without opening each one. Labels and addresses are
        unchanged. Order packages (also Production › Engineering) is listed here for the people in
@@ -757,7 +712,7 @@ const ALL_MODULES = [
        from mail), as before, for anyone who can see Production. A link inside Design stays in Design. */
     match: (p) => p.startsWith("/production") || p.startsWith("/engineering/packages") || dash("production", "ppc", "projects")(p),
     /* The full work order page and its drawings. */
-    uses: ["/workflow/work-orders", "/design/packages"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/design/packages"],
     sections: [
       {
         label: "Shop floor",
@@ -846,7 +801,7 @@ const ALL_MODULES = [
     home: "/quality/inspections",
     match: (p) => p.startsWith("/quality") || dash("quality")(p),
     /* The rework desk opens the work order being reworked. */
-    uses: ["/workflow/work-orders", "/inventory/grns"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/inventory/grns"],
     sections: [
       {
         items: [

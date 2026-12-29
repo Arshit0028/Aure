@@ -1,3 +1,4 @@
+import { ON_FLOOR, BUILT_OR_BUILDING, awaitingHandover, queueFilters, queueOptions } from '../../services/o2c/productionAccess.js';
 import { panelWarning } from '../../services/panelChecks.js';
 import express, { Router } from 'express';
 import mongoose from 'mongoose';
@@ -191,7 +192,7 @@ export const productionFloor = Router();
   r.get('/work-orders', read, run(async (req, res) => {
     const { shopfloorOf, floorsFor, SHOPFLOOR_KEYS, shopfloorPlantIds } = await import('../../services/shopfloors.js');
     const { OrderLifecycle } = await import('../../models/orderLifecycle.js');
-    const { getPolicy } = await import('../../services/o2c/policy.js');
+
     const WorkOrder = mongoose.model('WorkOrder');
     const visibleFloors = await workspaceShopfloors({ includeLegacy: true });
     const nationalPlant = await shopfloorPlantIds();
@@ -235,48 +236,37 @@ export const productionFloor = Router();
     const floorsIMaySee = visibleFloors.map(f=>f.key).filter(k=>!mine || mine.includes(k));
     const onFloors = (keys) => (keys.length === 0 ? { _id: null } : keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
 
-    /*
-     * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
-     * Anything already released or on the floor stays visible whatever the handover, and so do work
-     * orders for stock and every order when the release gate is switched off.
-     */
-    const policy = await getPolicy();
-    let blocked = policy.managementApprovalBeforeRelease
-      ? (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null }).select('salesOrder').lean()).map((l) => l.salesOrder)
-      : [];
-    if (policy.parallelDesignActive && blocked.length) {
-      const confirmed = await mongoose.model('SalesOrder').find({ _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id confirmedAt').lean();
-      const eligible = new Set(confirmed.filter(o => o.confirmedAt).map(o => String(o._id)));
-      blocked = blocked.filter(id => !eligible.has(String(id)));
-    }
-    const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLOSED'];
-    const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
+    const blocked = (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null })
+      .select('salesOrder').lean()).map(l => l.salesOrder);
     const started = { $or: [{ status: { $in: ON_FLOOR } }, { productionStage: { $in: BUILT_OR_BUILDING } }] };
     /* $nin also matches a work order with no sales order at all, which is what we want. */
     const handedOver = blocked.length ? { $or: [{ salesOrder: { $nin: blocked } }, started] } : null;
-    const withDesign = blocked.length
-      ? { salesOrder: { $in: blocked }, status: { $nin: ON_FLOOR }, productionStage: { $nin: BUILT_OR_BUILDING } }
-      : { _id: null };
-    // Opt-in preview for confirmed orders. Keep the legacy queue and release policy intact.
-    const pending = new Set(blocked.map(String));
-    let gate = waiting ? withDesign : handedOver;
-    if (!waiting && blocked.length && req.query.includeDesign === '1') {
-      const confirmed = await mongoose.model('SalesOrder').find({
-        _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null,
-        status: { $nin: ['CANCELLED', 'CLOSED'] },
-      }).select('_id').lean();
-      gate = { $or: [handedOver, { salesOrder: { $in: confirmed.map(o => o._id) } }] };
-    }
-    const and = (...parts) => { const xs = parts.filter(Boolean); return xs.length ? { $and: [base, ...xs] } : base; };
+    // Pending orders are visible only once confirmed, including in the waiting view.
+    const confirmed = blocked.length ? await mongoose.model('SalesOrder').find({
+      _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null,
+      status: { $nin: ['CANCELLED', 'CLOSED'] },
+    }).select('_id').lean() : [];
+    const withDesign = { salesOrder: { $in: confirmed.map(o => o._id) },
+      status: { $nin: ON_FLOOR }, productionStage: { $nin: BUILT_OR_BUILDING } };
+    const gate = waiting ? withDesign : handedOver && req.query.includeDesign === '1'
+      ? { $or: [handedOver, withDesign] } : handedOver;
+    const filters = queueFilters(req.query);
+    const and = (...parts) => ({ $and: [base, ...parts.filter(Boolean)] });
+    const selectedFloors = onFloors(floor ? [floor] : floorsIMaySee);
 
     /*
      * The counts come from the database, over every work order this person may see. They used to be
      * worked out in JavaScript over a find() capped at 600, so a plant past that cap silently lost
      * rows AND showed wrong totals on the floor tabs, with nothing to say so.
      */
-    const [countPairs, waitingOnDesign] = await Promise.all([
-      Promise.all(floorsIMaySee.map((k) => WorkOrder.countDocuments(and(gate, condFor(k))).then((n) => [k, n]))),
-      WorkOrder.countDocuments(and(withDesign, onFloors(floorsIMaySee))),
+    const scope = and(gate, selectedFloors);
+    const options = req.query.options === '1'
+      ? queueOptions(WorkOrder, mongoose.model('Customer'), mongoose.model('Item'), scope, filters.customer)
+      : null;
+    const [countPairs, waitingOnDesign, choices] = await Promise.all([
+      Promise.all(floorsIMaySee.map((k) => WorkOrder.countDocuments(and(gate, condFor(k), filters)).then((n) => [k, n]))),
+      WorkOrder.countDocuments(and(withDesign, onFloors(floorsIMaySee), filters)),
+      options,
     ]);
     const counts = Object.fromEntries(countPairs);
     counts.ALL = floorsIMaySee.reduce((t, k) => t + (counts[k] || 0), 0);
@@ -284,13 +274,13 @@ export const productionFloor = Router();
     const offMyFloors = 0; // Never disclose the size of another floor's queue.
     const total = floor ? (counts[floor] || 0) : counts.ALL;
 
-    const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
+    const wos = await WorkOrder.find(and(gate, selectedFloors, filters))
       .select('salesOrderLine number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
       .populate('item', 'sku name plant category subCategory specSheet').populate('customer', 'name')
       .sort({ priority: -1, requiredBy: 1, createdAt: -1, _id: 1 }).skip(from).limit(take).lean();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
-    const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
+    const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover enforced').lean() : []).map((l) => [String(l.salesOrder), l]));
     const confirmedOrders = new Map((soIds.length ? await mongoose.model('SalesOrder').find({ _id: { $in: soIds }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('lines._id lines.panel.title lines.description').lean() : []).map(o=>[String(o._id), o.lines || []]));
     const rows = wos.map((w) => {
       const f = shopfloorOf(w.item,nationalPlant);
@@ -300,12 +290,12 @@ export const productionFloor = Router();
         quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
         priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
         handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
-        planningAvailable: !waiting && confirmedOrders.has(String(w.salesOrder)) && Boolean(lcs.get(String(w.salesOrder))?.productionHandover?.at || policy.parallelDesignActive || !policy.managementApprovalBeforeRelease),
-        withDesign: pending.has(String(w.salesOrder)) && !ON_FLOOR.includes(w.status) && !BUILT_OR_BUILDING.includes(w.productionStage),
+        planningAvailable: !waiting && confirmedOrders.has(String(w.salesOrder)) && Boolean(lcs.get(String(w.salesOrder))?.productionHandover?.at),
+        withDesign: awaitingHandover(w, lcs.get(String(w.salesOrder))),
         productWarning: ['HT_PANEL','LT_PANEL'].includes(f.key) ? panelWarning(confirmedOrders.get(String(w.salesOrder))?.find(l => String(l._id) === String(w.salesOrderLine)), w.item) : null,
       };
     });
-    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: visibleFloors.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, parallelDesignActive: policy.parallelDesignActive, parallelDesignUntil: policy.parallelDesignUntil, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
+    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: visibleFloors.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, choices, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 

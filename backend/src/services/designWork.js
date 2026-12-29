@@ -461,7 +461,7 @@ export async function orderDesignWork(soId, actor) {
     /* Where the order stands between Sales, Design and Production — read-only for Sales, who
        reach Production only through Design. */
     stages: stagesOf(t.doc),
-    can: { assign: canAssignDesign(actor), work: canWork(t.work, actor).ok, decide: has(actor, 'sales.update') || isManagement(actor), waive: isDesignHead(actor), directForward: isManagement(actor) },
+    can: { assign: canAssignDesign(actor), work: canWork(t.work, actor).ok, decide: has(actor, 'sales.update') || isManagement(actor), waive: isDesignHead(actor), directForward: false },
   };
 }
 
@@ -544,36 +544,8 @@ export async function freezeBlocker(lc, so) {
   return approvalBlocker(lc.designWork, docs, so.number);
 }
 
-/**
- * Management sends a confirmed order straight to Production when Design is unavailable: the reason
- * is required and kept, the documents on file go with it, Production is told. The release gate then
- * takes management's decision for the costing approval and freeze (o2c/gates.js); planning still
- * applies. Never silent: audited as an override, in the order's history.
- */
-export async function directForwardOrder({ soId, reason, actor }) {
-  if (!isManagement(actor)) throw forbidden('Only management or an administrator forwards an order straight to Production.');
-  const why = txt(reason, 1000);
-  if (why.length < 10) throw badRequest('Say why the order goes to Production without Design (at least 10 characters) — it is kept on the order.');
-  const { withOrderLock, tell } = await import('./o2c/lifecycle.js');
-  const so = await M('SalesOrder').findById(soId).select('number status confirmedAt owner deletedAt').lean();
-  if (!so || so.deletedAt) throw notFound('Sales order not found.');
-  if (['CANCELLED', 'CLOSED'].includes(so.status)) throw conflict(`${so.number} is ${so.status.toLowerCase()}.`);
-  if (!so.confirmedAt) throw conflict(`${so.number} is not confirmed yet — confirm it first (the customer's PO is reviewed as usual).`);
-  return withOrderLock(so._id, async () => {
-    const t = await loadTarget('order', so._id);
-    const lc = t.doc;
-    if (lc.productionHandover?.at) throw conflict(`${so.number} is already with Production (${new Date(lc.productionHandover.at).toISOString().slice(0, 10)}).`);
-    const docs = await BusinessDocument.countDocuments({ entityType: 'SalesOrder', entityId: so._id, status: 'ACTIVE' });
-    const now = new Date();
-    lc.directForward = { at: now, by: actor?._id, byName: nameOf(actor), reason: why, documents: docs };
-    Object.assign(lc.productionHandover, { note: `Forwarded directly by management (Design unavailable): ${why}`, by: actor?._id, byName: nameOf(actor), at: now });
-    lc.history.push({ code: 'O2C-309', event: `Forwarded straight to Production by management — ${docs} document(s) on file`, note: why, by: actor?._id, byName: nameOf(actor), at: now });
-    await lc.save();
-    await recordAudit({ action: 'OVERRIDE', module: 'production', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: `Forwarded straight to Production without Design: ${why}` });
-    await tell('production.update', { order: so, title: `${so.number} forwarded to Production by management`, body: `${why}. ${docs} document(s) on the order; plan its work orders (O2C-401).`, severity: 'WARNING' });
-    await tellPeople([so.owner, lc.designWork?.engineer], { t, title: `${so.number} went straight to Production`, body: `${nameOf(actor)}: ${why}`, link: `/sales/orders/${so._id}`, module: 'sales' });
-    return lc;
-  });
+export async function directForwardOrder() {
+  throw conflict('Design must hand this order over before Production can begin.');
 }
 
 export default {
