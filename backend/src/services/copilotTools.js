@@ -1,3 +1,4 @@
+import { openSalesFilter, openWorkFilter, activeWorkFilter, openPurchaseFilter } from './orderCounts.js';
 import mongoose from 'mongoose';
 import { runReport, catalogue as reportCatalogue } from './reportCenter.js';
 
@@ -799,7 +800,7 @@ export async function partyLedgerSummary({ side = 'supplier', query } = {}, user
       .sort({ date: -1 })
       .limit(30)
       .lean(),
-    M('SalesOrder').find({ customer: party._id, status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] } })
+    M('SalesOrder').find({ customer: party._id, ...openSalesFilter() })
       .select('number date grandTotal deliveryStatus')
       .sort({ date: -1 })
       .limit(20)
@@ -896,7 +897,7 @@ export async function databaseOverview(args, user) {
       const [total, openAgg] = await Promise.all([
         M('PurchaseOrder').countDocuments({}),
         M('PurchaseOrder').aggregate([
-          { $match: { status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] } } },
+          { $match: openPurchaseFilter() },
           { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ['$grandTotal', 0] } } } },
         ]),
       ]);
@@ -934,7 +935,7 @@ export async function databaseOverview(args, user) {
       const [total, openAgg] = await Promise.all([
         M('SalesOrder').countDocuments({}),
         M('SalesOrder').aggregate([
-          { $match: { status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] } } },
+          { $match: openSalesFilter() },
           { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $ifNull: ['$grandTotal', 0] } } } },
         ]),
       ]);
@@ -978,8 +979,11 @@ export async function databaseOverview(args, user) {
 
   if (has(user, 'production.read', 'admin.read') && M('WorkOrder')) {
     tasks.push((async () => {
-      const active = await M('WorkOrder').countDocuments({ status: { $in: ['RELEASED', 'PARTIAL', 'IN_PROGRESS', 'APPROVED'] } });
-      out.modules.production = { activeWorkOrders: active };
+      const [openWorkOrders, activeWorkOrders] = await Promise.all([
+        M('WorkOrder').countDocuments(openWorkFilter()),
+        M('WorkOrder').countDocuments(activeWorkFilter()),
+      ]);
+      out.modules.production = { openWorkOrders, activeWorkOrders };
     })());
   }
 
@@ -1020,7 +1024,8 @@ export async function databaseOverview(args, user) {
  */
 export async function buildContext(user, topics = []) {
   const can = (p) => user.permissionSet.has(p);
-  const ctx = { generatedAt: new Date().toISOString() };
+  // Exact counts precede the capped samples, even when a provider truncates a large response.
+  const ctx = { generatedAt: new Date().toISOString(), counts: {} };
   const want = (t) => !topics.length || topics.includes(t);
 
   if (can('inventory.read') && want('stock')) {
@@ -1029,16 +1034,26 @@ export async function buildContext(user, topics = []) {
     ctx.lowStock = ctx.stock.filter((s) => s.reorderLevel > 0 && s.qty <= s.reorderLevel);
   }
   if (can('sales.read') && want('sales')) {
-    ctx.openSalesOrders = await M('SalesOrder').find({ status: { $in: ['APPROVED', 'PARTIAL', 'PENDING_APPROVAL'] } })
-      .populate('customer', 'name').select('number date promisedDate grandTotal status deliveryStatus').limit(100).lean();
+    [ctx.counts.openSalesOrders, ctx.openSalesOrders] = await Promise.all([
+      M('SalesOrder').countDocuments(openSalesFilter()),
+      M('SalesOrder').find(openSalesFilter()).populate('customer', 'name')
+        .select('number date promisedDate grandTotal status confirmedAt deliveryStatus invoiceStatus dispatchStatus').limit(100).lean(),
+    ]);
   }
   if (can('purchase.read') && want('purchase')) {
-    ctx.openPurchaseOrders = await M('PurchaseOrder').find({ status: { $in: ['APPROVED', 'PARTIAL', 'PENDING_APPROVAL'] } })
-      .populate('supplier', 'name').select('number date expectedDate grandTotal status receiptStatus').limit(100).lean();
+    [ctx.counts.openPurchaseOrders, ctx.openPurchaseOrders] = await Promise.all([
+      M('PurchaseOrder').countDocuments(openPurchaseFilter()),
+      M('PurchaseOrder').find(openPurchaseFilter()).populate('supplier', 'name')
+        .select('number date expectedDate grandTotal status receiptStatus').limit(100).lean(),
+    ]);
   }
   if (can('production.read') && want('production')) {
-    ctx.workOrders = await M('WorkOrder').find({ status: { $in: ['RELEASED', 'PARTIAL', 'IN_PROGRESS', 'APPROVED'] } })
-      .populate('item', 'sku name').select('number quantity producedQty scrapQty plannedEnd status priority').limit(100).lean();
+    [ctx.counts.openWorkOrders, ctx.counts.activeWorkOrders, ctx.workOrders] = await Promise.all([
+      M('WorkOrder').countDocuments(openWorkFilter()),
+      M('WorkOrder').countDocuments(activeWorkFilter()),
+      M('WorkOrder').find(openWorkFilter()).populate('item', 'sku name')
+        .select('number quantity producedQty scrapQty plannedEnd status priority').limit(100).lean(),
+    ]);
     ctx.overdueOperations = ctx.workOrders.filter((w) => w.plannedEnd && new Date(w.plannedEnd) < new Date() && w.producedQty < w.quantity);
   }
   if (can('approvals.read') && want('approvals')) {
@@ -1134,7 +1149,7 @@ export async function operationalHealthAudit(args, user) {
       const [overdueInv, lateSos] = await Promise.all([
         M('SalesInvoice').find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.01 }, dueDate: { $lt: now } })
           .select('number dueDate outstanding customer').populate('customer', 'name').sort({ outstanding: -1 }).limit(10).lean(),
-        M('SalesOrder') ? M('SalesOrder').countDocuments({ status: { $in: ['APPROVED', 'PARTIAL', 'IN_PROGRESS'] }, promisedDate: { $lt: now } }) : 0,
+        M('SalesOrder') ? M('SalesOrder').countDocuments({ ...openSalesFilter(), promisedDate: { $lt: now } }) : 0,
       ]);
       const overdueRecv = r2(overdueInv.reduce((s, i) => s + Number(i.outstanding || 0), 0));
       metrics.salesAndCashIn = { overdueInvoiceCount: overdueInv.length, overdueReceivables: overdueRecv, salesOrdersPastPromisedDate: lateSos };
@@ -1303,7 +1318,7 @@ export const TOOLS = [
     parameters: { type: 'object', properties: { key: { type: 'string' }, period, from: date('Start day'), to: date('End day') }, required: ['key'] }, run: runReportTool,
   },
   {
-    name: 'business_snapshot', description: 'Current position across the plant, limited to what the asker may see: open sales and purchase orders, stock and low stock, running work orders and overdue ones, pending approvals, overdue receivables and payables, machines down, recent QC rejections.',
+    name: 'business_snapshot', description: 'Current position across the plant, limited to what the asker may see: open sales and purchase orders, stock and low stock, open work orders including those awaiting Design, active and overdue work orders, pending approvals, overdue receivables and payables, machines down, recent QC rejections.',
     parameters: { type: 'object', properties: { topics: { type: 'array', items: { type: 'string', enum: ['stock', 'sales', 'purchase', 'production', 'approvals', 'accounts', 'machines', 'quality'] } } } },
     run: ({ topics } = {}, user) => buildContext(user, Array.isArray(topics) ? topics : []),
   },

@@ -1,15 +1,6 @@
 import { stockUnitKey } from './bomIngest.js';
 
-const voltage = text => [...new Set(Array.from(String(text).matchAll(/\b(\d+(?:\.\d+)?)\s*kv\b/gi), m => Number(m[1])))];
-export function panelWarning(line, item) {
-  const title = voltage(line?.panel?.title);
-  const requested = title.length ? title : voltage(line?.description);
-  const actual = voltage(item?.name);
-  if (requested.length === 1 && actual.length === 1 && requested[0] !== actual[0]) {
-    return 'Verify product with Design — ' + requested[0] + ' kV ordered, ' + actual[0] + ' kV linked.';
-  }
-  return null;
-}
+export { panelWarning } from './panelVoltage.js';
 
 const norm = s => String(s || '').toUpperCase().replace(/(\d)\s+(?=[A-Z])/g,'$1')
   .replace(/(\d)AMPS?\b/g,'$1A').replace(/\b(SP|DP|TP|FP)\b/g,x=>({SP:'1P',DP:'2P',TP:'3P',FP:'4P'})[x]);
