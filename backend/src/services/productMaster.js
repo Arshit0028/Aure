@@ -1,3 +1,4 @@
+import { assertPanelVoltage } from './panelVoltage.js';
 import { Item, Bom } from "../models/index.js";
 import { badRequest, conflict } from "../utils/errors.js";
 
@@ -229,6 +230,7 @@ async function hydrateProductLines(lines = []) {
   return lines.map((line) => {
     const item = detail.get(String(line.item)) || byId.get(String(line.item));
     if (!item) return line;
+    assertPanelVoltage(line, item);
     const snap = snapshotProduct(item);
 
     return {

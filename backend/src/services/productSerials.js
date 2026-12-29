@@ -1,3 +1,4 @@
+import { checkPanelLines } from './panelVoltage.js';
 import mongoose from 'mongoose';
 import { ProductSerial } from '../models/productSerial.js';
 import { withTransaction } from '../config/db.js';
@@ -101,6 +102,7 @@ export async function saveWorkOrderWithSerials(input,actor){
     if(!order||['CANCELLED','CLOSED'].includes(order.status))throw conflict('Linked Sales Order is unavailable or closed.');
     const line=exactOrderLine(order.lines,data.item,data.salesOrderLine);
     if(!line)throw conflict('Select the exact Sales Order product line. Repeated product codes cannot be inferred.');
+    await checkPanelLines([line], M('Item'), session);
     if(data.plant&&sid(data.plant)!==sid(order.plant))throw conflict('Work Order plant must match its Sales Order.');
     const wo=new WorkOrder({...data,plant:order.plant,salesOrderLine:line._id,salesOrderNumber:order.number});
     const other=await WorkOrder.find({salesOrder:order._id,salesOrderLine:line._id,status:{$ne:'CANCELLED'},productionStage:{$ne:'CANCELLED'}}).select('quantity').session(session).lean();

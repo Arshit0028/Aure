@@ -1,3 +1,4 @@
+import { checkPanelLines } from './panelVoltage.js';
 import mongoose from 'mongoose';
 import { withTransaction } from '../config/db.js';
 import { initialiseSerials, prepareSerialTracking } from './productSerials.js';
@@ -368,6 +369,7 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
   if (order.inquiry && order.quotation) await (await import('./orderInquiry.js')).ensureInquiryHandover({ order, actor });
   /* Order-to-cash: the customer PO is reviewed and clear before the order is created (O2C-106..109). */
   const o2c = await import('./o2c/gates.js');
+  await checkPanelLines(order.lines, mongoose.model('Item'), session);
   await o2c.assertConfirmable(order);
 
   await prepareSerialTracking(order, session);
