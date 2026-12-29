@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, CheckCircle2, CircleAlert, FileSpreadsheet, Upload, Building2, Package } from "lucide-react";
+import { ArrowLeft, CheckCircle2, CircleAlert, FileSpreadsheet, Sparkles, Upload, Building2, Package } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import { PageHeader, Panel, Field, TextInput, Select, StatusPill, fmtDate } from "../../components/primitives.jsx";
 import ComparisonApproverNames from "../../components/purchase/ComparisonApproverNames.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
-import { computeTotals, withQuote, quoteOf, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
+import { computeTotals, withQuote, quoteOf, isZeroRate, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -33,7 +33,16 @@ function prepare(preview) {
     open: true,
     defaults: { materialGroup: "", type: "RAW", tax: tax18(s.gstPct), hsnSac: "" },
     vendors: s.vendors.map((v) => ({ ...v, newSupplier: { ...v.newSupplier } })),
-    lines: s.lines.map((l) => ({ ...l, pick: l.match || null, sourceCatalogueNo: l.catalogueNo || "", sourceCatalogueMake: l.catalogueMake || "", newItem: { ...l.newItem, materialGroup: "" } })),
+    lines: s.lines.map((l) => ({
+      ...l,
+      pick: l.match || null,
+      sourceCatalogueNo: l.catalogueNo || "",
+      sourceCatalogueMake: l.catalogueMake || "",
+      hsnCheck: l.hsnCheck || null,
+      saveHsn: Boolean(l.saveHsn),
+      hsnSac: l.hsnSac || l.hsnCheck?.suggestedHsn || "",
+      newItem: { ...l.newItem, materialGroup: "", hsnSac: l.newItem?.hsnSac || "" },
+    })),
   }));
 }
 
@@ -198,12 +207,33 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
                       </div>
                       {l.action === "EXISTING" && (
                         <>
-                          <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it || null, item: it?._id || null, saveCatalogue: false }))} />
+                          <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it || null, item: it?._id || null, saveCatalogue: false, saveHsn: Boolean(it && !it.hsnSac && x.hsnCheck?.suggestedHsn) }))} />
                           {l.pick?.catalogueNo && <span className="twr-small">Master Cat. no. {l.pick.catalogueNo}{l.pick.catalogueMake ? ` · ${l.pick.catalogueMake}` : ""}</span>}
                           {pickConflict(l) && <span className="twr-small cmp-diff">Catalogue identity conflicts with the selected master item.</span>}
                           {l.catalogueConflict && !l.pick && <span className="twr-small cmp-diff">{l.catalogueConflict}</span>}
                           {canFillCatalogue(l) && <label className="twr-small"><input type="checkbox" checked={Boolean(l.saveCatalogue)} onChange={e => setL(i, x => ({ ...x, saveCatalogue: e.target.checked }))} /> Fill blank catalogue fields in Item Master</label>}
                           {l.match && String(l.match._id) === String(l.item) && <span className="twr-small cmp-ok"><CheckCircle2 size={12} aria-hidden="true" /> {l.match.sku} found{l.match.how === "EXACT" ? "" : " (close match — check it)"}</span>}
+                          {l.pick && l.hsnCheck?.status === "VERIFIED" && String(l.match?._id) === String(l.item) && (
+                            <span className="cmp-hsn-badge cmp-hsn-badge--ok" title={l.hsnCheck.reason || ""}>
+                              <Sparkles size={11} aria-hidden="true" /> HSN {l.hsnCheck.currentHsn} · AI verified
+                            </span>
+                          )}
+                          {l.pick && l.hsnCheck?.status === "MISMATCH" && String(l.match?._id) === String(l.item) && (
+                            <span className="cmp-hsn-badge cmp-hsn-badge--warn" title={l.hsnCheck.reason || ""}>
+                              <Sparkles size={11} aria-hidden="true" /> Master HSN {l.hsnCheck.currentHsn} · AI suggests {l.hsnCheck.suggestedHsn}{l.hsnCheck.reason ? ` (${l.hsnCheck.reason})` : ""}
+                            </span>
+                          )}
+                          {l.pick && !l.pick.hsnSac && l.hsnCheck?.suggestedHsn && (
+                            <div className="cmp-mini cmp-mini--col" style={{ minWidth: 0 }}>
+                              <label className="twr-small">
+                                <input type="checkbox" checked={Boolean(l.saveHsn)} onChange={(e) => setL(i, (x) => ({ ...x, saveHsn: e.target.checked }))} /> Fill blank HSN in Item Master (AI)
+                              </label>
+                              {l.saveHsn && (
+                                <TextInput value={l.hsnSac || ""} onChange={(e) => setL(i, (x) => ({ ...x, hsnSac: e.target.value }))} inputMode="numeric" maxLength={10} placeholder="HSN / SAC" aria-label={`Line ${i + 1}: fill HSN`} />
+                              )}
+                              {l.hsnCheck.reason && <span className="twr-small twr-muted">{l.hsnCheck.reason}</span>}
+                            </div>
+                          )}
                         </>
                       )}
                       {l.action === "NEW" && (
@@ -211,6 +241,12 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
                           <TextInput value={l.newItem.name} onChange={(e) => setL(i, (x) => ({ ...x, newItem: { ...x.newItem, name: e.target.value } }))} placeholder="Item name *" aria-label={`Line ${i + 1}: new item name`} />
                           <Select value={l.newItem.uom || ""} onChange={(e) => setL(i, (x) => ({ ...x, newItem: { ...x.newItem, uom: e.target.value } }))} options={uoms} placeholder="Unit *" aria-label={`Line ${i + 1}: unit`} />
                           <Select value={l.newItem.materialGroup || ""} onChange={(e) => setL(i, (x) => ({ ...x, newItem: { ...x.newItem, materialGroup: e.target.value } }))} options={groups} placeholder="Group: sheet default" aria-label={`Line ${i + 1}: material group`} />
+                          <TextInput value={l.newItem.hsnSac || ""} onChange={(e) => setL(i, (x) => ({ ...x, newItem: { ...x.newItem, hsnSac: e.target.value } }))} inputMode="numeric" maxLength={10} placeholder="HSN / SAC" aria-label={`Line ${i + 1}: HSN / SAC`} />
+                          {l.hsnCheck?.suggestedHsn && (
+                            <span className="cmp-hsn-badge cmp-hsn-badge--ai" style={{ gridColumn: "1 / -1" }} title={l.hsnCheck.reason || ""}>
+                              <Sparkles size={11} aria-hidden="true" /> AI HSN {l.hsnCheck.suggestedHsn}{l.hsnCheck.reason ? ` · ${l.hsnCheck.reason}` : ""}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -221,6 +257,7 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
                       <td key={v.key} data-label={v.name} className={`num${lineL1[i] === v.key && l.action !== "SKIP" ? " cmp-l1" : ""}`}>
                         {q?.offer && <div className="twr-small">{q.offer}</div>}
                         <TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={q?.rate ?? ""} onChange={(e) => setL(i, (x) => withQuote(x, v.key, "rate", e.target.value))} aria-label={`${v.name} rate, line ${i + 1}`} />
+                        {isZeroRate(q) && <div className="cmp-zero-tag">₹0 · Excluded from PO</div>}
                         {q?.listPrice != null && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}
                       </td>
                     );
@@ -273,7 +310,7 @@ export default function ComparisonImport() {
         sheets: sheets.map((s) => ({
           sheetName: s.sheetName, include: s.include, title: s.title, date: s.date, gstPct: s.gstPct, notes: s.notes, defaults: s.defaults, preparedBy: s.preparedBy, approvedByNames: s.approvedByNames.filter(x => x.trim()),
           vendors: s.vendors.map((v) => ({ key: v.key, name: v.name, action: v.action, supplier: v.supplier, newSupplier: v.newSupplier, location: v.location, contactPerson: v.contactPerson, capacity: v.capacity, gstPct: v.gstPct, freight: v.freight, delivery: v.delivery, warranty: v.warranty, paymentTerms: v.paymentTerms, sheetBasicTotal: v.sheetBasicTotal, sheetGst: v.sheetGst, sheetGrandTotal: v.sheetGrandTotal })),
-          lines: s.lines.map((l) => ({ row: l.row, sno: l.sno, lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", catalogueReviewed: Boolean(l.catalogueReviewed), saveCatalogue: Boolean(l.saveCatalogue), description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
+          lines: s.lines.map((l) => ({ row: l.row, sno: l.sno, lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", catalogueReviewed: Boolean(l.catalogueReviewed), saveCatalogue: Boolean(l.saveCatalogue), saveHsn: Boolean(l.saveHsn), hsnSac: l.hsnSac || "", description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
         })),
       };
       const fd = new FormData(); fd.append("file", file); fd.append("payload", JSON.stringify(payload));
@@ -283,10 +320,12 @@ export default function ComparisonImport() {
     } catch (e) { setError(e.message || "The import did not complete — nothing was created."); } finally { setBusy(false); }
   };
 
+  const hsnSummary = preview?.hsnSummary;
+
   return (
     <>
       <PageHeader eyebrow={<Link to="/purchase/comparisons" className="dsk-back"><ArrowLeft size={13} /> Comparison sheets</Link>} title="Upload a comparison sheet"
-        subtitle="Each sheet of the workbook becomes a comparison. Suppliers and items not on the masters are added as you choose here, and every supplier is approved for the items it quoted. Nothing is written until you import." />
+        subtitle="Each sheet of the workbook becomes a comparison. Suppliers and items not on the masters are added as you choose here, HSN codes are checked automatically via Groq AI, and zero-rate lines stay on record without entering the PO." />
 
       <Panel title="1 · The workbook">
         <div className="cmp-upload">
@@ -296,15 +335,31 @@ export default function ComparisonImport() {
             <Upload size={20} aria-hidden="true" />
             <span><b>{file ? file.name : "Choose the Excel file"}</b>{file ? ` · ${(file.size / 1024).toFixed(0)} KB` : " or drop it here (.xlsx, up to 15 MB)"}</span>
           </label>
-          <button className="btn btn--primary" disabled={!file || busy} onClick={read}>{busy && !preview ? "Reading…" : preview ? "Read again" : "Read the workbook"}</button>
+          <button className="btn btn--primary" disabled={!file || busy} onClick={read}>{busy && !preview ? "Reading & checking HSN…" : preview ? "Read again" : "Read the workbook"}</button>
         </div>
-        <p className="twr-small twr-muted" style={{ marginBottom: 0 }}>Read from each sheet: S.No, Description, Qty, UOM and optional common Cat. No. / Make columns (format catalogue numbers as Excel text to preserve zeros); each supplier's name above its LP / Quoted price / Total columns; and below the items, GST %, Freight, Delivery, Warranty, Payment terms, Prepared by and Approved by. Sheets without a comparison are listed and left out.</p>
+        <p className="twr-small twr-muted" style={{ marginBottom: 0 }}>Read from each sheet: S.No, Description, Qty, UOM and optional common Cat. No. / Make / HSN columns (format catalogue numbers as Excel text to preserve zeros); each supplier's name above its LP / Quoted price / Total columns; and below the items, GST %, Freight, Delivery, Warranty, Payment terms, Prepared by and Approved by. Sheets without a comparison are listed and left out.</p>
         {error && <div className="o2c-note" role="alert" style={{ marginTop: 10 }}><CircleAlert size={14} aria-hidden="true" /> {error}</div>}
       </Panel>
 
       {preview && (
         <>
           {preview.skipped?.length > 0 && <div className="o2c-note" role="note">Not read: {preview.skipped.map((s) => `${s.sheetName} (${s.reason})`).join("; ")}.</div>}
+          {hsnSummary?.enabled && (
+            <div className="cmp-ai-bar" role="status">
+              <Sparkles size={14} aria-hidden="true" />
+              <b>Groq AI HSN Check:</b>
+              {hsnSummary.error ? (
+                <span>{hsnSummary.error} (upload continues normally)</span>
+              ) : (
+                <span>
+                  {hsnSummary.checked} item(s) checked
+                  {hsnSummary.verified > 0 ? ` · ${hsnSummary.verified} verified` : ""}
+                  {hsnSummary.suggested > 0 ? ` · ${hsnSummary.suggested} auto-filled` : ""}
+                  {hsnSummary.mismatches > 0 ? ` · ${hsnSummary.mismatches} mismatch(es) to review` : ""}
+                </span>
+              )}
+            </div>
+          )}
           <h2 className="cmp-step">2 · Check each sheet</h2>
           {sheets.map((s, i) => <SheetCard key={s.sheetName} s={s} idx={i} reference={preview.reference} suppliers={suppliers} update={update} />)}
           <div className="cmp-bar" role="region" aria-label="Import">
@@ -318,7 +373,7 @@ export default function ComparisonImport() {
       {result && result.comparisons.length !== 1 && (
         <Panel title="Imported">
           <ul className="o2c-list">{result.comparisons.map((c) => <li key={c._id}><Link to={`/purchase/comparisons/${c._id}`}><b>{c.number}</b></Link> — {c.title}</li>)}</ul>
-          <p className="twr-small">Supplier approvals added to the Item Master: {result.approvals?.added ?? 0}{result.approvals?.refreshed ? ` (${result.approvals.refreshed} already approved, quote brought up to date)` : ""} · New suppliers: {result.suppliers.map((x) => `${x.name} (${x.code})`).join(", ") || "none"} · New items: {result.items.map((x) => x.sku).join(", ") || "none"}{result.reused.items.length || result.reused.suppliers.length ? ` · already on the masters, used: ${[...result.reused.suppliers.map((x) => x.name), ...result.reused.items.map((x) => x.sku)].join(", ")}` : ""}</p>
+          <p className="twr-small">Supplier approvals added to the Item Master: {result.approvals?.added ?? 0}{result.approvals?.refreshed ? ` (${result.approvals.refreshed} already approved, quote brought up to date)` : ""} · New suppliers: {result.suppliers.map((x) => `${x.name} (${x.code})`).join(", ") || "none"} · New items: {result.items.map((x) => x.sku).join(", ") || "none"}{result.hsnUpdates?.length ? ` · Blank HSN filled: ${result.hsnUpdates.map((x) => `${x.sku} (${x.hsnSac})`).join(", ")}` : ""}{result.reused.items.length || result.reused.suppliers.length ? ` · already on the masters, used: ${[...result.reused.suppliers.map((x) => x.name), ...result.reused.items.map((x) => x.sku)].join(", ")}` : ""}</p>
         </Panel>
       )}
     </>

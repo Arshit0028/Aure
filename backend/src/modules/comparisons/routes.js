@@ -64,6 +64,7 @@ export const comparisonsRouter = Router();
   r.post('/:id/vendors/:key/supplier', write, json, run(async (req, res) => send(res, await cmp.createSupplierFor({ id: id(req), key: req.params.key, body: req.body || {}, actor: req.user }))));
   r.post('/:id/lines/:lineId/item', write, json, run(async (req, res) => send(res, await cmp.createItemFor({ id: id(req), lineId: req.params.lineId, body: req.body || {}, actor: req.user }))));
   r.patch('/:id/lines/:lineId/item-details', write, json, run(async (req, res) => send(res, await cmp.completeItemDetails({ id: id(req), lineId: req.params.lineId, body: req.body || {}, actor: req.user }))));
+  r.post('/:id/check-hsn', write, json, run(async (req, res) => send(res, await cmp.checkComparisonHsn({ id: id(req), actor: req.user }))));
   r.post('/:id/approve-suppliers', write, json, run(async (req, res) => send(res, await cmp.approveSuppliers({ id: id(req), actor: req.user }))));
   r.post('/:id/award', write, json, run(async (req, res) => send(res, await cmp.submitAward({ id: id(req), vendor: req.body?.vendor, confirmedIncluded: req.body?.confirmedIncluded, reason: req.body?.reason, termsTemplate: req.body?.termsTemplate, termsVersion: req.body?.termsVersion, actor: req.user }))));
   r.post('/:id/decision', approve, json, run(async (req, res) => send(res, await cmp.decideAward({ id: id(req), decision: req.body?.decision, note: req.body?.note, actor: req.user }))));

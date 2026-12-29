@@ -11,20 +11,22 @@ const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const hasRate = (q) => q && q.rate !== "" && q.rate != null && Number(q.rate) > 0;
 
 const included = q => q?.included === true && Number(q.rate) === 0 && q.rate !== "" && q.rate != null && !!q.offer;
-const covers = q => hasRate(q) || included(q);
+export const isZeroRate = q => Boolean(q && q.rate !== "" && q.rate != null && Number(q.rate) === 0 && q.included !== true && q.included !== false);
+const covers = q => hasRate(q) || included(q) || isZeroRate(q);
 
 /** Each supplier's basic, GST and total; L1 among those who quoted every line; L1 per line (by index). */
 export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
   const out = {};
   for (const v of vendors) {
-    let basic = 0; let quotedLines = 0;
+    let basic = 0; let quotedLines = 0; let zeroRateLines = 0;
     for (const l of lines) {
       const q = (l.quotes || []).find((x) => x.vendor === v.key);
-      if (covers(q)) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
+      if (hasRate(q) || included(q)) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
+      else if (isZeroRate(q)) { zeroRateLines += 1; }
     }
     const pct = v.gstPct !== "" && v.gstPct != null ? Number(v.gstPct) : gstPct !== "" && gstPct != null ? Number(gstPct) : 0;
     const gst = r2((basic * pct) / 100);
-    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && basic > 0 };
+    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, zeroRateLines, complete: (quotedLines + zeroRateLines) === lines.length && basic > 0 };
   }
   const complete = vendors.filter((v) => out[v.key].complete);
   const l1 = complete.length ? complete.reduce((a, b) => (out[b.key].basic < out[a.key].basic ? b : a)).key : null;
@@ -72,7 +74,7 @@ export function withQuote(line, key, field, value) {
   const quotes = [...(line.quotes || [])];
   const i = quotes.findIndex((q) => q.vendor === key);
   const next = { ...(i >= 0 ? quotes[i] : { vendor: key }), [field]: value };
-  if (field === "rate" && (value === "" || Number(value) !== 0)) next.included = false;
+  if (field === "rate" && next.included === true && (value === "" || Number(value) !== 0)) delete next.included;
   if (field === "rate") next.total = value === "" ? undefined : r2(Number(value) * Number(line.quantity || 0));
   if (i >= 0) quotes[i] = next; else quotes.push(next);
   return { ...line, quotes };

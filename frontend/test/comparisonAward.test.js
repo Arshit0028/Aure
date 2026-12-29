@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { awardProblems, computeTotals } from '../src/pages/purchase/comparisonShared.js';
+import { awardProblems, computeTotals, isZeroRate, withQuote } from '../src/pages/purchase/comparisonShared.js';
 
 test('award keeps distinct prices for one SKU and still checks missing rates and units', () => {
   const lines=[50,20].map((rate,i)=>({
@@ -26,4 +26,21 @@ test('only explicitly included items count towards coverage at zero',()=>{
   c.lines[1].quotes[0].included=false;
   assert.equal(computeTotals(c).vendors.V.complete,false);
   assert.match(awardProblems(c,'V')[0],/No rate/);
+});
+
+test('explicit zero-rate items pass without error and do not count as priced value', () => {
+  let lineB = { item: 'b', quantity: 5, uom: 'NOS', quotes: [{ vendor: 'V', rate: 100 }] };
+  lineB = withQuote(lineB, 'V', 'rate', '200');
+  lineB = withQuote(lineB, 'V', 'rate', '0');
+  assert.equal(isZeroRate(lineB.quotes[0]), true);
+  const c = {
+    vendors: [{ key: 'V', supplier: 's' }],
+    lines: [{ item: 'a', quantity: 2, uom: 'NOS', quotes: [{ vendor: 'V', rate: 50 }] }, lineB],
+  };
+  const totals = computeTotals(c);
+  assert.equal(totals.vendors.V.basic, 100);
+  assert.equal(totals.vendors.V.quotedLines, 1);
+  assert.equal(totals.vendors.V.zeroRateLines, 1);
+  assert.equal(totals.vendors.V.complete, true);
+  assert.deepEqual(awardProblems(c, 'V'), []);
 });
