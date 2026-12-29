@@ -1,3 +1,4 @@
+import { projectRequisitions } from './boqRequisitions.js';
 import tenderReader from './reader/routes.js';
 import { Router } from 'express';
 import { annexureUpload } from '../../middleware/annexureUpload.js';
@@ -91,6 +92,17 @@ r.get('/:id/trail',read,asyncHandler(async(req,res)=>{
   if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
   ok(res,await getNationalTrail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,limit:req.query.limit}));
 }));
+const inventoryRead = requirePermission('inventory.read');
+const raiseRequest = requirePermission('inventory.create','inventory.update');
+r.get('/:id/requisitions', read, inventoryRead, raiseRequest, asyncHandler(async (req,res) => {
+  ok(res, await projectRequisitions({ plant:req.nationalPlant._id, projectId:req.params.id, actor:req.user }));
+}));
+r.post('/:id/requisitions', read, inventoryRead, raiseRequest, asyncHandler(async (req,res) => {
+  created(res, await tx(session => projectRequisitions({
+    plant:req.nationalPlant._id, projectId:req.params.id, actor:req.user, body:req.body ?? {}, session
+  })));
+}));
+
 r.post('/:id/ai-materials',requirePermission('projects.update'),asyncHandler(async(req,res)=>{
   if(!mongoose.isValidObjectId(req.params.id))throw badRequest('Invalid project.');
   const p=await NationalProject.findOne({plant:req.nationalPlant._id,_id:req.params.id}).select('points').lean();

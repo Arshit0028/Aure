@@ -41,6 +41,16 @@ const draftsOnly = (label) => async (doc) => {
   }
 };
 /* A requisition carries no price (round 65): a rate sent with its lines is dropped. */
+// The BOQ route derives every project key and allocation from a locked plan.
+const guardBoqRequest = (body, doc) => {
+  if (doc?.nationalProject || body?.source === 'PROJECT_BOQ' ||
+      Object.entries(body || {}).some(([k,v]) =>
+        /^(nationalProject|projectNumber|projectRevision|boqFingerprint|boqRequestKey)([.]|$)/.test(k) ||
+        (k.startsWith('lines.') && (k.includes('.projectPoint') || v?.projectPoint != null || v?.projectPointCode != null))) ||
+      (Array.isArray(body?.lines) && body.lines.some(l => l?.projectPoint != null || l?.projectPointCode != null))) {
+    throw conflict('Use the National project to request materials. Cancel a linked requisition to release its quantities.');
+  }
+};
 const mrValue = (payload) => {
   if (Array.isArray(payload.lines)) for (const l of payload.lines) if (l && typeof l === 'object') delete l.estimatedRate;
   delete payload.estimatedValue;
@@ -58,8 +68,9 @@ router.use('/material-requests', (req, res, next) => (req.method === 'GET' ? nex
 router.use('/material-requests', crudRouter({
   model: MaterialRequest, module: 'purchase', entityType: 'MaterialRequest',
   searchable: ['number'], filters: ['status', 'source', 'workOrder'], numberField: 'number',
-  beforeCreate: async (payload) => { await assertItemMasterLines(payload.lines); mrValue(payload); },
-  beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); if (body.lines) await assertItemMasterLines(body.lines); mrValue(body); },
+  beforeCreate: async (payload) => { guardBoqRequest(payload); await assertItemMasterLines(payload.lines); mrValue(payload); },
+  beforeDelete: async doc => guardBoqRequest(null, doc),
+  beforeUpdate: async (doc, body) => { guardBoqRequest(body, doc); await draftsOnly('Requisition')(doc); if (body.lines) await assertItemMasterLines(body.lines); mrValue(body); },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
       /* The same path as the workflow screen: the purchase desk reviews it — no approval chain. */

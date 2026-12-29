@@ -38,6 +38,8 @@ const purchaseLine = new Schema(
       materialRequest: { type: Schema.Types.ObjectId, ref: "MaterialRequest" },
       materialRequestNumber: String,
       materialRequestLine: Schema.Types.ObjectId,
+      projectPoint: Schema.Types.ObjectId,
+      projectPointCode: String,
       quantity: Number,
       releasedQty: { type: Number, default: 0 },
     }],
@@ -91,6 +93,8 @@ const totals = {
 
 const materialRequestLine = new Schema(
   {
+    projectPoint: { type: Schema.Types.ObjectId, immutable: true },
+    projectPointCode: { type: String, immutable: true },
     item: { type: Schema.Types.ObjectId, ref: "Item", required: true },
     description: String,
     uom: { type: Schema.Types.ObjectId, ref: "Uom" },
@@ -116,6 +120,11 @@ const materialRequestLine = new Schema(
 );
 
 const materialRequestSchema = makeSchema({
+    nationalProject: { type: Schema.Types.ObjectId, ref: "NationalProject", immutable: true },
+    projectNumber: { type: String, immutable: true },
+    projectRevision: { type: Number, immutable: true },
+    boqRequestKey: { type: String, immutable: true, select: false },
+    boqFingerprint: { type: String, immutable: true, select: false },
     number: { type: String, unique: true, required: true },
     /** The purchase desk's review when no approval policy decides: accepted, rejected or returned to the store. */
     review: {
@@ -130,7 +139,7 @@ const materialRequestSchema = makeSchema({
     requiredBy: Date,
     source: {
       type: String,
-      enum: ["MRP", "MANUAL", "REORDER", "WORK_ORDER", "JOB", "STORE"],
+      enum: ["MRP", "MANUAL", "REORDER", "WORK_ORDER", "JOB", "STORE", "PROJECT_BOQ"],
       default: "MANUAL",
       index: true,
     },
@@ -205,6 +214,9 @@ materialRequestSchema.pre("save", function keepRecordedValue() {
     .reduce((t, l) => t + Number(l.quantity || 0) * Number(l.estimatedRate || 0), 0) * 100) / 100;
 });
 
+materialRequestSchema.index({ plant: 1, nationalProject: 1, boqRequestKey: 1 }, {
+  unique: true, partialFilterExpression: { source: "PROJECT_BOQ" },
+});
 export const MaterialRequest = model("MaterialRequest", materialRequestSchema);
 
 MaterialRequest.schema.index({ workOrder: 1, status: 1 });
