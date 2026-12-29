@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
-import { boqLineRequirements, submissionOptions } from '../../src/modules/projects/boqRequisitions.js';
+import { OPEN_REQUISITION_STAGES, boqLineRequirements, submissionOptions } from '../../src/modules/projects/boqRequisitions.js';
 import { allocatePoToPoints, computeProjectFinancials } from '../../src/modules/projects/service.js';
 
 const oid = () => new mongoose.Types.ObjectId();
+
+test('OPEN_REQUISITION_STAGES allows TENDERING through COMPLETED and blocks CLOSED projects', () => {
+  for (const status of ['TENDERING', 'AWARDED', 'IN_PROGRESS', 'TESTING', 'COMPLETED']) {
+    assert.equal(OPEN_REQUISITION_STAGES.has(status), true, `${status} should allow BOQ requisitions`);
+  }
+  assert.equal(OPEN_REQUISITION_STAGES.has('CLOSED'), false);
+});
 
 test('boqLineRequirements exposes all listed BOQ lines (WORK, MATERIAL, PRODUCT) with accurate open quantities', () => {
   const pWork = oid();

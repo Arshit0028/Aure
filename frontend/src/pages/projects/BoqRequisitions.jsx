@@ -101,10 +101,13 @@ export default function BoqRequisitions({ project, mode = 'panel', onClose, onSu
   const materialRows = useMemo(() => decorate(plan?.rows || []), [decorate, plan]);
   const boqRows = useMemo(() => decorate(plan?.boqLines || []), [decorate, plan]);
 
-  /* Smart default: show Material Takeoff when available (preserves existing material takeoff flow),
-     and automatically show All BOQ Lines when a tender project has no separate material takeoff yet! */
+  /* Smart default: show All BOQ Lines when a project has more open BOQ lines
+     than material takeoff rows (the standard tender case), while keeping Material
+     Takeoff default when approved takeoffs cover as many or more open lines. */
+  const openBoqCount = useMemo(() => boqRows.filter(available).length, [boqRows]);
+  const openMatCount = useMemo(() => materialRows.filter(available).length, [materialRows]);
   const activeScope = scope === 'auto'
-    ? (materialRows.length > 0 ? 'materials' : 'boq')
+    ? (openBoqCount > openMatCount ? 'boq' : (materialRows.length > 0 ? 'materials' : 'boq'))
     : scope;
 
   const activeRows = activeScope === 'boq' ? boqRows : materialRows;
@@ -269,13 +272,21 @@ export default function BoqRequisitions({ project, mode = 'panel', onClose, onSu
       )}
 
       {plan && !plan.open && !submittedResult && (
-        <p>Requisitions are available once the project is Awarded, In Progress, or in Testing (before project closure).</p>
+        <p>Closed projects are read-only and cannot raise new purchase requisitions.</p>
       )}
 
       {plan?.open && !submittedResult && (
         <>
           <div className="bqr-scope-bar">
             <div className="bqr-tabs" role="group" aria-label="Requisition source">
+              <button
+                type="button"
+                className="bqr-tab"
+                aria-pressed={activeScope === 'boq'}
+                onClick={() => { setScope('boq'); setLineTypeFilter(''); setAnnexFilter(''); setPage(0); }}
+              >
+                All BOQ Lines <small>{openBoqCount} / {boqRows.length}</small>
+              </button>
               {materialRows.length > 0 && (
                 <button
                   type="button"
@@ -283,17 +294,9 @@ export default function BoqRequisitions({ project, mode = 'panel', onClose, onSu
                   aria-pressed={activeScope === 'materials'}
                   onClick={() => { setScope('materials'); setLineTypeFilter(''); setAnnexFilter(''); setPage(0); }}
                 >
-                  Material Takeoff <small>{materialRows.filter(available).length} open</small>
+                  Material Takeoff <small>{openMatCount} open</small>
                 </button>
               )}
-              <button
-                type="button"
-                className="bqr-tab"
-                aria-pressed={activeScope === 'boq'}
-                onClick={() => { setScope('boq'); setLineTypeFilter(''); setAnnexFilter(''); setPage(0); }}
-              >
-                All BOQ Lines <small>{boqRows.filter(available).length} / {boqRows.length}</small>
-              </button>
             </div>
             <button type="button" className={secondary} disabled={busy} onClick={() => setReload(r => r + 1)}>
               <RefreshCw size={13} /> Refresh quantities
