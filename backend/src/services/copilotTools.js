@@ -1293,7 +1293,9 @@ export const TOOLS = [
   },
   {
     name: 'team_activity', description: 'Everyone\'s activity for a day or period: who did how much in which module, who signed in but recorded nothing, who did not sign in. Optional department.',
-    parameters: { type: 'object', properties: { day: date('Day'), period, department: { type: 'string' } } }, run: teamActivity,
+    parameters: { type: 'object', properties: { day: date('Day'), period, department: {
+      type: ['string', 'null'], description: 'Department name or code. Omit or use null for all departments.',
+    } } }, run: teamActivity,
   },
   { name: 'list_reports', description: 'List the reports available in the Report Centre (sales register, GST, purchase, stock movement, production output …).', parameters: { type: 'object', properties: {} }, run: listReports },
   {
