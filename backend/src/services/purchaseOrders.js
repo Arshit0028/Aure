@@ -169,7 +169,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   const service = String(poType || 'MATERIAL').toUpperCase() === 'SERVICE';
   if (!['MATERIAL', 'SERVICE'].includes(String(poType || 'MATERIAL').toUpperCase())) throw badRequest('A purchase order is MATERIAL or SERVICE.');
   const serviceFor = service ? await serviceTarget({ salesOrder, workOrder }) : {};
-  if (service) await assertServiceLines(lines);
+  const hasAllocations = lines.some((l) => (l.allocations || []).length > 0);
+  if (service) await assertServiceLines(lines, { allowProjectBoq: hasAllocations });
   const anyManual = lines.some((l) => !(l.allocations || []).length);
   if (anyManual && String(manualReason || '').trim().length < 5 && !dryRun) {
     throw badRequest('A line without a purchase requisition makes this a manual PO — give the reason (at least 5 characters).');
@@ -195,10 +196,13 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     const mrOf = new Map(mrs.map((m) => [S(m._id), m]));
 
     const origin = orderOrigin(mrs, lines);
+    if (service && hasAllocations && !origin) {
+      throw badRequest('A service PO is raised by hand, like a manual PO — it does not take requisition lines.');
+    }
     const purchasePlant = origin ? await requireNationalPlant() : national;
     if (origin) {
       requireProjectAccess(actor);
-      if (service || salesOrder || workOrder || (plant && S(plant) !== S(purchasePlant._id))
+      if (salesOrder || workOrder || (plant && S(plant) !== S(purchasePlant._id))
           || mrs.some(m => S(m.plant) !== S(purchasePlant._id)))
         throw conflict('BOQ requisitions must stay with the original National project and plant.');
     }
@@ -359,11 +363,11 @@ async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
       quantity: l.quantity, maxQuantity: maxQty, rate: l.rate, discountPct: l.discountPct,
       taxRate: l.taxRate, hsnSac: l.hsnSac || null, taxSource: l.taxSource, taxOverrideReason: l.taxOverrideReason || null,
       taxableValue: l.taxableValue, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, taxAmount: l.taxAmount, lineTotal: l.lineTotal,
-      allocations: (l.allocations || []).map((a) => ({ materialRequest: a.materialRequest, materialRequestNumber: a.materialRequestNumber, materialRequestLine: a.materialRequestLine, quantity: a.quantity })),
+      allocations: (l.allocations || []).map((a) => ({ materialRequest: a.materialRequest, materialRequestNumber: a.materialRequestNumber, materialRequestLine: a.materialRequestLine, projectPointCode: a.projectPointCode, quantity: a.quantity })),
     };
   });
   return {
-    preview: true, termsTemplate: doc.termsTemplate, termsVersion: doc.termsVersion, nationalProject:doc.nationalProject,projectNumber:doc.projectNumber,projectPointCode:doc.projectPointCode,
+    preview: true, poType: doc.poType || 'MATERIAL', termsTemplate: doc.termsTemplate, termsVersion: doc.termsVersion, nationalProject:doc.nationalProject,projectNumber:doc.projectNumber,projectPointCode:doc.projectPointCode,
     supplier: { _id: sup._id, code: sup.code, name: sup.name, gstin: sup.gstin || null, stateCode: sup.stateCode || null, paymentTerms: sup.paymentTerms || null, paymentTermDays: sup.paymentTermDays ?? null },
     warehouse: wh ? { _id: wh._id, code: wh.code, name: wh.name } : null,
     expectedDate: doc.expectedDate || null, paymentTermDays: doc.paymentTermDays, paymentTerms: doc.paymentTerms || '', deliveryTerms: doc.deliveryTerms || '',
@@ -380,8 +384,8 @@ async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
  * ------------------------------------------------------------------------ */
 
 /** Service PO lines are Item Master items of type SERVICE (job work, installation, testing, transport …). */
-export async function assertServiceLines(lines = []) {
-  if (lines.some((l) => (l.allocations || []).length)) throw badRequest('A service PO is raised by hand, like a manual PO — it does not take requisition lines.');
+export async function assertServiceLines(lines = [], { allowProjectBoq = false } = {}) {
+  if (!allowProjectBoq && lines.some((l) => (l.allocations || []).length)) throw badRequest('A service PO is raised by hand, like a manual PO — it does not take requisition lines.');
   const items = await M('Item').find({ _id: { $in: lines.map((l) => oid(l.item)) } }).select('sku name type').lean();
   const bad = items.filter((i) => i.type !== 'SERVICE');
   if (bad.length) throw badRequest(`A service PO is for services only — ${bad.map((i) => `${i.sku} ${i.name} is ${String(i.type || 'not a service').toLowerCase()}`).join('; ')}. Raise goods on a material PO, or set the item type to Service in the Item Master.`, { code: 'NOT_SERVICE' });

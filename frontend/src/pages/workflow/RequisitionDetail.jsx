@@ -186,6 +186,10 @@ export default function RequisitionDetail() {
 
   /* ---- Round 111: ticked items ---- */
   const lines = mr.lines || [];
+  const isServiceLine = (l) => String(l.item?.type || "").toUpperCase() === "SERVICE";
+  const openServiceLines = lines.filter((l) => l.status !== "CANCELLED" && openQty(l) > 0 && isServiceLine(l));
+  const openMaterialLines = lines.filter((l) => l.status !== "CANCELLED" && openQty(l) > 0 && !isServiceLine(l));
+  const hasMixedOpen = openServiceLines.length > 0 && openMaterialLines.length > 0;
   const allTicked = lines.length > 0 && lines.every((l) => sel.has(String(l._id)));
   const someTicked = sel.size > 0 && !allTicked;
   const toggleAll = (on) => setSel(on ? new Set(lines.map((l) => String(l._id))) : new Set());
@@ -193,6 +197,10 @@ export default function RequisitionDetail() {
   const ticked = lines.filter((l) => sel.has(String(l._id)));
   const tickedOpen = ticked.filter((l) => tickedOpenIds.includes(String(l._id)));
   const tickedShut = ticked.filter((l) => !tickedOpenIds.includes(String(l._id)));
+  const tickedServiceOpen = tickedOpen.filter(isServiceLine);
+  const tickedMaterialOpen = tickedOpen.filter((l) => !isServiceLine(l));
+  const mixedTickedPo = tickedServiceOpen.length > 0 && tickedMaterialOpen.length > 0;
+  const poKindLabel = tickedServiceOpen.length > 0 && tickedMaterialOpen.length === 0 ? "Service / Subcontract PO" : "Material PO";
   const mayMap = can("purchase.read") && can("purchase.update", "purchase.approve", "inventory.update");
   const label = (l) => l.item?.sku || l.description || "item";
   /* Enquiry: the ticked open items some chosen supplier is approved for. */
@@ -352,8 +360,11 @@ export default function RequisitionDetail() {
       />
 
       {mr.nationalProject && <div className="banner" style={{ marginBottom:14 }}>
+        <strong>Project BOQ Requisition:</strong>{" "}
         {can("projects.read") ? <Link to={`/projects/${mr.nationalProject}`}>{mr.projectNumber}</Link> : mr.projectNumber}
         {" · BOQ revision "}{mr.projectRevision}{" · "}{new Set(mr.lines.map(l => l.projectPoint)).size} BOQ points
+        {openMaterialLines.length > 0 && ` · ${openMaterialLines.length} open Material`}
+        {openServiceLines.length > 0 && ` · ${openServiceLines.length} open Service/Work`}
         {isDraft && <p>Quantities are held for this request. To change lines, cancel it and select materials again on the project.</p>}
         {isDraft && desk === "store" && can("inventory.update","inventory.cancel") &&
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCancelReason("")}>Cancel BOQ request</button>}
@@ -394,11 +405,21 @@ export default function RequisitionDetail() {
 
       <div className="pc-grid">
         <div className="stack">
-          <Panel title="Requested material" padded={false}>
+          <Panel title={mr.nationalProject ? "Requested BOQ lines & materials" : "Requested material"} padded={false}>
             {/* Round 111: tick the items to act on — any status; the actions say what each one can do. */}
             {lines.length > 0 && (
               <div className="pr-selbar" role="region" aria-label="Ticked items">
                 <span className="pr-selbar__count">{sel.size ? `${sel.size} of ${lines.length} item${lines.length === 1 ? "" : "s"} ticked` : "Tick items to add them to a supplier, enquire or order them"}</span>
+                {hasMixedOpen && (
+                  <>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSel(new Set(openMaterialLines.map((l) => String(l._id))))}>
+                      Tick Material ({openMaterialLines.length})
+                    </button>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSel(new Set(openServiceLines.map((l) => String(l._id))))}>
+                      Tick Service/Work ({openServiceLines.length})
+                    </button>
+                  </>
+                )}
                 {mayMap && (
                   <button className="btn btn-sm btn-ghost" disabled={!sel.size} onClick={() => setAssignOpen(true)}>
                     <UserPlus size={13} /> Add Selected Items to Supplier
@@ -422,7 +443,7 @@ export default function RequisitionDetail() {
                         onChange={(e) => toggleAll(e.target.checked)} />
                     </th>
                     <th className="pr-item">Item</th>
-                    <th className="right">BOM needs</th>
+                    <th className="right">{mr.nationalProject ? "BOQ / Plan" : "BOM needs"}</th>
                     <th className="right">Free stock</th>
                     <th className="right">Requested</th>
                     <th className="right">Ordered</th>
@@ -442,7 +463,11 @@ export default function RequisitionDetail() {
                         <ItemCell
                           name={l.item?.name || l.description}
                           sku={l.item?.sku}
-                          extra={l.remarks || undefined}
+                          extra={[
+                            l.projectPointCode ? `BOQ ${l.projectPointCode}` : "",
+                            isServiceLine(l) ? "Service / Work" : (mr.nationalProject ? "Material" : ""),
+                            l.remarks && !l.remarks.startsWith(`BOQ ${l.projectPointCode || ""}`) ? l.remarks : "",
+                          ].filter(Boolean).join(" · ") || undefined}
                         />
                       </td>
                       <td className="right cell-num muted">
@@ -791,7 +816,7 @@ export default function RequisitionDetail() {
       <Modal
         open={poOpen}
         onClose={() => setPoOpen(false)}
-        title="Raise a purchase order"
+        title={mr.nationalProject ? `Raise a ${poKindLabel} (${mr.projectNumber})` : "Raise a purchase order"}
         footer={
           <>
             <button className="btn" onClick={() => setPoOpen(false)}>
@@ -799,7 +824,7 @@ export default function RequisitionDetail() {
             </button>
             <button
               className="btn btn-signal"
-              disabled={busy || !poForm.supplier || !poLines.length}
+              disabled={busy || mixedTickedPo || !poForm.supplier || !poLines.length}
               onClick={reviewPo}
             >
               Enter rates & review GST — {poLines.length} item{poLines.length === 1 ? "" : "s"}
@@ -807,12 +832,23 @@ export default function RequisitionDetail() {
           </>
         }
       >
+        {mixedTickedPo && (
+          <div className="banner tone-warn" role="alert" style={{ marginBottom: 12 }}>
+            <b>Material items ({tickedMaterialOpen.length}) and Service/Work BOQ lines ({tickedServiceOpen.length}) need separate Purchase Orders.</b>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={() => setSel(new Set(tickedMaterialOpen.map((l) => String(l._id))))}>
+                Keep Material lines ({tickedMaterialOpen.length})
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setSel(new Set(tickedServiceOpen.map((l) => String(l._id))))}>
+                Keep Service/Work lines ({tickedServiceOpen.length})
+              </button>
+            </div>
+          </div>
+        )}
         <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
-          An order for the ticked items approved for the supplier, each at what
-          is still open on it, at the last purchase rate. You review and correct
-          it before it is created. If you have run an enquiry, award it from the
-          comparison sheet instead — that carries the quoted rates and the reason
-          for the choice onto the order.
+          {mr.nationalProject
+            ? <>This raises a <b>{poKindLabel}</b> linked directly to National project <b>{mr.projectNumber}</b> with per-BOQ-line cost tracking. Completed receipts and vendor bills automatically flow into Project Expenses &amp; Profit.</>
+            : <>An order for the ticked items approved for the supplier, each at what is still open on it, at the last purchase rate. You review and correct it before it is created. If you have run an enquiry, award it from the comparison sheet instead — that carries the quoted rates and the reason for the choice onto the order.</>}
         </div>
         <Field label="Supplier" hint="Suppliers approved for at least one ticked item">
           <Select
@@ -826,12 +862,19 @@ export default function RequisitionDetail() {
         </Field>
         {supplierFeedback}
         {rfqSuppliers && rfqSuppliers.length === 0 && !blockedSuppliers.length && (
-          <p className="hint">No supplier is approved for the ticked items. Use <b>Add Selected Items to Supplier</b> first.</p>
+          <div className="hint" style={{ marginTop: 8 }}>
+            <p style={{ margin: "0 0 8px" }}>No supplier is approved for the ticked items yet. Map them to a supplier to raise the PO directly:</p>
+            {mayMap && (
+              <button type="button" className="btn btn-sm" onClick={() => setAssignOpen(true)}>
+                <UserPlus size={13} /> Add Ticked Items to Supplier
+              </button>
+            )}
+          </div>
         )}
         {poForm.supplier && (
           <ul className="pr-assign-list" aria-label="Items on this order">
             {poLines.map((l) => (
-              <li key={l._id}><span><b className="mono">{label(l)}</b> {l.item?.name || l.description}</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
+              <li key={l._id}><span><b className="mono">{label(l)}</b> {l.item?.name || l.description}{l.projectPointCode ? ` · BOQ ${l.projectPointCode}` : ""}</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
             ))}
             {poLeftOut.map((l) => (
               <li key={l._id} className="muted"><span><b className="mono">{label(l)}</b> not approved for this supplier — left out</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>

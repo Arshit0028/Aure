@@ -725,6 +725,9 @@
 .np-cost-seg-exp {
   background: #d97706;
 }
+.np-cost-seg-purchase {
+  background: #0f766e;
+}
 .np-cost-seg-po {
   background: #6d4aff;
 }
