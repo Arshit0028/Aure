@@ -1432,8 +1432,9 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
 
   /* With no rate given and no quotation, the item's last purchase price is the starting rate (the
      buyer changes it on the order); a requisition itself carries no price (round 65). */
-  const lastPaid = new Map((await Item.find({ _id: { $in: selected.map((x) => asId(x.source.item)) } }).select("lastPurchaseRate").lean())
-    .map((i) => [String(i._id), Number(i.lastPurchaseRate) || 0]));
+  const itemMeta = await Item.find({ _id: { $in: selected.map((x) => asId(x.source.item)) } }).select("lastPurchaseRate type").lean();
+  const lastPaid = new Map(itemMeta.map((i) => [String(i._id), Number(i.lastPurchaseRate) || 0]));
+  const typeOfItem = new Map(itemMeta.map((i) => [String(i._id), String(i.type || "RAW").toUpperCase()]));
 
   /* One PO line per item: the same item twice on a requisition becomes one line with two allocations. */
   const byItem = new Map();
@@ -1446,6 +1447,12 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
     byItem.set(key, cur);
   }
   const poLines = [...byItem.values()];
+  const serviceLines = poLines.filter((l) => typeOfItem.get(String(l.item)) === "SERVICE");
+  const materialLines = poLines.filter((l) => typeOfItem.get(String(l.item)) !== "SERVICE");
+  if (serviceLines.length > 0 && materialLines.length > 0) {
+    throw badRequest("Material items and Service/Work BOQ lines require separate Purchase Orders. Select only Material lines or only Service lines for this PO.");
+  }
+  const resolvedPoType = serviceLines.length > 0 ? "SERVICE" : "MATERIAL";
   const rateless = poLines.filter((l) => !(l.rate > 0));
   /* A preview shows the rateless lines for the buyer to price; only creating refuses them. */
   if (rateless.length && !dryRun) {
@@ -1464,11 +1471,11 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
     /* Where the goods land: the store the buyer names, else the requisition's own. It decides which
        plant takes delivery, and so the GST split (round 70) — a requisition raised against a work
        order with no store of its own left the order with nothing to go on. */
-    supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
+    supplier, lines: poLines, poType: resolvedPoType, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
     paymentTermDays: has(days) ? days : undefined, paymentTerms,
     deliveryTerms, termsTemplate, termsVersion, freight: has(freight) ? Number(freight) : Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
-    remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
+    remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : mr.projectNumber ? ` for ${mr.projectNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
     requestKey: dryRun ? undefined : requestKey, actor, session, dryRun,
   });
 }

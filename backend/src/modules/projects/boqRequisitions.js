@@ -48,6 +48,12 @@ export function selection(body) {
   return { lines, requiredBy, priority, remarks };
 }
 
+export function submissionOptions(body = {}) {
+  const submitToPurchase = body?.submitToPurchase === true;
+  const assignTo = body?.assignTo ? id(body.assignTo) : undefined;
+  return { submitToPurchase, assignTo };
+}
+
 // Only persisted, approved takeoffs count. Imports already include the material
 // point itself in materials. Older BOQs may lack that self-reference.
 export function requirements(points, totals = new Map()) {
@@ -68,9 +74,60 @@ export function requirements(points, totals = new Map()) {
       const used = requested + fromStock;
       const open = Math.max(0, Math.floor(Number((limit - used).toFixed(6)) * 100 + 1e-6) / 100);
       rows.push({ point: String(point._id), code: point.code, item: String(m.item),
-        name: m.name, sku: m.sku, uom: m.uom, limit, issued, requested, open,
+        name: m.name, sku: m.sku, uom: m.uom, limit, issued, requested, ordered, received, open,
+        lineType: 'MATERIAL', kind: 'MATERIAL',
+        annexure: point.annexure || '', scopePart: point.scopePart || '',
         orderCapacity: Math.max(0, limit - ordered - fromStock) });
     }
+  }
+  return rows;
+}
+
+/**
+ * Every listed BOQ line on the project (WORK / SERVICE, MATERIAL, PRODUCT) so
+ * employees can tick any BOQ line directly in the requisition popup without
+ * waiting for a separate raw-material takeoff. Pure & deterministic.
+ */
+export function boqLineRequirements(points, totals = new Map()) {
+  const rows = [];
+  for (const point of points) {
+    if (!point?.item) continue;
+    const kind = point.kind || 'WORK';
+    const ownTakeoff = kind === 'MATERIAL'
+      ? (point.materials || []).find(m => String(m.item) === String(point.item))
+      : null;
+    const limit = kind === 'MATERIAL'
+      ? Math.max(Number(point.quantity || 0), Number(ownTakeoff?.approvedLimit || 0))
+      : Math.max(Number(point.quantity || 0), Number(point.executedLimit || 0));
+    const { requested = 0, received = 0, ordered = 0 } = totals.get(key(point._id, point.item)) || {};
+    const issued = Number(ownTakeoff?.issued || 0);
+    const fromStock = kind === 'MATERIAL' ? Math.max(0, issued - received) : 0;
+    const used = requested + fromStock;
+    const open = Math.max(0, Math.floor(Number((limit - used).toFixed(6)) * 100 + 1e-6) / 100);
+    rows.push({
+      point: String(point._id),
+      code: point.code,
+      item: String(point.item),
+      name: point.description,
+      sku: point.sku,
+      uom: point.uom,
+      kind,
+      lineType: kind === 'WORK' ? 'SERVICE' : 'MATERIAL',
+      annexure: point.annexure || '',
+      scopePart: point.scopePart || '',
+      executionMode: point.executionMode || 'IN_HOUSE',
+      rate: Number(point.rate || 0),
+      amount: Number(point.amount || 0),
+      limit,
+      executed: Number(point.executed || 0),
+      issued,
+      requested,
+      ordered,
+      received,
+      open,
+      materialTakeoffCount: (point.materials || []).length,
+      orderCapacity: Math.max(0, limit - ordered - fromStock),
+    });
   }
   return rows;
 }
@@ -115,7 +172,7 @@ async function coverage(project, points, session) {
   ], { session }).toArray();
   const totals = new Map(sums.map(s => [key(s._id.point,s._id.item), s]));
   const orders = M('PurchaseOrder').collection.find({
-    ...scope, poType:'MATERIAL', status:{ $nin:['CANCELLED','REJECTED'] },
+    ...scope, poType: { $in: ['MATERIAL', 'SERVICE'] }, status: { $nin: ['CANCELLED', 'REJECTED'] },
     $or: [{ projectPoint:{ $in:ids }, materialRequest:null },
       { 'lines.allocations.projectPoint':{ $in:ids }, 'lines.receivedQty':{ $gt:0 } }],
   }, { session, projection:{ projectPoint:1, materialRequest:1, 'lines.item':1, 'lines.quantity':1,
@@ -126,12 +183,13 @@ async function coverage(project, points, session) {
   return totals;
 }
 
-async function materials(project, points, session) {
-  const rows = requirements(points, await coverage(project, points, session));
+async function materials(project, points, session, precomputedTotals = null) {
+  const totals = precomputedTotals || await coverage(project, points, session);
+  const rows = requirements(points, totals);
   const ids = [...new Set(rows.map(r => r.item))];
-  const items = await M('Item').find({ plant: project.plant, _id: { $in: ids }, isActive: { $ne: false },
+  const items = ids.length ? await M('Item').find({ plant: project.plant, _id: { $in: ids }, isActive: { $ne: false },
     isProduct: { $ne: true }, type: { $in: [...stockable] } }).select('sku name uom')
-    .session(session).populate('uom','code decimals isActive').lean();
+    .session(session).populate('uom','code decimals isActive').lean() : [];
   const byId = new Map(items.map(m => [String(m._id), m]));
   for (const row of rows) {
     const item = byId.get(row.item);
@@ -149,9 +207,64 @@ async function materials(project, points, session) {
   return rows;
 }
 
+async function boqLineMaterials(project, points, session, precomputedTotals = null) {
+  const totals = precomputedTotals || await coverage(project, points, session);
+  const rows = boqLineRequirements(points, totals);
+  const ids = [...new Set(rows.map(r => r.item))];
+  const items = ids.length ? await M('Item').find({
+    plant: project.plant,
+    _id: { $in: ids },
+    isActive: { $ne: false },
+    type: { $in: [...stockable, 'SERVICE'] },
+  }).select('sku name type uom').session(session).populate('uom', 'code decimals isActive').lean() : [];
+  const byId = new Map(items.map(m => [String(m._id), m]));
+  for (const row of rows) {
+    const item = byId.get(row.item);
+    const validType = item && (row.kind === 'WORK' ? item.type === 'SERVICE' : stockable.has(item.type));
+    if (!validType || !item?.uom?.code || item.uom.isActive === false || identity(item.uom.code) !== identity(row.uom)) {
+      row.blocked = 'Check active item and unit in Item Master';
+      continue;
+    }
+    row.unit = item.uom._id;
+    row.sku = item.sku;
+    row.name = item.name || row.name;
+    row.itemType = item.type;
+    row.lineType = item.type === 'SERVICE' ? 'SERVICE' : 'MATERIAL';
+    row.decimals = Math.min(2, Math.max(0, item.uom.decimals ?? 2));
+    const scale = 10 ** row.decimals;
+    row.open = Math.floor(row.open * scale + 1e-6) / scale;
+  }
+  return rows;
+}
+
+async function plantBuyers(plant) {
+  try {
+    const access = await M('UserPlantAccess').find({ $or: [{ plants: plant }, { allPlants: true }] }).select('user').lean();
+    const userIds = access.map(a => a.user);
+    if (!userIds.length) return [];
+    const users = await M('User').find({ _id: { $in: userIds }, isActive: { $ne: false } })
+      .select('name email extraPermissions roles')
+      .populate('roles', 'code permissions isActive')
+      .sort({ name: 1 })
+      .limit(100)
+      .lean();
+    const canBuy = (u) => {
+      const perms = new Set(u.extraPermissions || []);
+      for (const r of u.roles || []) {
+        if (r?.isActive === false) continue;
+        for (const p of r?.permissions || []) perms.add(p);
+      }
+      return perms.has('*') || perms.has('purchase.create') || perms.has('purchase.update') || perms.has('purchase.approve');
+    };
+    return users.filter(canBuy).map(u => ({ _id: u._id, name: u.name, email: u.email }));
+  } catch {
+    return [];
+  }
+}
+
 export async function projectRequisitions({ plant, projectId, actor, body, session = null }) {
   const project = await M('NationalProject').findOne({ _id: id(projectId), plant })
-    .select('plant manager status number revision version points').session(session).lean();
+    .select('plant manager status number name revision version points').session(session).lean();
   if (!project) throw notFound('Project not found.');
   const points = allowedPoints(project, actor);
   if (!points.length) throw forbidden('Project and Store access to the selected BOQ points is required.');
@@ -161,33 +274,116 @@ export async function projectRequisitions({ plant, projectId, actor, body, sessi
     const visible = points.length === project.points.length ? scope : {
       ...scope, lines:{ $not:{ $elemMatch:{ projectPoint:{ $nin:points.map(p => p._id) } } } },
     };
-    const recent = await Request.find(visible).select('number status procurementStatus').sort({createdAt:-1}).limit(20).lean();
-    return { revision: project.revision, version: project.version, recent,
-      open: stages.has(project.status), rows: stages.has(project.status) ? await materials(project, points, session) : [] };
+    const isOpen = stages.has(project.status);
+    const totals = isOpen ? await coverage(project, points, session) : new Map();
+    const [rawRecent, rows, boqLines, buyers] = await Promise.all([
+      Request.find(visible)
+        .select('number status procurementStatus priority requiredBy createdAt remarks assignment lines.projectPoint lines.projectPointCode lines.quantity lines.orderedQty lines.status purchaseOrders')
+        .populate({
+          path: 'purchaseOrders',
+          select: 'number poType status receiptStatus billingStatus subTotal grandTotal supplier date',
+          populate: { path: 'supplier', select: 'name code' },
+        })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .lean(),
+      isOpen ? materials(project, points, session, totals) : [],
+      isOpen ? boqLineMaterials(project, points, session, totals) : [],
+      plantBuyers(project.plant),
+    ]);
+    const recent = rawRecent.map((mr) => {
+      const activeLines = (mr.lines || []).filter((l) => l.status !== 'CANCELLED');
+      const orderedLines = activeLines.filter((l) => Number(l.orderedQty || 0) >= Number(l.quantity || 0) && Number(l.quantity || 0) > 0).length;
+      const pointCodes = [...new Set(activeLines.map((l) => l.projectPointCode).filter(Boolean))];
+      const pos = (mr.purchaseOrders || []).filter((po) => po && typeof po === 'object' && po._id).map((po) => ({
+        _id: po._id,
+        number: po.number,
+        poType: po.poType || 'MATERIAL',
+        status: po.status,
+        receiptStatus: po.receiptStatus,
+        billingStatus: po.billingStatus,
+        subTotal: Number(po.subTotal || 0),
+        grandTotal: Number(po.grandTotal || 0),
+        supplierName: po.supplier?.name || 'Supplier',
+        date: po.date,
+      }));
+      return {
+        _id: mr._id,
+        number: mr.number,
+        status: mr.status,
+        procurementStatus: mr.procurementStatus || 'NOT_STARTED',
+        priority: mr.priority || 'NORMAL',
+        requiredBy: mr.requiredBy || null,
+        createdAt: mr.createdAt || null,
+        remarks: mr.remarks || '',
+        assignedTo: mr.assignment?.toName || null,
+        lineCount: activeLines.length,
+        orderedLines,
+        pointCount: pointCodes.length,
+        pointCodes: pointCodes.slice(0, 8),
+        purchaseOrders: pos,
+      };
+    });
+    const summary = {
+      totalMaterialRows: rows.length,
+      openMaterialRows: rows.filter((r) => !r.blocked && r.open > 0).length,
+      totalBoqLines: boqLines.length,
+      openBoqLines: boqLines.filter((r) => !r.blocked && r.open > 0).length,
+      requisitionCount: recent.length,
+      submittedCount: recent.filter((r) => ['PENDING_APPROVAL', 'APPROVED'].includes(r.status)).length,
+      orderedCount: recent.filter((r) => ['ORDERED', 'PARTIALLY_ORDERED', 'CLOSED'].includes(r.procurementStatus)).length,
+      poCount: new Set(recent.flatMap((r) => r.purchaseOrders.map((p) => String(p._id)))).size,
+    };
+    return {
+      revision: project.revision,
+      version: project.version,
+      recent,
+      open: isOpen,
+      rows,
+      boqLines,
+      buyers,
+      summary,
+    };
   }
   if (!session) throw conflict('A transaction is required to raise a project requisition.');
   const draft = selection(body);
   const fingerprint = digest([String(actor._id), body.revision, draft]);
   const existing = await Request.findOne({ ...scope, boqRequestKey: body.requestKey })
-    .select('number boqFingerprint').session(session).lean();
+    .select('number status boqFingerprint').session(session).lean();
   if (existing) {
     if (existing.boqFingerprint !== fingerprint) throw conflict('That submission reference is already in use.');
-    return { _id: existing._id, number: existing.number };
+    return { _id: existing._id, number: existing.number, status: existing.status, replayed: true };
   }
   if (!stages.has(project.status)) throw conflict('Request materials after award and before project completion.');
   if (project.version !== body.version || project.revision !== body.revision)
     throw conflict('The project has changed. Refresh the available quantities and try again.');
 
-  const rows = await materials(project, points, session);
-  const options = new Map(rows.map(row => [key(row.point,row.item), row]));
+  const totals = await coverage(project, points, session);
+  const [matRows, boqRows] = await Promise.all([
+    materials(project, points, session, totals),
+    boqLineMaterials(project, points, session, totals),
+  ]);
+  const options = new Map();
+  for (const row of boqRows) options.set(key(row.point, row.item), row);
+  for (const row of matRows) options.set(key(row.point, row.item), row);
+
   const lines = draft.lines.map(({point,item,quantity}) => {
     const row = options.get(key(point,item));
-    if (!row) throw forbidden('Choose a material from an assigned BOQ point.');
+    if (!row) throw forbidden('Choose a BOQ line or material from an assigned BOQ point.');
     if (row.blocked) throw conflict(row.sku + ' · ' + row.blocked);
     if (quantity > row.open || quantity !== Number(quantity.toFixed(row.decimals)))
       throw conflict('Point ' + row.code + ' · check ' + row.sku + ' quantity and unit. Available ' + row.open + ' ' + row.uom + '.');
-    return { item, quantity, uom: row.unit, description: row.name, projectPoint: point,
-      projectPointCode: row.code, requiredBy: draft.requiredBy, remarks: 'BOQ ' + row.code };
+    return {
+      item,
+      quantity,
+      bomQty: row.limit,
+      uom: row.unit,
+      description: row.name,
+      projectPoint: point,
+      projectPointCode: row.code,
+      requiredBy: draft.requiredBy,
+      remarks: 'BOQ ' + row.code + (row.lineType === 'SERVICE' ? ' · Service/Work' : ''),
+    };
   });
   // The project version serializes competing requests, revisions, manual POs
   // and project closure. Mongo retries the entire transaction on write conflict.
@@ -199,7 +395,7 @@ export async function projectRequisitions({ plant, projectId, actor, body, sessi
     boqFingerprint: fingerprint, createdBy: actor._id, status: 'DRAFT', procurementStatus: 'NOT_STARTED' }], { session });
   await recordAudit({ action:'CREATE', module:'purchase', actor, entityType:'MaterialRequest',
     entityId:mr._id, entityNumber:mr.number, message:'From ' + project.number + ' BOQ revision ' + project.revision + ' · ' + lines.length + ' lines' }, session);
-  return { _id:mr._id, number:mr.number };
+  return { _id:mr._id, number:mr.number, projectName: project.name, projectNumber: project.number, lineCount: lines.length };
 }
 
 // The order may consolidate the same item from different BOQ points. Only
@@ -232,8 +428,15 @@ export function orderOrigin(requests, lines) {
 export async function validateOrderPlan(project, origin, session) {
   if (!stages.has(project.status)) throw conflict('The project is no longer open for material orders.');
   const ids = new Set(origin.selected.map(a => String(a.source.projectPoint)));
-  const rows = await materials(project, project.points.filter(p => ids.has(String(p._id))), session);
-  const map = new Map(rows.map(row => [key(row.point, row.item), row]));
+  const scopedPoints = project.points.filter(p => ids.has(String(p._id)));
+  const totals = await coverage(project, scopedPoints, session);
+  const [matRows, boqRows] = await Promise.all([
+    materials(project, scopedPoints, session, totals),
+    boqLineMaterials(project, scopedPoints, session, totals),
+  ]);
+  const map = new Map();
+  for (const row of boqRows) map.set(key(row.point, row.item), row);
+  for (const row of matRows) map.set(key(row.point, row.item), row);
   for (const { source, qty } of origin.selected) {
     const row = map.get(key(source.projectPoint, source.item));
     if (!row || row.blocked || String(row.unit) !== String(source.uom) || row.requested > row.limit + 1e-6)
