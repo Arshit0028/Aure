@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useProcurementDesk, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, Trash2, Send, RefreshCw, UserCheck, CircleAlert } from "lucide-react";
+import { Plus, Trash2, Send, RefreshCw, UserCheck, CircleAlert, Camera } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
 import ItemPicker from "../../components/ItemPicker.jsx";
+
+const PhotoRequisitionModal = lazy(() => import("./PhotoRequisitionModal.jsx"));
 import {
   PageHeader,
   Panel,
@@ -77,10 +79,12 @@ export default function RequisitionList() {
   const [query,setQuery]=useState("");
   useEffect(()=>{const timer=setTimeout(()=>setQuery(search.trim()),350);return()=>clearTimeout(timer);},[search]);
   const [creating, setCreating] = useState(false);
-  /* /workflow/requisitions?new=1 opens the manual requisition straight away (linked from the store screens). */
+  const [photoOpen, setPhotoOpen] = useState(false);
+  /* /workflow/requisitions?new=1 opens the manual requisition; ?photo=1 opens the Groq AI photo scanner. */
   const [params, setParams] = useSearchParams();
   useEffect(() => {
     if (params.get("new") === "1") { setCreating(true); params.delete("new"); setParams(params, { replace: true }); }
+    else if (params.get("photo") === "1") { setPhotoOpen(true); params.delete("photo"); setParams(params, { replace: true }); }
   }, [params, setParams]);
   const [form, setForm] = useState({
     requiredBy: "",
@@ -263,12 +267,21 @@ export default function RequisitionList() {
               <RefreshCw size={14} /> Refresh
             </button>
             {mayCreate && (
-              <button
-                className="btn btn-signal"
-                onClick={() => setCreating(true)}
-              >
-                <Plus size={14} /> New requisition
-              </button>
+              <>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setPhotoOpen(true)}
+                  title="Upload or capture a photo of a store PR slip — Groq AI reads items & quantities, matches or creates Item Master records, assigns a purchaser and sends ERP mail"
+                >
+                  <Camera size={14} /> Scan PR photo (AI)
+                </button>
+                <button
+                  className="btn btn-signal"
+                  onClick={() => setCreating(true)}
+                >
+                  <Plus size={14} /> New requisition
+                </button>
+              </>
             )}
           </>
         }
@@ -645,6 +658,21 @@ export default function RequisitionList() {
           />
         </Field>
       </Modal>
+
+      {photoOpen && (
+        <Suspense fallback={null}>
+          <PhotoRequisitionModal
+            open={photoOpen}
+            onClose={() => setPhotoOpen(false)}
+            onCreated={(out) => {
+              setPhotoOpen(false);
+              reload();
+              reloadCounts();
+              if (out?.requisition?._id) navigate(`${prBase}/${out.requisition._id}`);
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }
