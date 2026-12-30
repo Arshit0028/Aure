@@ -5,6 +5,7 @@ import {
   Uom,
   Tax,
   Warehouse,
+  Department,
   MaterialRequest,
   FileAsset,
 } from '../models/index.js';
@@ -225,14 +226,51 @@ function safeCatalogueText(value, max = 120) {
 }
 
 /**
+ * Pure: extracts a finite numeric free-stock quantity from an `availableQtyMany` entry
+ * (`{ quantity, reserved, free }`) or a raw number. Never returns an object or NaN.
+ */
+export function freeQtyOf(entry) {
+  if (entry == null) return 0;
+  if (typeof entry === 'number') return Number.isFinite(entry) ? r3(entry) : 0;
+  if (typeof entry === 'object') {
+    const direct = Number(entry.free);
+    if (Number.isFinite(direct)) return r3(direct);
+    const qty = Number(entry.quantity);
+    const res = Number(entry.reserved || 0);
+    if (Number.isFinite(qty) && Number.isFinite(res)) return r3(qty - res);
+  }
+  const n = Number(entry);
+  return Number.isFinite(n) ? r3(n) : 0;
+}
+
+/** Pure: resolves a slip department name/code against active plant Department records. */
+export function resolveDepartmentId(deptHint, departments = []) {
+  const hint = clean(deptHint);
+  if (!hint || !departments.length) return '';
+  const active = departments.filter((d) => d && d.isActive !== false);
+  if (isId(hint)) {
+    const byId = active.find((d) => S(d._id) === hint);
+    return byId ? S(byId._id) : '';
+  }
+  const low = hint.toLowerCase();
+  const key = materialNameKey(hint);
+  const exact = active.find((d) => clean(d.code).toLowerCase() === low || clean(d.name).toLowerCase() === low)
+    || active.find((d) => key && (materialNameKey(d.name) === key || materialNameKey(d.code) === key))
+    || active.find((d) => clean(d.name).toLowerCase().includes(low) || low.includes(clean(d.name).toLowerCase()));
+  return exact ? S(exact._id) : '';
+}
+
+/**
  * Pure: normalizes raw JSON returned by Groq Vision into clean header + lines.
- * Never invents missing quantities — flags uncertain or missing quantities clearly.
+ * Never invents missing quantities — flags uncertain, mismatched, or missing quantities clearly.
  */
 export function parseVisionRequisition(rawJson = {}) {
   const src = rawJson && typeof rawJson === 'object' ? rawJson : {};
   const hdr = src.header && typeof src.header === 'object' ? src.header : src;
   const prioRaw = clean(hdr.priority).toUpperCase();
   const priority = PRIORITIES.includes(prioRaw) ? prioRaw : 'NORMAL';
+  const rotRaw = Number(hdr.imageRotationNeeded ?? src.imageRotationNeeded ?? 0);
+  const imageRotationNeeded = [0, 90, 180, 270].includes(rotRaw) ? rotRaw : 0;
 
   const header = {
     documentTitle: clean(hdr.documentTitle || hdr.title || '').slice(0, 140),
@@ -243,6 +281,7 @@ export function parseVisionRequisition(rawJson = {}) {
     department: clean(hdr.department || '').slice(0, 100),
     requestedByName: clean(hdr.requestedByName || hdr.requestedBy || '').slice(0, 100),
     remarks: clean(hdr.remarks || hdr.notes || hdr.purpose || '').slice(0, 500),
+    imageRotationNeeded,
   };
 
   const rawLines = Array.isArray(src.lines)
@@ -264,9 +303,18 @@ export function parseVisionRequisition(rawJson = {}) {
     if (!name && !specification && !catalogueNo && !itemCode) continue;
 
     const qtyRaw = clean(r.qtyRaw ?? r.quantityText ?? (r.quantity != null ? String(r.quantity) : ''));
-    const quantity = parsePositiveQuantity(r.quantity, qtyRaw);
+    const directQty = parsePositiveQuantity(r.quantity, '');
+    const rawParsedQty = parsePositiveQuantity(qtyRaw, '');
+    let quantity = directQty > 0 ? directQty : rawParsedQty;
+    const qtyMismatch = directQty > 0 && rawParsedQty > 0 && Math.abs(directQty - rawParsedQty) > 0.0005;
+    // If Vision extracted a clean numeric+unit string in qtyRaw (e.g. "4 Nos") that disagrees with `quantity`,
+    // trust the verbatim qty column reading and flag for user verification.
+    if (qtyMismatch && /^\d+(?:\.\d+)?(?:\s*[A-Za-z.]{1,8})?$/.test(qtyRaw)) {
+      quantity = rawParsedQty;
+    }
+
     const confRaw = clean(r.qtyConfidence || r.confidence).toLowerCase();
-    const qtyConfidence = quantity <= 0
+    const qtyConfidence = quantity <= 0 || qtyMismatch
       ? 'low'
       : ['high', 'medium', 'low'].includes(confRaw)
         ? confRaw
@@ -293,7 +341,8 @@ export function parseVisionRequisition(rawJson = {}) {
       quantity,
       qtyRaw: qtyRaw || (quantity > 0 ? String(quantity) : ''),
       qtyConfidence,
-      needsQtyReview: quantity <= 0 || qtyConfidence !== 'high',
+      qtyMismatch,
+      needsQtyReview: quantity <= 0 || qtyMismatch || qtyConfidence !== 'high',
       uomHint,
       suggestedHsn: cleanHsn(r.suggestedHsn || r.hsn || r.hsnSac),
       suggestedGstPct: cleanGstPct(r.suggestedGstPct ?? r.gstPct ?? r.gst),
@@ -628,7 +677,8 @@ const VISION_SYSTEM_PROMPT = [
   '    "priority": "LOW|NORMAL|HIGH|URGENT",',
   '    "department": "string or empty",',
   '    "requestedByName": "string or empty",',
-  '    "remarks": "string or empty"',
+  '    "remarks": "string or empty",',
+  '    "imageRotationNeeded": "0, 90, 180, or 270 (clockwise degrees needed to make the photo upright)"',
   '  },',
   '  "lines": [',
   '    {',
@@ -652,7 +702,7 @@ const VISION_SYSTEM_PROMPT = [
   '  ]',
   '}',
   'CRITICAL RULES:',
-  '1. QUANTITY ACCURACY: Read ONLY the requested / required / indent / order quantity column. NEVER confuse Serial Numbers (1, 2, 3...), Current Stock / Balance Qty, or technical ratings inside the description (like 16A, 32A, 415V, M10, 304, 100mm) with the requested quantity.',
+  '1. QUANTITY ACCURACY: Read ONLY the requested / required / indent / order quantity column. NEVER confuse Serial Numbers (1, 2, 3...), Current Stock / Balance Qty, or multi-part dimensions / ratings inside the description (like 350 x 645 x 235 x 5 x 2, 16A, 32A, 415V, M10, 304, 100mm) with the requested quantity. The numeric "quantity" MUST exactly match the number in "qtyRaw".',
   '2. HANDWRITING CONFIDENCE: If a quantity digit is smudged, crossed-out, overwritten, cut off, or hard to read, set "qtyConfidence" to "low" or "medium" and put your best reading in "quantity" + verbatim text in "qtyRaw". Use "high" ONLY when the requested quantity is unmistakably clear.',
   '3. CLEAN ITEM MASTER NAMING: Format "name" cleanly as an enterprise ERP Item Master name (e.g. "MCB 16A 2P C-Curve 10kA", "SS 304 Hex Bolt M10 x 40mm", "PVC Insulated Copper Flexible Cable 2.5 Sq.mm"). NEVER put the manufacturer in parentheses at the end of "name" — put manufacturer in "make".',
   '4. SEPARATE RATINGS & SPECS: Keep essential size/rating in "name" for uniqueness and put full technical details (breaking capacity, voltage, grade, color, standard, packing) in "specification".',
@@ -903,7 +953,7 @@ async function enrichUnmatchedWithGroq(unresolvedLines, ref, { fetchImpl = globa
 
 async function loadPlantReferenceData(actor) {
   const MaterialGroup = mongoose.model('MaterialGroup');
-  const [items, uoms, groups, taxes, warehouses, aliases, buyers, sender] = await Promise.all([
+  const [items, uoms, groups, taxes, warehouses, departments, aliases, buyers, sender] = await Promise.all([
     Item.find({ isProduct: { $ne: true }, isActive: { $ne: false } })
       .select('sku name description specifications catalogueMake catalogueNo materialGroup type uom hsnSac tax')
       .populate('uom', 'code name')
@@ -914,11 +964,12 @@ async function loadPlantReferenceData(actor) {
     MaterialGroup.find({ isActive: { $ne: false } }).select('code name codePrefix').sort({ code: 1 }).lean(),
     Tax.find({ isActive: { $ne: false } }).select('code name rate').sort({ rate: 1, code: 1 }).lean(),
     Warehouse.find({ isActive: { $ne: false } }).select('code name plant').sort({ code: 1 }).lean(),
+    Department.find({ isActive: { $ne: false } }).select('code name').sort({ name: 1 }).lean().catch(() => []),
     MaterialAlias.find({}).select('nameKey item').lean().catch(() => []),
     listBuyers({}),
     actor?._id ? senderFor(actor).catch(() => ({ ready: false, message: 'Gmail is not connected yet.' })) : Promise.resolve({ ready: false }),
   ]);
-  return { items, uoms, groups, taxes, warehouses, aliases, buyers, sender };
+  return { items, uoms, groups, taxes, warehouses, departments, aliases, buyers, sender };
 }
 
 function serializeItemBrief(it, freeQty = null) {
@@ -934,7 +985,7 @@ function serializeItemBrief(it, freeQty = null) {
     hsnSac: it.hsnSac || '',
     uom: it.uom ? { _id: it.uom._id || it.uom, code: it.uom.code || '' } : null,
     materialGroup: it.materialGroup ? { _id: it.materialGroup._id || it.materialGroup, code: it.materialGroup.code || '', name: it.materialGroup.name || '' } : null,
-    freeStock: freeQty,
+    freeStock: freeQty == null ? null : freeQtyOf(freeQty),
   };
 }
 
@@ -1064,11 +1115,11 @@ export async function previewRequisitionPhoto({
       method: l.match.method,
       confidence: l.match.confidence,
       reason: l.match.reason,
-      item: l.match.item ? serializeItemBrief(l.match.item, freeMap.get(S(l.match.item._id)) ?? 0) : null,
+      item: l.match.item ? serializeItemBrief(l.match.item, freeQtyOf(freeMap.get(S(l.match.item._id)))) : null,
       candidates: (l.match.candidates || []).map((c) => ({
         score: c.score,
         method: c.method,
-        item: serializeItemBrief(c.item, freeMap.get(S(c.item._id)) ?? 0),
+        item: serializeItemBrief(c.item, freeQtyOf(freeMap.get(S(c.item._id)))),
       })),
     },
     newItemDraft: l.newItemDraft,
@@ -1077,10 +1128,14 @@ export async function previewRequisitionPhoto({
   const matchedCount = lines.filter((l) => l.action === 'EXISTING').length;
   const newCount = lines.filter((l) => l.action === 'CREATE_NEW').length;
   const qtyReviewCount = lines.filter((l) => l.needsQtyReview).length;
+  const resolvedDepartmentId = resolveDepartmentId(parsed.header.department, ref.departments);
 
   return {
     visionModel: vision.model,
-    header: parsed.header,
+    header: {
+      ...parsed.header,
+      departmentId: resolvedDepartmentId,
+    },
     lines,
     summary: {
       totalLines: lines.length,
@@ -1094,6 +1149,7 @@ export async function previewRequisitionPhoto({
       taxes: ref.taxes,
       itemTypes: ALLOWED_NEW_ITEM_TYPES,
       warehouses: ref.warehouses,
+      departments: ref.departments,
       buyers: ref.buyers,
     },
     mailReady: {
@@ -1138,10 +1194,11 @@ export async function commitRequisitionPhoto({
 
   // Load reference lookups for validation & item creation
   const MaterialGroup = mongoose.model('MaterialGroup');
-  const [uoms, groups, taxes, existingItems] = await Promise.all([
+  const [uoms, groups, taxes, departments, existingItems] = await Promise.all([
     Uom.find({ isActive: { $ne: false } }).select('_id code name').lean(),
     MaterialGroup.find({ isActive: { $ne: false } }).select('_id code name').lean(),
     Tax.find({ isActive: { $ne: false } }).select('_id code rate').lean(),
+    Department.find({ isActive: { $ne: false } }).select('_id code name').lean().catch(() => []),
     Item.find({ isProduct: { $ne: true } }).select('_id sku name uom catalogueNo catalogueMake isActive').lean(),
   ]);
   const uomById = new Map(uoms.map((u) => [S(u._id), u]));
@@ -1348,11 +1405,25 @@ export async function commitRequisitionPhoto({
     // Enforce the same Item Master invariant as manual requisitions
     await assertItemMasterLines(prLines);
 
-    // Snapshot current free stock per line (helpful for Purchase desk)
-    const freeMap = await availableQtyMany(prLines.map((x) => x.item)).catch(() => new Map());
+    // Snapshot current free stock per line as finite Numbers (availableQtyMany returns { quantity, reserved, free })
+    const warehouseId = isId(payload.warehouse) ? payload.warehouse : undefined;
+    const freeMap = await availableQtyMany(prLines.map((x) => x.item), warehouseId).catch(() => new Map());
+    const validRequiredBy = parseIsoDate(payload.requiredBy);
     for (const ln of prLines) {
-      ln.availableQty = freeMap.get(S(ln.item)) ?? 0;
+      const avail = freeQtyOf(freeMap.get(S(ln.item)));
+      ln.availableQty = avail;
+      ln.shortageQty = Math.max(0, r3(Number(ln.quantity || 0) - Math.max(0, avail)));
+      const lnDue = parseIsoDate(ln.requiredBy) || validRequiredBy;
+      ln.requiredBy = lnDue ? new Date(`${lnDue}T00:00:00Z`) : undefined;
     }
+
+    // MaterialRequest.department is an ObjectId ref to Department; resolve matching master or fold free-text into remarks
+    const rawDept = clean(payload.department || '');
+    const departmentId = resolveDepartmentId(rawDept, departments);
+    const remarksParts = [
+      rawDept && !departmentId && !isId(rawDept) ? `Department: ${rawDept}` : '',
+      clean(payload.remarks || ''),
+    ].filter(Boolean);
 
     const priority = PRIORITIES.includes(clean(payload.priority).toUpperCase())
       ? clean(payload.priority).toUpperCase()
@@ -1363,16 +1434,16 @@ export async function commitRequisitionPhoto({
       date: new Date(),
       ...(division ? { division } : {}),
       ...(procurementDivision ? { procurementDivision } : {}),
-      requiredBy: payload.requiredBy || undefined,
+      requiredBy: validRequiredBy ? new Date(`${validRequiredBy}T00:00:00Z`) : undefined,
       source: 'STORE',
-      warehouse: isId(payload.warehouse) ? payload.warehouse : undefined,
-      department: clean(payload.department || '').slice(0, 100) || undefined,
+      warehouse: warehouseId,
+      department: departmentId || undefined,
       priority,
       lines: prLines,
       attachments: photoAsset?._id ? [photoAsset._id] : [],
       status: 'DRAFT',
       procurementStatus: 'NOT_STARTED',
-      remarks: clean(payload.remarks || '').slice(0, 1000) || undefined,
+      remarks: remarksParts.join(' · ').slice(0, 1000) || undefined,
       createdBy: actor?._id,
     });
 
@@ -1493,6 +1564,8 @@ export async function commitRequisitionPhoto({
 
 export default {
   detectImageMime,
+  freeQtyOf,
+  resolveDepartmentId,
   parseVisionRequisition,
   stripTrailingMake,
   cleanHsn,

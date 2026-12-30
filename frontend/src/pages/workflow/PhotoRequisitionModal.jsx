@@ -53,6 +53,20 @@ const METHOD_LABELS = {
 const MAX_CANVAS_DIM = 2048;
 const COMPRESS_ABOVE_BYTES = 1_600_000;
 
+/** Extracts a finite numeric free stock figure from a number or { free, quantity, reserved } object. */
+function safeFreeStock(val) {
+  if (val == null || val === "") return null;
+  if (typeof val === "object") {
+    const f = Number(val.free);
+    if (Number.isFinite(f)) return f;
+    const q = Number(val.quantity);
+    const r = Number(val.reserved || 0);
+    return Number.isFinite(q) && Number.isFinite(r) ? q - r : null;
+  }
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * Downscales large phone camera photos cleanly on an offscreen canvas so Groq Vision
  * receives crisp legible text well under its 5 MB base64 ceiling while keeping small
@@ -204,9 +218,13 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
 
       setPreview(data);
       const h = data.header || {};
+      if ([0, 90, 180, 270].includes(Number(h.imageRotationNeeded))) {
+        setRotate(Number(h.imageRotationNeeded));
+      }
       const remarksParts = [
         h.referenceNo ? `Slip Ref: ${h.referenceNo}` : "",
         h.requestedByName ? `Requested by: ${h.requestedByName}` : "",
+        h.department && !h.departmentId ? `Dept: ${h.department}` : "",
         h.remarks || "",
       ].filter(Boolean);
 
@@ -215,7 +233,7 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
         requiredBy: h.requiredBy || "",
         priority: h.priority || "NORMAL",
         warehouse: data.reference?.warehouses?.length === 1 ? data.reference.warehouses[0]._id : "",
-        department: h.department || "",
+        department: h.departmentId || "",
         remarks: remarksParts.join(" · "),
       }));
 
@@ -228,13 +246,14 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
           qtyRaw: l.qtyRaw || "",
           qtyConfidence: l.qtyConfidence || "medium",
           needsQtyReview: Boolean(l.needsQtyReview),
+          qtyEdited: false,
           uomHint: l.uomHint || "NOS",
           remarks: l.remarks || "",
           rawText: l.rawText || "",
           extracted: l.extracted || {},
           match: l.match || { method: "UNMATCHED", confidence: 0, candidates: [], item: null },
           itemId: l.match?.item?._id || "",
-          itemObj: l.match?.item || null,
+          itemObj: l.match?.item ? { ...l.match.item, freeStock: safeFreeStock(l.match.item.freeStock) } : null,
           newItem: {
             name: l.newItemDraft?.name || l.extracted?.name || "",
             specifications: l.newItemDraft?.specifications || l.extracted?.specification || "",
@@ -270,27 +289,28 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
   };
 
   const pickExistingItem = async (key, item) => {
+    const cleanItem = item ? { ...item, freeStock: safeFreeStock(item.freeStock) } : null;
     updateLine(key, {
       action: "EXISTING",
-      itemId: item?._id || "",
-      itemObj: item || null,
+      itemId: cleanItem?._id || "",
+      itemObj: cleanItem,
       match: {
         ...(lines.find((x) => x.key === key)?.match || {}),
         method: "MANUAL",
-        item: item || null,
+        item: cleanItem,
       },
     });
-    if (!item?._id) return;
+    if (!cleanItem?._id) return;
     try {
       const { data } = await get(
-        `/masters/items/${item._id}/availability`,
+        `/masters/items/${cleanItem._id}/availability`,
         header.warehouse ? { warehouse: header.warehouse } : undefined,
         { silent: true },
       );
       setLines((prev) =>
         prev.map((l) =>
-          l.key === key && l.itemId === item._id
-            ? { ...l, itemObj: { ...l.itemObj, freeStock: data?.free ?? null } }
+          l.key === key && l.itemId === cleanItem._id
+            ? { ...l, itemObj: { ...l.itemObj, freeStock: safeFreeStock(data) } }
             : l,
         ),
       );
@@ -646,13 +666,16 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
                       placeholder="Optional line…"
                     />
                   </Field>
-                  <Field label="Department">
-                    <TextInput
-                      value={header.department}
-                      onChange={(e) => setHeader((h) => ({ ...h, department: e.target.value }))}
-                      placeholder="e.g. Store / Maintenance / Panel Shop"
-                    />
-                  </Field>
+                  {(refData.departments || []).length > 0 && (
+                    <Field label="Department">
+                      <Select
+                        value={header.department}
+                        onChange={(e) => setHeader((h) => ({ ...h, department: e.target.value }))}
+                        options={(refData.departments || []).map((d) => ({ value: d._id, label: `${d.code ? `${d.code} — ` : ""}${d.name}` }))}
+                        placeholder="Optional department…"
+                      />
+                    </Field>
+                  )}
                   <Field label="Remarks">
                     <TextArea
                       rows={2}
@@ -672,6 +695,7 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
                   const qtyNum = Number(line.quantity);
                   const qtyBad = line.action !== "SKIP" && !(qtyNum > 0);
                   const qtyWarn = line.action !== "SKIP" && !qtyBad && line.needsQtyReview;
+                  const freeVal = safeFreeStock(line.itemObj?.freeStock);
                   const unitLabel = line.action === "EXISTING"
                     ? (line.itemObj?.uom?.code || line.uomHint)
                     : ((refData.uoms || []).find((u) => String(u._id) === String(line.newItem?.uom))?.code || line.uomHint);
@@ -723,9 +747,9 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
                                         <CheckCircle2 size={12} /> {METHOD_LABELS[line.match?.method] || "Matched"}
                                       </span>
                                       <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{line.itemObj.sku}</span>
-                                      {line.itemObj.freeStock != null && (
+                                      {freeVal !== null && (
                                         <span className="prp-badge prp-badge--muted">
-                                          Free stock: {fmtNum(line.itemObj.freeStock)} {line.itemObj.uom?.code || ""}
+                                          Free stock: {fmtNum(freeVal)} {line.itemObj.uom?.code || ""}
                                         </span>
                                       )}
                                       {line.itemObj.catalogueMake && (
@@ -898,6 +922,7 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
                                 updateLine(line.key, {
                                   quantity: e.target.value,
                                   needsQtyReview: false,
+                                  qtyEdited: true,
                                 })
                               }
                               placeholder="Qty"
@@ -909,6 +934,8 @@ export default function PhotoRequisitionModal({ open, onClose, onCreated }) {
                                 <span style={{ color: "#be123c", fontWeight: 600 }}>Enter requested qty</span>
                               ) : qtyWarn ? (
                                 <span style={{ color: "#b45309", fontWeight: 600 }}>Verify handwritten qty</span>
+                              ) : line.qtyEdited ? (
+                                <span style={{ color: "#2563eb", fontWeight: 600 }}>Confirmed by store</span>
                               ) : (
                                 <span style={{ color: "#047857" }}>Clear reading</span>
                               )}

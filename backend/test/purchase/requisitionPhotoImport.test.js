@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectImageMime,
+  freeQtyOf,
+  resolveDepartmentId,
   stripTrailingMake,
   cleanHsn,
   cleanGstPct,
@@ -335,3 +337,58 @@ test('documentMail requisitionState & requisitionDetailsHtml validate status and
   assert.match(html, /853620/);
   assert.match(html, /25/);
 });
+
+test('freeQtyOf always returns a finite number from availableQtyMany objects and never NaN or an object', () => {
+  assert.equal(freeQtyOf({ quantity: 0, reserved: 0, free: 0 }), 0);
+  assert.equal(freeQtyOf({ quantity: 25, reserved: 5, free: 20 }), 20);
+  assert.equal(freeQtyOf({ quantity: 10.5, reserved: 2.25 }), 8.25);
+  assert.equal(freeQtyOf(14), 14);
+  assert.equal(freeQtyOf(null), 0);
+  assert.equal(freeQtyOf(undefined), 0);
+  assert.equal(freeQtyOf({}), 0);
+  assert.equal(typeof freeQtyOf({ quantity: 5, reserved: 1, free: 4 }), 'number');
+  assert.equal(Number.isNaN(freeQtyOf({ free: 'bad' })), false);
+});
+
+test('resolveDepartmentId resolves valid Department ObjectIds and rejects unmatched text cleanly', () => {
+  const depts = [
+    { _id: '507f1f77bcf86cd799439041', code: 'PNL', name: 'Panel Assembly', isActive: true },
+    { _id: '507f1f77bcf86cd799439042', code: 'STR', name: 'Store & Inventory', isActive: true },
+  ];
+  assert.equal(resolveDepartmentId('507f1f77bcf86cd799439041', depts), '507f1f77bcf86cd799439041');
+  assert.equal(resolveDepartmentId('PNL', depts), '507f1f77bcf86cd799439041');
+  assert.equal(resolveDepartmentId('Panel Assembly', depts), '507f1f77bcf86cd799439041');
+  assert.equal(resolveDepartmentId('Store', depts), '507f1f77bcf86cd799439042');
+  assert.equal(resolveDepartmentId('Unknown External Dept', depts), '');
+});
+
+test('parseVisionRequisition reconciles quantity vs qtyRaw mismatch and validates imageRotationNeeded', () => {
+  const parsed = parseVisionRequisition({
+    header: { imageRotationNeeded: 90 },
+    lines: [
+      {
+        lineNo: 3,
+        name: 'Toughened Glass',
+        specification: '350 x 645 x 235 x 5 x 5 x 2',
+        quantity: 2,
+        qtyRaw: '4 Nos',
+        qtyConfidence: 'high',
+        uom: 'NOS',
+      },
+    ],
+  });
+  assert.equal(parsed.header.imageRotationNeeded, 90);
+  assert.equal(parsed.lines[0].quantity, 4);
+  assert.equal(parsed.lines[0].qtyMismatch, true);
+  assert.equal(parsed.lines[0].qtyConfidence, 'low');
+  assert.equal(parsed.lines[0].needsQtyReview, true);
+
+  const html = requisitionDetailsHtml({
+    number: 'PR/2026/0100',
+    department: { code: 'PNL', name: 'Panel Assembly' },
+    lines: [{ quantity: 4, uom: { code: 'NOS' }, item: { sku: 'RM-AST-0002', name: 'Toughened Glass' } }],
+  });
+  assert.match(html, /PNL — Panel Assembly/);
+  assert.doesNotMatch(html, /\[object Object\]/);
+});
+

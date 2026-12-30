@@ -707,6 +707,7 @@ async function loadRequisitionForMail(id) {
     .populate('lines.item', 'sku name specifications catalogueMake catalogueNo hsnSac')
     .populate('lines.uom', 'code')
     .populate('warehouse', 'code name plant')
+    .populate('department', 'code name')
     .populate('workOrder', 'number plant')
     .populate('salesOrder', 'number')
     .populate('createdBy', 'name email')
@@ -727,6 +728,11 @@ export function requisitionState(mr) {
 }
 
 export function requisitionDetailsHtml(mr) {
+  const deptLabel = typeof mr.department === 'string'
+    ? mr.department
+    : mr.department
+      ? [mr.department.code, mr.department.name].filter(Boolean).join(' — ')
+      : '';
   const facts = factsHtml('Purchase Requisition', [
     ['Requisition', mr.number],
     ['Raised', day(mr.date || mr.createdAt)],
@@ -736,7 +742,7 @@ export function requisitionDetailsHtml(mr) {
     ['Needed by', day(mr.requiredBy)],
     ['Priority', mr.priority],
     ['Store', mr.warehouse ? `${mr.warehouse.code} — ${mr.warehouse.name}` : ''],
-    ['Department', mr.department],
+    ['Department', deptLabel],
     ['Work order', mr.workOrder?.number || mr.workOrderNumber],
     ['Sales order', mr.salesOrder?.number],
     ['Remarks', mr.remarks],
