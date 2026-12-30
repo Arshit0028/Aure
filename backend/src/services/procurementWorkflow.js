@@ -109,6 +109,7 @@ export async function getRequisition(id) {
     .populate("customer", "code name")
     .populate("bom", "code version status")
     .populate("warehouse", "code name")
+    .populate("department", "code name")
     /* Who raised it: a draft says so on both desks, so the purchase team knows whom to ask. */
     .populate("createdBy", "name email")
     .populate("assignment.to", "name email")
