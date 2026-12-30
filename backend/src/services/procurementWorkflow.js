@@ -99,7 +99,7 @@ export async function getRequisition(id) {
   const doc = await MaterialRequest.findById(id)
     /* approvedSuppliers: which suppliers each line's item is approved for — the ticked-items actions
        (add to a supplier, enquiry, order) say per item whether it can go to the chosen supplier. */
-    .populate("lines.item", "sku name type leadTimeDays preferredSupplier approvedSuppliers.supplier approvedSuppliers.source")
+    .populate("lines.item", "sku name type specifications catalogueMake catalogueNo hsnSac leadTimeDays preferredSupplier approvedSuppliers.supplier approvedSuppliers.source")
     .populate("lines.uom", "code")
     .populate(
       "workOrder",
@@ -111,6 +111,8 @@ export async function getRequisition(id) {
     .populate("warehouse", "code name")
     /* Who raised it: a draft says so on both desks, so the purchase team knows whom to ask. */
     .populate("createdBy", "name email")
+    .populate("assignment.to", "name email")
+    .populate("attachments", "originalName mimeType bytes createdAt")
     .populate("rfqs", "number date dueDate status suppliers selectedQuotation")
     .populate(
       "purchaseOrders",

@@ -615,6 +615,47 @@ router.get(
 );
 
 /**
+ * Store Photo Purchase Requisition (Groq Vision AI):
+ *   1. POST /requisitions/photo/preview — reads photo, matches Item Master, drafts missing items
+ *   2. POST /requisitions/photo/commit  — creates missing items, raises PR, assigns purchaser, optionally emails
+ */
+router.post(
+  "/requisitions/photo/preview",
+  guard("inventory.create", "inventory.update"),
+  upload.single("file"),
+  asyncHandler(async (req, res) => {
+    if (!req.file?.buffer?.length) {
+      throw badRequest("Upload or capture a photo of the purchase requisition first.");
+    }
+    const { previewRequisitionPhoto } = await import("../../services/requisitionPhotoImport.js");
+    const out = await previewRequisitionPhoto({
+      buffer: req.file.buffer,
+      filename: req.file.originalname,
+      mimeType: req.file.mimetype,
+      actor: req.user,
+    });
+    ok(res, out);
+  }),
+);
+
+router.post(
+  "/requisitions/photo/commit",
+  guard("inventory.create", "inventory.update"),
+  upload.single("file"),
+  asyncHandler(async (req, res) => {
+    const { commitRequisitionPhoto } = await import("../../services/requisitionPhotoImport.js");
+    const out = await commitRequisitionPhoto({
+      buffer: req.file?.buffer || null,
+      filename: req.file?.originalname || "",
+      mimeType: req.file?.mimetype || "",
+      payload: req.body?.payload ?? req.body,
+      actor: req.user,
+    });
+    created(res, out);
+  }),
+);
+
+/**
  * Assign or reassign a requisition to a purchase employee: the purchase manager
  * (purchase.approve) at any time, the store (inventory.create / update) until purchase has started.
  */
@@ -623,6 +664,49 @@ router.post(
   requirePermission("purchase.approve", "inventory.create", "inventory.update", "admin.update"),
   asyncHandler(async (req, res) => {
     ok(res, await pw.assignRequisition({ id: req.params.id, userId: req.body?.userId, note: req.body?.note, actor: req.user }));
+  }),
+);
+
+/** ERP Document Mail for a Purchase Requisition (to the assigned purchaser / purchase team). */
+router.get(
+  "/requisitions/:id/mail",
+  guard("inventory.create", "inventory.update", "purchase.create", "purchase.update", "purchase.approve"),
+  asyncHandler(async (req, res) => {
+    const { default: dm } = await import("../../services/mail/documentMail.js");
+    ok(res, await dm.composeRequisitionMail(req.params.id, req.user));
+  }),
+);
+
+router.post(
+  "/requisitions/:id/mail",
+  guard("inventory.create", "inventory.update", "purchase.create", "purchase.update", "purchase.approve"),
+  asyncHandler(async (req, res) => {
+    const { default: dm } = await import("../../services/mail/documentMail.js");
+    ok(res, await dm.sendRequisitionMail({ id: req.params.id, body: req.body || {}, actor: req.user }));
+  }),
+);
+
+/** Securely serve an attachment (such as the scanned PR photo) belonging to a Purchase Requisition. */
+router.get(
+  "/requisitions/:id/attachments/:fileId",
+  requirePermission("purchase.read", "inventory.read"),
+  asyncHandler(async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(req.params.fileId)) {
+      throw notFound("Attachment not found");
+    }
+    const mr = await MaterialRequest.findById(req.params.id).select("attachments").lean();
+    if (!mr) throw notFound("Purchase requisition not found");
+    const owns = (mr.attachments || []).some((a) => String(a?._id || a) === String(req.params.fileId));
+    if (!owns) throw notFound("Attachment not found on this requisition");
+    const { readFileAsset } = await import("../../services/fileService.js");
+    const file = await readFileAsset(req.params.fileId);
+    const safeName = String(file.filename || "attachment").replace(/["\\\r\n]/g, "_");
+    const inlineSafe = /^(image\/(jpeg|png|webp|gif)|application\/pdf)$/i.test(String(file.mimeType || ""));
+    res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("Content-Disposition", `${inlineSafe ? "inline" : "attachment"}; filename="${safeName}"`);
+    res.send(file.buffer);
   }),
 );
 

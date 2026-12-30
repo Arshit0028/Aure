@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useProcurementDesk, actionDeskFor, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { useParams, Link, useNavigate, Navigate } from "react-router-dom";
-import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck, UserPlus } from "lucide-react";
+import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck, UserPlus, Image as ImageIcon, Download } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import {
@@ -11,7 +11,7 @@ import {
   createPurchaseOrder,
   previewPurchaseOrder,
 } from "../../api/workflowApi.js";
-import { get, post } from "../../api/client.js";
+import { api, get, post } from "../../api/client.js";
 import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import AssignToSupplier from "./AssignToSupplier.jsx";
 import {
@@ -34,6 +34,7 @@ import "../../styles/procurement.css";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
+import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 
 /**
@@ -99,6 +100,11 @@ export default function RequisitionDetail() {
   const [comment, setComment] = useState("");
   const [cancelReason, setCancelReason] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [photoPreview, setPhotoPreview] = useState(null); // { url, name, isImage }
+
+  useEffect(() => () => {
+    if (photoPreview?.url) URL.revokeObjectURL(photoPreview.url);
+  }, [photoPreview]);
 
   const navigate = useNavigate();
   const toast = useToast();
@@ -121,6 +127,33 @@ export default function RequisitionDetail() {
     return () => { live = false; };
   }, [id, rfqOpen, poOpen, tickedOpenIds.join(","),supplierRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const openAttachment = async (att, downloadOnly = false) => {
+    const fileId = att?._id || att;
+    const name = att?.originalName || "requisition-attachment";
+    try {
+      const res = await api.get(`/workflow/requisitions/${id}/attachments/${fileId}`, { responseType: "blob" });
+      const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: att?.mimeType || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const isImage = /^image\//i.test(blob.type || att?.mimeType || "");
+      if (downloadOnly || !isImage) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      } else {
+        setPhotoPreview((prev) => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return { url, name, isImage };
+        });
+      }
+    } catch (err) {
+      toast.error(err.message || "Could not open attachment.");
+    }
+  };
+
   if (!mr) return <Skeleton height={340} />;
 
   /* Opened from a link at the read-only address by someone who can act on it: their own desk. */
@@ -132,6 +165,7 @@ export default function RequisitionDetail() {
   const maySubmit = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
   /* Assign / reassign the buyer: the purchase manager any time it is open; the store while it waits for purchase's review. */
   const open = !["CANCELLED", "CLOSED", "COMPLETED"].includes(mr.status);
+  const mayEmail = open && !readOnly && can("inventory.create", "inventory.update", "purchase.create", "purchase.update", "purchase.approve", "admin.update");
   const mayAssign = open && !isDraftOf(mr) && (
     (desk === "purchase" && can("purchase.approve", "admin.update")) ||
     (desk === "store" && can("inventory.create", "inventory.update", "admin.update") && mr.status === "PENDING_APPROVAL" && (mr.procurementStatus || "NOT_STARTED") === "NOT_STARTED")
@@ -296,6 +330,14 @@ export default function RequisitionDetail() {
           <>
             <StatusPill value={PR_STATUS[mr.status] || mr.status} tone={PR_TONE[mr.status]} />
             <PrintButton path={`requisitions/${id}`} />
+            {mayEmail && (
+              <DocumentMailButton
+                path={`/workflow/requisitions/${id}/mail`}
+                label="Email purchaser"
+                className="btn btn-ghost"
+                onSent={reload}
+              />
+            )}
             {isDraft && maySubmit && (
               <button
                 className="btn btn-signal"
@@ -679,8 +721,76 @@ export default function RequisitionDetail() {
               </p>
             )}
           </Panel>
+
+          {(mr.attachments || []).length > 0 && (
+            <Panel title="Scanned photo & attachments">
+              <div style={{ display: "grid", gap: 8 }}>
+                {mr.attachments.map((att, idx) => {
+                  const isImg = /^image\//i.test(att?.mimeType || "");
+                  return (
+                    <div
+                      key={att?._id || idx}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        border: "1px solid var(--border, #e2e8f0)",
+                        background: "var(--surface-2, #f8fafc)",
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {att?.originalName || `Attachment ${idx + 1}`}
+                        </div>
+                        {att?.bytes ? (
+                          <div className="hint" style={{ margin: 0 }}>
+                            {(att.bytes / 1024).toFixed(0)} KB
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="row" style={{ gap: 4 }}>
+                        {isImg && (
+                          <button type="button" className="btn btn-sm btn-ghost" onClick={() => openAttachment(att, false)}>
+                            <ImageIcon size={13} /> View
+                          </button>
+                        )}
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => openAttachment(att, true)} title="Download">
+                          <Download size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Panel>
+          )}
         </div>
       </div>
+
+      <Modal
+        open={Boolean(photoPreview)}
+        onClose={() => setPhotoPreview(null)}
+        title={photoPreview?.name || "Requisition photo"}
+        width={920}
+        footer={
+          <button type="button" className="btn" onClick={() => setPhotoPreview(null)}>
+            Close
+          </button>
+        }
+      >
+        {photoPreview?.url && (
+          <div style={{ textAlign: "center", background: "#0f172a", borderRadius: 12, padding: 12 }}>
+            <img
+              src={photoPreview.url}
+              alt={photoPreview.name}
+              style={{ maxWidth: "100%", maxHeight: "72vh", borderRadius: 8 }}
+            />
+          </div>
+        )}
+      </Modal>
 
       {/* ------------------------------- Decision ------------------------------- */}
       <Modal

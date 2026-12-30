@@ -697,8 +697,246 @@ export async function sendRfq({ id, body, actor }) {
   return { sent: true, log: { _id: log._id, number: log.number, status: log.status }, to: env.to, cc: env.cc, supplier: { _id: sup._id, name: sup.name } };
 }
 
+/* ------------------------------------------------------------------ *
+ * Purchase requisition — Store / Purchase mail to the assigned buyer
+ * ------------------------------------------------------------------ */
+
+async function loadRequisitionForMail(id) {
+  if (!mongoose.isValidObjectId(S(id))) throw E(404, 'Purchase requisition not found.', 'NOT_FOUND');
+  const mr = await M('MaterialRequest').findById(id)
+    .populate('lines.item', 'sku name specifications catalogueMake catalogueNo hsnSac')
+    .populate('lines.uom', 'code')
+    .populate('warehouse', 'code name plant')
+    .populate('workOrder', 'number plant')
+    .populate('salesOrder', 'number')
+    .populate('createdBy', 'name email')
+    .populate('assignment.to', 'name email')
+    .populate('attachments', 'originalName mimeType bytes')
+    .lean();
+  if (!mr) throw E(404, 'Purchase requisition not found.', 'NOT_FOUND');
+  return mr;
+}
+
+export function requisitionState(mr) {
+  if (!mr) return { sendable: false, reason: 'Purchase requisition not found.' };
+  if (['CANCELLED', 'CLOSED', 'COMPLETED'].includes(mr.status)) {
+    return { sendable: false, reason: `${mr.number} is ${String(mr.status).toLowerCase()}.` };
+  }
+  if (!(mr.lines || []).length) return { sendable: false, reason: `${mr.number} has no lines.` };
+  return { sendable: true };
+}
+
+export function requisitionDetailsHtml(mr) {
+  const facts = factsHtml('Purchase Requisition', [
+    ['Requisition', mr.number],
+    ['Raised', day(mr.date || mr.createdAt)],
+    ['Raised by', mr.createdBy?.name],
+    ['Assigned purchaser', mr.assignment?.toName || mr.assignment?.to?.name],
+    ['Assignment note', mr.assignment?.note],
+    ['Needed by', day(mr.requiredBy)],
+    ['Priority', mr.priority],
+    ['Store', mr.warehouse ? `${mr.warehouse.code} — ${mr.warehouse.name}` : ''],
+    ['Department', mr.department],
+    ['Work order', mr.workOrder?.number || mr.workOrderNumber],
+    ['Sales order', mr.salesOrder?.number],
+    ['Remarks', mr.remarks],
+  ]);
+  const rows = (mr.lines || []).map((l, i) => ({
+    n: i + 1,
+    sku: l.item?.sku || '',
+    item: [
+      l.item?.name || l.description || 'Item',
+      l.item?.specifications ? `Spec: ${l.item.specifications}` : '',
+      l.item?.catalogueMake ? `Make: ${l.item.catalogueMake}` : '',
+      l.item?.catalogueNo ? `Cat. no.: ${l.item.catalogueNo}` : '',
+    ].filter(Boolean).join('\n'),
+    qty: qty(l.quantity),
+    uom: l.uom?.code || '',
+    hsn: l.item?.hsnSac || '',
+    remarks: l.remarks || '',
+  }));
+  return `${facts}${tableHtml('Requested Items', [
+    ['#', 'n', 'right'],
+    ['SKU', 'sku'],
+    ['Item & Specification', 'item'],
+    ['Qty', 'qty', 'right'],
+    ['Unit', 'uom'],
+    ['HSN', 'hsn'],
+    ['Remarks', 'remarks'],
+  ], rows)}`;
+}
+
+function requisitionMailText(mr, actor, assigneeName = '') {
+  const greetName = assigneeName || mr.assignment?.toName || mr.assignment?.to?.name || 'Purchase Team';
+  const count = (mr.lines || []).length;
+  const hasPhoto = (mr.attachments || []).length > 0;
+  return [
+    `Dear ${greetName},`,
+    '',
+    `Please process Purchase Requisition ${mr.number} (${count} item${count === 1 ? '' : 's'})${mr.requiredBy ? `, needed by ${day(mr.requiredBy)}` : ''}${mr.priority && mr.priority !== 'NORMAL' ? ` — Priority: ${mr.priority}` : ''}.`,
+    mr.assignment?.note ? `Note from store: ${mr.assignment.note}` : '',
+    mr.remarks ? `Remarks: ${mr.remarks}` : '',
+    `The requisition PDF${hasPhoto ? ' and original scanned requisition photo are' : ' is'} attached for your reference, and the line details are below.`,
+    '',
+    'Regards,',
+    actor?.name || '',
+  ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === '')).join('\n');
+}
+
+function requisitionMailSubject(mr) {
+  const prio = mr.priority && mr.priority !== 'NORMAL' ? ` [${mr.priority}]` : '';
+  const who = mr.assignment?.toName || mr.assignment?.to?.name;
+  return `Purchase Requisition ${mr.number}${prio}${who ? ` — ${who}` : ''}`;
+}
+
+export async function composeRequisitionMail(id, actor) {
+  const mr = await loadRequisitionForMail(id);
+  const state = requisitionState(mr);
+  const { listBuyers } = await import('../procurementWorkflow.js');
+  const buyers = await listBuyers({ plant: mr.plant }).catch(() => []);
+  const assignedEmail = isEmail(String(mr.assignment?.to?.email || ''))
+    ? String(mr.assignment.to.email).trim().toLowerCase()
+    : '';
+
+  const seen = new Set();
+  const suggestions = [];
+  const pushSug = (email, name, why) => {
+    const e = String(email || '').trim().toLowerCase();
+    if (!isEmail(e) || seen.has(e)) return;
+    seen.add(e);
+    suggestions.push({ email: e, name: name || e, why });
+  };
+  if (assignedEmail) {
+    pushSug(assignedEmail, mr.assignment?.to?.name || mr.assignment?.toName, 'Assigned purchaser');
+  }
+  for (const b of buyers) pushSug(b.email, b.name, 'Purchase team');
+  if (mr.createdBy?.email) pushSug(mr.createdBy.email, mr.createdBy.name, 'Raised by');
+
+  const notes = [];
+  if (mr.assignment?.to && !assignedEmail) {
+    notes.push(`${mr.assignment.toName || 'The assigned purchaser'} has no e-mail address on their user account — pick or type their e-mail address below.`);
+  } else if (!mr.assignment?.to) {
+    notes.push('No purchaser is assigned yet — pick a recipient from the Purchase team suggestions below.');
+  }
+
+  const attachments = [
+    fileName(mr.number),
+    ...(mr.attachments || []).filter((a) => a?.originalName).map((a) => a.originalName),
+  ];
+
+  return {
+    kind: 'PR_PURCHASER',
+    title: `Email ${mr.number} to purchaser`,
+    number: mr.number,
+    sendable: state.sendable,
+    blockedReason: state.reason || null,
+    to: assignedEmail ? [assignedEmail] : [],
+    cc: [],
+    suggestions,
+    subject: requisitionMailSubject(mr),
+    body: requisitionMailText(mr, actor),
+    attachments,
+    details: requisitionDetailsHtml(mr),
+    notes,
+    history: await earlier('MaterialRequest', mr._id, 'PR_PURCHASER'),
+  };
+}
+
+export async function sendRequisitionMail({ id, body = {}, actor }) {
+  const mr = await loadRequisitionForMail(id);
+  const state = requisitionState(mr);
+  if (!state.sendable) throw E(409, state.reason, 'NOT_SENDABLE');
+
+  const assignedEmail = isEmail(String(mr.assignment?.to?.email || ''))
+    ? String(mr.assignment.to.email).trim().toLowerCase()
+    : '';
+  const mergedBody = {
+    ...body,
+    to: (Array.isArray(body?.to) ? body.to.length : String(body?.to || '').trim()) ? body.to : (assignedEmail ? [assignedEmail] : []),
+    subject: String(body?.subject || '').trim() || requisitionMailSubject(mr),
+    body: body?.body !== undefined && String(body.body).trim() ? body.body : requisitionMailText(mr, actor),
+  };
+
+  const m = readMessage(mergedBody);
+  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc, plant: mr.plant });
+  if (!m.text.trim()) m.text = requisitionMailText(mr, actor);
+
+  const attachments = [];
+  // 1. Official Purchase Requisition PDF
+  try {
+    const { renderInternal } = await import('../pdf/internalDocuments.js');
+    const pdf = await renderInternal('MaterialRequest', mr._id);
+    if (pdf?.buffer?.length) {
+      attachments.push({
+        filename: pdf.filename || fileName(mr.number),
+        content: pdf.buffer,
+        contentType: 'application/pdf',
+        source: 'GENERATED_PDF',
+      });
+    }
+  } catch { /* send HTML table even if PDF renderer fails */ }
+
+  // 2. Uploaded PR photo(s) from mr.attachments (capped cleanly under 8 MB extra)
+  let extraBytes = 0;
+  if ((mr.attachments || []).length) {
+    const { readBuffer } = await import('../salesFiles.js');
+    for (const att of mr.attachments.slice(0, 4)) {
+      if (!att?._id) continue;
+      try {
+        const buf = await readBuffer(att._id);
+        if (!buf?.length || extraBytes + buf.length > 8 * 1024 * 1024) continue;
+        extraBytes += buf.length;
+        attachments.push({
+          filename: att.originalName || `requisition-photo-${attachments.length}.jpg`,
+          content: buf,
+          contentType: att.mimeType || 'image/jpeg',
+          source: 'UPLOADED_ATTACHMENT',
+        });
+      } catch { /* non-fatal if cloud asset fetch fails */ }
+    }
+  }
+
+  const html = plainFrame(`${textToHtml(m.text)}${requisitionDetailsHtml(mr)}`);
+  let log;
+  try {
+    log = await sendAndLog({
+      actor,
+      env,
+      subject: m.subject,
+      html,
+      attachments,
+      entityType: 'MaterialRequest',
+      entityId: mr._id,
+      entityNumber: mr.number,
+      templateCode: 'PR_PURCHASER',
+      plant: mr.plant,
+    });
+  } catch (err) {
+    throw sendError(err);
+  }
+
+  await recordAudit({
+    action: 'SEND',
+    module: 'purchase',
+    entityType: 'MaterialRequest',
+    entityId: mr._id,
+    entityNumber: mr.number,
+    actor,
+    message: `Purchase requisition emailed to ${env.to.join(', ')}${attachments.length ? ` (${attachments.length} attachment${attachments.length === 1 ? '' : 's'})` : ''}`,
+  }).catch(() => {});
+
+  return {
+    sent: true,
+    log: { _id: log._id, number: log.number, status: log.status },
+    to: env.to,
+    cc: env.cc,
+    attachmentCount: attachments.length,
+  };
+}
+
 export default {
   textToHtml, factsHtml, tableHtml, orderDetailsHtml, orderAckState, floorPeople, invoiceState, shipmentState, shipmentDetailsHtml, rfqState, rfqDetailsHtml,
+  requisitionState, requisitionDetailsHtml,
   composeOrderAck, sendOrderAck, composeOrderShopfloor, sendOrderShopfloor, composeOrderDispatch, sendOrderDispatch, composeInvoice, sendInvoice,
-  composeShipment, sendShipment, autoDeliveryMail, composeRfq, sendRfq,
+  composeShipment, sendShipment, autoDeliveryMail, composeRfq, sendRfq, composeRequisitionMail, sendRequisitionMail,
 };
