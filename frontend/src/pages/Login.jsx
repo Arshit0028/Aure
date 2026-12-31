@@ -64,23 +64,39 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [google, setGoogle] = useState({ enabled: false });
+  const [google, setGoogle] = useState({ enabled: false, passwordLogin: false });
+  const [googleLoaded, setGoogleLoaded] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+
+  const loadConfig = (force = false) => {
+    setGoogleLoaded(false);
+    return googleConfig({ force }).then((c) => {
+      setGoogle(c);
+      setGoogleLoaded(true);
+    });
+  };
 
   /* Round 119: Google sign-in when the server has it, and why the last attempt did not finish. */
   useEffect(() => {
     let live = true;
-    googleConfig().then((c) => { if (live) setGoogle(c); });
+    googleConfig().then((c) => {
+      if (!live) return;
+      setGoogle(c);
+      setGoogleLoaded(true);
+    });
     const code = takeFromHash("google");
     if (code) setError(GOOGLE_MESSAGES[code] || GOOGLE_MESSAGES.FAILED);
     return () => { live = false; };
   }, []);
 
+  const googleOnly = Boolean(google.enabled && google.passwordLogin === false);
+  const showPasswordForm = Boolean(googleLoaded && !google.failed && !googleOnly);
+
   const withGoogle = async () => {
     setGoogleBusy(true);
     setError(null);
     try {
-      await startGoogleSignIn(email);
+      await startGoogleSignIn(showPasswordForm ? email : undefined);
     } catch (err) {
       setError(err?.message || GOOGLE_MESSAGES.FAILED);
       setGoogleBusy(false);
@@ -89,6 +105,7 @@ export default function Login() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!showPasswordForm) return;
     setBusy(true);
     setError(null);
 
@@ -281,98 +298,171 @@ export default function Login() {
               </h2>
 
               <p className="mt-2 text-[13px] leading-6 text-slate-500">
-                Sign in to the private NEMR Industries employee workspace. Use your ERP password, not your Google account password. Google sign-in opens the official Google website.
+                {googleOnly
+                  ? "Sign in to the private NEMR Group workspace using your verified Google Workspace email. Manual login IDs and passwords are disabled."
+                  : "Sign in to the private NEMR Group employee workspace. Google sign-in opens the official Google website."}
               </p>
             </div>
 
-            {/* Sign in with the work Google account (round 119) */}
-            {google.enabled && (
-              <div className="mb-6">
-                <button
+            {!googleLoaded && (
+              <div className="space-y-3 py-4" role="status" aria-label="Loading sign-in options">
+                <div className="h-12 w-full animate-pulse rounded-xl bg-slate-100" />
+                <div className="mx-auto h-3 w-44 animate-pulse rounded bg-slate-100" />
+              </div>
+            )}
+
+            {googleLoaded && google.failed && (
+              <div className="space-y-4">
+                <Banner tone="risk">
+                  Could not reach the NEMR sign-in service. Check your connection and try again.
+                </Banner>
+                <Button
                   type="button"
+                  variant="primary"
+                  size="lg"
+                  onClick={() => loadConfig(true)}
+                  className="h-12 w-full justify-center rounded-xl !bg-[#292e83] hover:!bg-[#202568]"
+                >
+                  Retry connection
+                </Button>
+              </div>
+            )}
+
+            {/* Sign in with verified Google Workspace account (rounds 119, 121) */}
+            {googleLoaded && google.enabled && (
+              <div className={showPasswordForm ? "mb-6" : "space-y-4"}>
+                {!showPasswordForm && error && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.22, ease: EASE }}
+                  >
+                    <Banner tone="risk">{error}</Banner>
+                  </motion.div>
+                )}
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.985 }}
                   onClick={withGoogle}
                   disabled={googleBusy}
-                  className="flex h-12 w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white text-[14px] font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:opacity-60"
+                  className={`flex h-12 w-full items-center justify-center gap-3 rounded-xl text-[14px] font-semibold transition-all disabled:opacity-60 ${
+                    googleOnly
+                      ? "border border-slate-300/90 bg-white text-slate-800 shadow-[0_6px_20px_-8px_rgba(15,23,42,0.22)] hover:border-indigo-300 hover:bg-slate-50/90"
+                      : "border border-slate-300 bg-white text-slate-700 shadow-sm hover:bg-slate-50"
+                  }`}
                 >
                   <GoogleMark />
                   {googleBusy ? "Opening Google…" : "Sign in with Google"}
-                </button>
-                {google.domains?.length > 0 && (
+                </motion.button>
+
+                {googleOnly && (
+                  <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/60 p-3.5 text-[12px] leading-5 text-slate-600">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                      <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                      Verified work emails only
+                    </div>
+                    <p className="mt-1 text-slate-600">
+                      Only active accounts verified by an administrator in{" "}
+                      <span className="font-medium text-slate-800">Setup › Mail</span>{" "}
+                      can sign in.
+                    </p>
+                    {google.domains?.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {google.domains.map((d) => (
+                          <span
+                            key={d}
+                            className="inline-flex items-center rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 font-mono text-[10.5px] font-medium text-emerald-800"
+                          >
+                            @{d}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!googleOnly && google.domains?.length > 0 && (
                   <p className="mt-2 text-center text-[11.5px] text-slate-500">
                     Use your work account ({google.domains.map((d) => `@${d}`).join(", ")})
                   </p>
                 )}
-                <div className="mt-5 flex items-center gap-3 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-400">
-                  <span className="h-px flex-1 bg-slate-200" /> or with a password <span className="h-px flex-1 bg-slate-200" />
-                </div>
+
+                {showPasswordForm && (
+                  <div className="mt-5 flex items-center gap-3 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200" /> or with a password <span className="h-px flex-1 bg-slate-200" />
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Login form */}
-            <form onSubmit={submit} className="space-y-1">
-              <Field label="Work e-mail or User ID">
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+            {/* Login form — only rendered when password login is enabled on the server */}
+            {showPasswordForm && (
+              <form onSubmit={submit} className="space-y-1">
+                <Field label="Work e-mail or User ID">
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
 
-                  <div className="[&_input]:!pl-11 [&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
+                    <div className="[&_input]:!pl-11 [&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
+                      <TextInput
+                        type="text"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        autoComplete="username"
+                        required
+                      />
+                    </div>
+                  </div>
+                </Field>
+
+                <Field label="ERP password">
+                  <div className="[&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
                     <TextInput
-                      type="text"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      autoComplete="username"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
                       required
                     />
                   </div>
+                </Field>
+
+                {error && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.22, ease: EASE }}
+                    className="mb-4 pt-2"
+                  >
+                    <Banner tone="risk">{error}</Banner>
+                  </motion.div>
+                )}
+
+                <div className="pt-4">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    disabled={busy}
+                    className="group h-12 w-full justify-center rounded-xl !bg-[#292e83] shadow-lg shadow-indigo-900/15 transition-all hover:!bg-[#202568] hover:shadow-indigo-900/25"
+                  >
+                    {busy ? (
+                      "Signing in…"
+                    ) : (
+                      <>
+                        Sign in to workspace
+                        <ArrowRight className="ml-2 size-4 transition-transform group-hover:translate-x-1" />
+                      </>
+                    )}
+                  </Button>
                 </div>
-              </Field>
-
-              <Field label="ERP password">
-                <div className="[&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
-                  <TextInput
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
-                  />
-                </div>
-              </Field>
-
-              {error && (
-                <motion.div
-                  initial={{ opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.22, ease: EASE }}
-                  className="mb-4 pt-2"
-                >
-                  <Banner tone="risk">{error}</Banner>
-                </motion.div>
-              )}
-
-              <div className="pt-4">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  disabled={busy}
-                  className="group h-12 w-full justify-center rounded-xl !bg-[#292e83] shadow-lg shadow-indigo-900/15 transition-all hover:!bg-[#202568] hover:shadow-indigo-900/25"
-                >
-                  {busy ? (
-                    "Signing in…"
-                  ) : (
-                    <>
-                      Sign in to workspace
-                      <ArrowRight className="ml-2 size-4 transition-transform group-hover:translate-x-1" />
-                    </>
-                  )}
-                </Button>
-              </div>
-            </form>
+              </form>
+            )}
 
             {/* Security footer */}
             <div className="mt-7 flex items-center justify-center gap-2 border-t border-slate-100 pt-5 text-[11px] text-slate-400">
               <ShieldCheck className="size-4 text-emerald-500" />
-              Secure, role-based enterprise access
+              {googleOnly ? "Google Workspace SSO · Verified emails only" : "Secure, role-based enterprise access"}
             </div>
           </motion.div>
 
