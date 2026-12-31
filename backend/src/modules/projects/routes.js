@@ -40,19 +40,19 @@ r.get('/trail',requirePermission('projects.read','projects.update','admin.read')
   if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
   ok(res,await getNationalTrail({plant:req.nationalPlant._id,actor:req.user,moduleFilter:String(req.query.module||''),limit:req.query.limit}));
 }));
-r.post('/ai-materials',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points:req.body?.points}))));
+r.post('/ai-materials',requirePermission('projects.create','projects.import'),asyncHandler(async(req,res)=>ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points:req.body?.points}))));
 r.post('/equipment-products',requirePermission('sales.create'),asyncHandler(async(req,res)=>created(res,await tx(session=>createEquipmentProduct({plant:req.nationalPlant._id,body:req.body,actor:req.user,session})))));
 const sopRead=requirePermission('projects.read','production.read','sales.read','accounts.read','inventory.read','quality.read','dispatch.read');
-const sopWrite=requirePermission('projects.update','projects.approve','production.update','production.create','sales.update','accounts.update','inventory.update','quality.update','dispatch.update');
+const sopWrite=requirePermission('projects.create','projects.update','projects.approve','production.update','production.create','sales.update','accounts.update','inventory.update','quality.update','dispatch.update');
 r.get('/sops',sopRead,asyncHandler(async(req,res)=>ok(res,await listNationalSops({plant:req.nationalPlant._id}))));
 r.get('/sops/:salesOrderId',sopRead,asyncHandler(async(req,res)=>ok(res,await getOrderSop({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,actor:req.user}))));
 r.put('/sops/:salesOrderId',sopWrite,asyncHandler(async(req,res)=>ok(res,await updateOrderSop({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
 r.post('/sops/:salesOrderId/wastage',sopWrite,asyncHandler(async(req,res)=>created(res,await addSheetWastageReceipt({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
 r.post('/sops/:salesOrderId/dpr',sopWrite,asyncHandler(async(req,res)=>created(res,await addDailyProductionReport({plant:req.nationalPlant._id,salesOrderId:req.params.salesOrderId,body:req.body,actor:req.user}))));
 r.use('/reader',tenderReader);
-r.post('/inspect',requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
-r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP",allowDistinctKinds:Boolean(req.body.allowDistinctKinds)}))));
-r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),tenderUpload,asyncHandler(async(req,res)=>{
+r.post('/inspect',requirePermission('projects.create','projects.import'),tenderUpload,asyncHandler(async(req,res)=>ok(res,await inspectPackage(req.files,req.nationalPlant._id,{assistance:req.body?.assistance,vision:req.body?.groqReview==='yes'}))));
+r.post('/review',requirePermission('projects.create','projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP",allowDistinctKinds:Boolean(req.body.allowDistinctKinds)}))));
+r.post('/',requirePermission('projects.create','projects.import'),tenderUpload,asyncHandler(async(req,res)=>{
   sourceManifest(req.files);
   const large=await stageLargeAttachments(req.files,req.nationalPlant._id);
   try{
@@ -68,7 +68,7 @@ r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  const kind=req.params.kind;let rows=[];
  if(kind==='items')rows=await M('Item').find({plant,isActive:true,type:{$ne:'SERVICE'},$or:[{sku:regex},{name:regex}]}).select('sku name type uom').populate('uom','code').sort({sku:1}).limit(40).lean();
  else if(kind==='warehouses')rows=await M('Warehouse').find({plant,isActive:{$ne:false},name:regex}).select('code name type').sort({name:1}).limit(40).lean();
- else if(kind==='users'){const ids=await M('UserPlantAccess').find({$or:[{plants:plant},{allPlants:true}]}).distinct('user');rows=await M('User').find({_id:{$in:ids},isActive:{$ne:false},name:regex}).select('name').limit(40).lean();}
+ else if(kind==='users'){const ids=await M('UserPlantAccess').find({$or:[{plants:plant},{allPlants:true}]}).distinct('user');rows=await M('User').find({_id:{$in:ids},isActive:{$ne:false},name:regex}).select('name email roles').populate('roles','code name').limit(40).lean();}
  else if(kind==='salesOrders')rows=await M('SalesOrder').find({plant,number:regex}).select('number customerPoNumber').limit(40).lean();
  else if(['invoices','journals','accounts'].includes(kind)){
    if(!req.user.permissionSet?.has('accounts.read'))throw badRequest('Accounts view permission required.');
@@ -92,12 +92,11 @@ r.get('/:id/trail',read,asyncHandler(async(req,res)=>{
   if(!isInternalProjectUser(req.user))throw badRequest('Operational project permission is required.');
   ok(res,await getNationalTrail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,limit:req.query.limit}));
 }));
-const inventoryRead = requirePermission('inventory.read');
-const raiseRequest = requirePermission('inventory.create','inventory.update');
-r.get('/:id/requisitions', read, inventoryRead, raiseRequest, asyncHandler(async (req,res) => {
+const raiseRequest = requirePermission('projects.create','projects.update','inventory.create','inventory.update');
+r.get('/:id/requisitions', read, raiseRequest, asyncHandler(async (req,res) => {
   ok(res, await projectRequisitions({ plant:req.nationalPlant._id, projectId:req.params.id, actor:req.user }));
 }));
-r.post('/:id/requisitions', read, inventoryRead, raiseRequest, asyncHandler(async (req,res) => {
+r.post('/:id/requisitions', read, raiseRequest, asyncHandler(async (req,res) => {
   const opts = submissionOptions(req.body || {});
   const out = await tx(session => projectRequisitions({
     plant:req.nationalPlant._id, projectId:req.params.id, actor:req.user, body:req.body ?? {}, session
@@ -147,7 +146,7 @@ r.post('/:id/requisitions', read, inventoryRead, raiseRequest, asyncHandler(asyn
   });
 }));
 
-r.post('/:id/ai-materials',requirePermission('projects.update'),asyncHandler(async(req,res)=>{
+r.post('/:id/ai-materials',requirePermission('projects.create','projects.update'),asyncHandler(async(req,res)=>{
   if(!mongoose.isValidObjectId(req.params.id))throw badRequest('Invalid project.');
   const p=await NationalProject.findOne({plant:req.nationalPlant._id,_id:req.params.id}).select('points').lean();
   if(!p)throw badRequest('Project not found in the working plant.');
@@ -155,7 +154,7 @@ r.post('/:id/ai-materials',requirePermission('projects.update'),asyncHandler(asy
   const points=filterIds?p.points.filter(x=>filterIds.has(String(x._id))):p.points;
   ok(res,await suggestRawMaterials({plant:req.nationalPlant._id,points}));
 }));
-r.post('/:id/apply-material-plan',requirePermission('projects.update'),asyncHandler(async(req,res)=>{
+r.post('/:id/apply-material-plan',requirePermission('projects.create','projects.update'),asyncHandler(async(req,res)=>{
   const result=await tx(session=>applyProjectMaterialPlans({plant:req.nationalPlant._id,projectId:req.params.id,plans:req.body?.plans,actor:req.user,session}));
   const p=result.project;
   if(result.addedMaterials>0||result.pendingApprovals>0||result.updatedPoints>0){
@@ -180,8 +179,8 @@ r.post('/:id/apply-material-plan',requirePermission('projects.update'),asyncHand
   }
   ok(res,result);
 }));
-r.post('/:id/notify-email',requirePermission('projects.update'),asyncHandler(async(req,res)=>ok(res,await sendProjectStatusEmail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,body:req.body}))));
-r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler(async(req,res)=>{
+r.post('/:id/notify-email',requirePermission('projects.create','projects.update'),asyncHandler(async(req,res)=>ok(res,await sendProjectStatusEmail({plant:req.nationalPlant._id,projectId:req.params.id,actor:req.user,body:req.body}))));
+r.post('/:id/documents',requirePermission('projects.create','projects.update'),upload,asyncHandler(async(req,res)=>{
   const large=await stageLargeAttachments(req.file?[req.file]:[],req.nationalPlant._id);
   try{
     created(res,await tx(session=>uploadDocument({plant:req.nationalPlant._id,id:req.params.id,actor:req.user,body:body(req),file:req.file,large,session})));
@@ -190,7 +189,7 @@ r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler
     throw error;
   }
 }));
-r.post('/:id/documents/:docId/submit',requirePermission('projects.update'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:'SUBMIT',session})))));
+r.post('/:id/documents/:docId/submit',requirePermission('projects.create','projects.update'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:'SUBMIT',session})))));
 r.post('/:id/documents/:docId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:req.body.action,session})))));
 r.get('/:id/documents/:docId/download',read,asyncHandler(async(req,res)=>{
  const d=await downloadDocument({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user});
@@ -198,7 +197,7 @@ r.get('/:id/documents/:docId/download',read,asyncHandler(async(req,res)=>{
  if(content.length!==d.bytes||digest(content)!==d.checksum)throw conflict('Stored document checksum differs. Contact administrator.');
  res.set({'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename*=UTF-8\'\''+encodeURIComponent(d.name),'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'}).send(content);
 }));
-r.post('/:id/actions',requirePermission('projects.update','projects.post','projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>actionProject({plant:req.nationalPlant._id,id:req.params.id,body:req.body,actor:req.user,session})))));
+r.post('/:id/actions',requirePermission('projects.create','projects.update','projects.post','projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>actionProject({plant:req.nationalPlant._id,id:req.params.id,body:req.body,actor:req.user,session})))));
 r.post('/:id/events/:eventId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>decideEvent({plant:req.nationalPlant._id,id:req.params.id,eventId:req.params.eventId,actor:req.user,decision:req.body.decision,session})))));
 r.post('/:id/events/:eventId/accounting',requirePermission('projects.post'),requirePermission('accounts.create'),asyncHandler(async(req,res)=>ok(res,await tx(session=>accountingHandoff({plant:req.nationalPlant._id,id:req.params.id,eventId:req.params.eventId,body:req.body,actor:req.user,session})))));
 r.get('/:id/events/:eventId/mis',read,asyncHandler(async(req,res)=>{

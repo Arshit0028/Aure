@@ -17,10 +17,33 @@ const stages = OPEN_REQUISITION_STAGES;
 export function allowedPoints(project, actor) {
   if (!actor?._id) return [];
   const can = k => actor.permissionSet?.has(k) || actor.permissionSet?.has('*');
-  if (!can('projects.read') || !can('inventory.read') || !(can('inventory.create') || can('inventory.update'))
-      || !['projects.create','projects.post','projects.update','projects.approve','projects.export','admin.read'].some(can)) return [];
-  if (can('admin.update') || String(project.manager) === String(actor._id)) return project.points;
-  return project.points.filter(point => String(point.manager) === String(actor._id));
+  const roles = new Set(actor.roleCodes || []);
+  const isProjectRoleLead = roles.has('PROJECT_MANAGER') || roles.has('PLANT_HEAD') || roles.has('MANAGEMENT');
+  const isSupervisor = roles.has('PROJECT_SUPERVISOR');
+  // Legacy store + project operational path (requires both store write and project operational permission)
+  const hasStoreRequisitionPath =
+    can('projects.read')
+    && can('inventory.read')
+    && (can('inventory.create') || can('inventory.update'))
+    && ['projects.create', 'projects.post', 'projects.update', 'projects.approve', 'projects.export', 'admin.read'].some(can);
+  // National project creator / supervisor / manager path: granting projects.create (or PROJECT_SUPERVISOR / PROJECT_MANAGER)
+  // directly enables raising BOQ Purchase Requisitions from the project without opening Store module access.
+  const hasProjectCreatePath =
+    can('projects.read')
+    && (can('projects.create') || isProjectRoleLead || isSupervisor);
+  if (!hasStoreRequisitionPath && !hasProjectCreatePath) return [];
+  if (
+    can('admin.update')
+    || isProjectRoleLead
+    || String(project.manager) === String(actor._id)
+    || (project.createdBy && String(project.createdBy) === String(actor._id))
+  ) {
+    return project.points;
+  }
+  const assigned = project.points.filter(point => String(point.manager) === String(actor._id));
+  if (assigned.length) return assigned;
+  if (hasProjectCreatePath && (can('projects.create') || isSupervisor)) return project.points;
+  return [];
 }
 
 export function selection(body) {

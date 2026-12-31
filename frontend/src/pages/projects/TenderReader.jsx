@@ -194,7 +194,7 @@ export default function TenderReader() {
     try { await api.delete(url,{silent:true}); reset(); }
     catch (e) { setError(message(e)); }
   }
-  if (!can('projects.import')) return <p role="alert">Tender reading requires project import access.</p>;
+  if (!can('projects.create') && !can('projects.import')) return <p role="alert">Tender reading requires project create or import access.</p>;
   const name=provider==='openai'?'OpenAI':'Groq';
   const configured=caps ? caps[provider] : null;
   return <div className="tr-reader">

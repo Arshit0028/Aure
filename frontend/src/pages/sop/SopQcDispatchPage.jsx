@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -7,9 +7,12 @@ import {
   CreditCard,
   ExternalLink,
   Package,
+  Save,
   ShieldCheck,
   Truck,
+  Wind,
 } from 'lucide-react';
+import { Reveal } from '../../components/motion.jsx';
 import SopStageHeader from './SopStageHeader.jsx';
 import { FINISH_PACK_CODES, fmtDate, stageLink, useSopOrder } from './sopContext.js';
 
@@ -21,8 +24,9 @@ const STAKEHOLDERS = [
 ];
 
 /**
- * Stage 4 — 4-Way QC & Payment-Gated Dispatch (/sop/qc-dispatch).
- * Enforces three crisp release gates before an order turns DISPATCH READY:
+ * Stage 4 — ISO Clean Room FAT, 4-Way QC & Payment-Gated Dispatch (/sop/qc-dispatch).
+ * Enforces Clean Room ISO/GMP FAT validation (HEPA H14, PAO/DOP, air velocity, DQ/IQ/OQ/PQ)
+ * plus three crisp release gates before an order turns DISPATCH READY:
  *   Gate A: 4-Stakeholder QC Inspection (Marketing, Designer, Customer, Supervisor)
  *   Gate B: Final Finishing, Packing & Packing List
  *   Gate C: Advance + Against-PI Payment Confirmation (Accounts)
@@ -35,6 +39,42 @@ export default function SopQcDispatchPage() {
   const [qcNames, setQcNames] = useState({});
   const [packNo, setPackNo] = useState('');
   const [packCount, setPackCount] = useState('');
+  const [crForm, setCrForm] = useState({
+    isoClass: 'ISO Class 5 (Class 100 / GMP A)',
+    hepaFilterGrade: 'H14 Mini-Pleat (99.995% @ 0.3µm)',
+    hepaSerialNo: '',
+    airVelocityMs: '',
+    dopPaoLeakPct: '',
+    diffPressurePa: '',
+    noiseDb: '',
+    luxLevel: '',
+    particleCountPassed: false,
+    validationPack: { dq: false, iq: false, oq: false, pq: false, calibrationCerts: false },
+  });
+
+  useEffect(() => {
+    if (!sop) return;
+    const c = sop.cleanRoomSpec || {};
+    const vp = c.validationPack || {};
+    setCrForm({
+      isoClass: c.isoClass || 'ISO Class 5 (Class 100 / GMP A)',
+      hepaFilterGrade: c.hepaFilterGrade || 'H14 Mini-Pleat (99.995% @ 0.3µm)',
+      hepaSerialNo: c.hepaSerialNo || '',
+      airVelocityMs: c.airVelocityMs || '',
+      dopPaoLeakPct: c.dopPaoLeakPct || '',
+      diffPressurePa: c.diffPressurePa || '',
+      noiseDb: c.noiseDb || '',
+      luxLevel: c.luxLevel || '',
+      particleCountPassed: Boolean(c.particleCountPassed),
+      validationPack: {
+        dq: Boolean(vp.dq),
+        iq: Boolean(vp.iq),
+        oq: Boolean(vp.oq),
+        pq: Boolean(vp.pq),
+        calibrationCerts: Boolean(vp.calibrationCerts),
+      },
+    });
+  }, [sop]);
 
   const catalogByCode = useMemo(
     () => new Map((catalogs?.prodSteps || []).map(c => [c.code, c])),
@@ -56,6 +96,14 @@ export default function SopQcDispatchPage() {
     if (!gate.againstPiPaymentVerified) list.push('Against-PI Balance Payment verification');
     return list;
   }, [sop, metrics, stepByCode, gate]);
+
+  const saveCleanRoomValidation = async e => {
+    e.preventDefault();
+    await mutateSop(
+      { cleanRoomSpec: crForm },
+      'Clean Room ISO / GMP FAT & validation dossier saved.'
+    );
+  };
 
   const toggleQc = async (stakeholder, signed) => {
     await mutateSop(
@@ -108,8 +156,8 @@ export default function SopQcDispatchPage() {
     <>
       <SopStageHeader
         currentStageKey="qc"
-        title="Stage 4 · 4-Way QC & Payment-Gated Dispatch"
-        subtitle="Collect mandatory sign-offs from Marketing, Designer, Customer, and Supervisor, complete Packing List, and verify Advance + Against-PI payments to unlock Dispatch."
+        title="Stage 4 · ISO Clean Room FAT, 4-Way QC & Dispatch"
+        subtitle="Verify HEPA H14 PAO/DOP & DQ/IQ/OQ validation, collect mandatory sign-offs from Marketing, Designer, Customer, and Supervisor, and confirm Advance + Against-PI payments."
         ctx={ctx}
       />
 
@@ -155,6 +203,97 @@ export default function SopQcDispatchPage() {
               </Link>
             </div>
           </section>
+
+          {/* Clean Room ISO/GMP Validation & FAT Checklist (prominent for Clean Room orders, available on all tracks) */}
+          <Reveal amount="some">
+            <section className="np-panel" aria-label="Clean Room ISO and GMP validation checklist">
+              <div className="np-head-small">
+                <div>
+                  <h2 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Wind size={18} style={{ color: 'var(--np-accent)' }} />
+                    Clean Room ISO / GMP FAT &amp; DQ/IQ/OQ Validation Pack
+                  </h2>
+                  <p>Record HEPA H14 serial, PAO/DOP leak test (&lt;0.01%), airflow velocity (0.45 m/s ±20%), Magnehelic pressure, noise, lux, and validation certificates.</p>
+                </div>
+                <span className={metrics.cleanRoomValidationPct >= 100 ? 'np-status np-completed' : 'np-status np-in_progress'}>
+                  Validation {metrics.cleanRoomValidationPct ?? 0}% ({metrics.cleanRoomChecksDone ?? 0}/{metrics.cleanRoomChecksTotal ?? 8})
+                </span>
+              </div>
+
+              <form onSubmit={saveCleanRoomValidation} style={{ display: 'grid', gap: 12 }}>
+                <div className="np-fields">
+                  <label className="np-field">
+                    <span>ISO / GMP Class</span>
+                    <select value={crForm.isoClass} onChange={e => setCrForm(f => ({ ...f, isoClass: e.target.value }))}>
+                      {(catalogs?.cleanRoomClasses || ['ISO Class 5 (Class 100 / GMP A)', 'ISO Class 6 (Class 1,000)', 'ISO Class 7 (Class 10,000 / GMP B-C)', 'ISO Class 8 (Class 100,000 / GMP D)']).map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="np-field">
+                    <span>HEPA Filter Grade</span>
+                    <select value={crForm.hepaFilterGrade} onChange={e => setCrForm(f => ({ ...f, hepaFilterGrade: e.target.value }))}>
+                      {(catalogs?.hepaGrades || ['H14 Mini-Pleat (99.995% @ 0.3µm)', 'H13 Mini-Pleat (99.95% @ 0.3µm)', 'ULPA U15 (99.9995% @ 0.12µm)', 'Pre-Filter G4 + Fine F7/F9']).map(h => (
+                        <option key={h} value={h}>{h}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="np-field">
+                    <span>HEPA Filter Serial No.</span>
+                    <input value={crForm.hepaSerialNo} onChange={e => setCrForm(f => ({ ...f, hepaSerialNo: e.target.value }))} placeholder="e.g. HEPA-H14-2026-884" />
+                  </label>
+                  <label className="np-field">
+                    <span>Air Velocity (Target 0.45 m/s)</span>
+                    <input value={crForm.airVelocityMs} onChange={e => setCrForm(f => ({ ...f, airVelocityMs: e.target.value }))} placeholder="e.g. 0.46 m/s" />
+                  </label>
+                  <label className="np-field">
+                    <span>PAO / DOP Leak % (Target &lt;0.01%)</span>
+                    <input value={crForm.dopPaoLeakPct} onChange={e => setCrForm(f => ({ ...f, dopPaoLeakPct: e.target.value }))} placeholder="e.g. 0.002%" />
+                  </label>
+                  <label className="np-field">
+                    <span>Diff. Pressure (Magnehelic Pa)</span>
+                    <input value={crForm.diffPressurePa} onChange={e => setCrForm(f => ({ ...f, diffPressurePa: e.target.value }))} placeholder="e.g. 22 Pa" />
+                  </label>
+                  <label className="np-field">
+                    <span>Noise Level (Target &lt;65 dB)</span>
+                    <input value={crForm.noiseDb} onChange={e => setCrForm(f => ({ ...f, noiseDb: e.target.value }))} placeholder="e.g. 58 dB" />
+                  </label>
+                  <label className="np-field">
+                    <span>Illumination (Target &gt;300 Lux)</span>
+                    <input value={crForm.luxLevel} onChange={e => setCrForm(f => ({ ...f, luxLevel: e.target.value }))} placeholder="e.g. 420 Lux" />
+                  </label>
+                </div>
+
+                <div className="np-row" style={{ gap: 14, justifyContent: 'space-between' }}>
+                  <div className="np-row" style={{ gap: 12 }}>
+                    <label className="np-check">
+                      <input type="checkbox" checked={crForm.particleCountPassed} onChange={e => setCrForm(f => ({ ...f, particleCountPassed: e.target.checked }))} />
+                      <span>Particle Count Passed</span>
+                    </label>
+                    {[
+                      ['dq', 'DQ Ready'],
+                      ['iq', 'IQ Ready'],
+                      ['oq', 'OQ Ready'],
+                      ['pq', 'PQ Ready'],
+                      ['calibrationCerts', 'Calibration Certs Attached'],
+                    ].map(([k, label]) => (
+                      <label key={k} className="np-check">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(crForm.validationPack?.[k])}
+                          onChange={e => setCrForm(f => ({ ...f, validationPack: { ...f.validationPack, [k]: e.target.checked } }))}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <button type="submit" className="np-btn np-btn-primary np-btn-sm" disabled={busy}>
+                    <Save size={14} /> Save Validation Pack
+                  </button>
+                </div>
+              </form>
+            </section>
+          </Reveal>
 
           {/* Gate A: 4-Stakeholder QC Sign-Off Board */}
           <section className="np-panel">

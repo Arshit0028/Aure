@@ -187,14 +187,15 @@ const ALL_MODULES = [
     hue: "iris",
     home: "/projects",
     match: p => p.startsWith("/projects"),
+    uses: ["/inventory/purchase-requisitions", "/purchase/orders", "/purchase/service-orders"],
     visibleWith: ["projects.read"],
     sections: [
       {
         label: "Tender contracts",
         items: [
           { to: "/projects", label: "Project register", icon: LayoutGrid, perm: "projects.read", end: true },
-          { to: "/projects/new", label: "New tender project", icon: FileSpreadsheet, perm: "projects.create", end: true },
-          { to: "/projects/new?reader=pdf", label: "Tender PDF reader", icon: FileText, perm: "projects.import" },
+          { to: "/projects/new", label: "New tender project", icon: FileSpreadsheet, perm: ["projects.create", "projects.import"], end: true },
+          { to: "/projects/new?reader=pdf", label: "Tender PDF reader", icon: FileText, perm: ["projects.create", "projects.import"] },
         ],
       },
     ],
@@ -204,20 +205,21 @@ const ALL_MODULES = [
     nationalOnly: true,
     domains: ["sales", "production"],
     label: "Equipment",
-    caption: "SS Furniture, Clean Room, MS Furniture & Panels",
+    caption: "SS 304/316L Furniture & ISO Clean Room Equipment",
     icon: Sparkles,
     hue: "teal",
     home: "/equipment",
     match: p => p === "/equipment" || p.startsWith("/equipment/"),
-    uses: ["/sales/orders/new", "/sales/products"],
+    uses: ["/sales/orders/new", "/sales/products", "/sop"],
     visibleWith: ["projects.read", "sales.read", "production.read"],
     sections: [
       {
-        label: "Equipment desk",
+        label: "SS & Clean Room desk",
         items: [
-          { to: "/equipment", label: "Equipment pipeline", icon: Factory, perm: ["projects.read", "sales.read", "production.read"], end: true },
+          { to: "/equipment", label: "SS & Clean Room pipeline", icon: Factory, perm: ["projects.read", "sales.read", "production.read"], end: true },
           { to: "/sales/orders/new", label: "Punch equipment SO", icon: ShoppingCart, perm: "sales.create" },
-          { to: "/sales/products", label: "Product catalogue", icon: Boxes, perm: ["sales.read", "production.read"] },
+          { to: "/sales/products", label: "SS & Clean Room catalogue", icon: Boxes, perm: ["sales.read", "production.read"] },
+          { to: "/sop", label: "Order-to-dispatch SOP", icon: ClipboardCheck, perm: ["projects.read", "sales.read", "production.read"] },
         ],
       },
     ],
@@ -227,21 +229,22 @@ const ALL_MODULES = [
     nationalOnly: true,
     domains: ["production", "quality"],
     label: "SOP & Floor",
-    caption: "Order-to-dispatch stage trail & DPR",
+    caption: "SS fabrication, Clean Room ISO QC & DPR",
     icon: ClipboardCheck,
     hue: "emerald",
     home: "/sop",
     match: p => p === "/sop" || p.startsWith("/sop/"),
+    uses: ["/sales/orders", "/design/home", "/production/boms", "/inventory/balances", "/purchase/orders", "/dispatch/desk"],
     visibleWith: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"],
     sections: [
       {
-        label: "Stage pipeline",
+        label: "SS & Clean Room SOP",
         items: [
           { to: "/sop", label: "Order pipeline", icon: LayoutGrid, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"], end: true },
-          { to: "/sop/release", label: "1. Release & BOM", icon: FileCheck2, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
-          { to: "/sop/materials", label: "2. Material & 3-day SLA", icon: PackageCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
-          { to: "/sop/fabrication", label: "3. Fabrication & waste", icon: Wrench, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
-          { to: "/sop/qc-dispatch", label: "4. 4-Way QC & dispatch", icon: ShieldCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/release", label: "1. Release, PI & BOM", icon: FileCheck2, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/materials", label: "2. Store & 3-day SLA", icon: PackageCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/fabrication", label: "3. SS Fabrication & scrap", icon: Wrench, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
+          { to: "/sop/qc-dispatch", label: "4. ISO / 4-Way QC & dispatch", icon: ShieldCheck, perm: ["projects.read", "production.read", "sales.read", "accounts.read", "inventory.read", "quality.read", "dispatch.read"] },
         ],
       },
       {
@@ -317,6 +320,13 @@ const ALL_MODULES = [
             label: "Proforma invoices (PI)",
             icon: Receipt,
             perm: ["sales.read", "accounts.read"],
+            nationalOnly: true,
+          },
+          {
+            to: "/sop/release",
+            label: "SS / Clean Room order release",
+            icon: FileCheck2,
+            perm: "sales.read",
             nationalOnly: true,
           },
           {
@@ -420,7 +430,7 @@ const ALL_MODULES = [
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.read","design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     /* A design job opens its work order and its order. */
-    uses: ["/workflow/orders", "/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/production/work-orders", "/o2c/orders", "/sop/release"],
     /* Round 124: grouped by the job, each with a one-line `hint` the sidebar shows under the name, so
        a new engineer can tell the screens apart without opening each one. Labels and addresses are
        unchanged. Order packages (also Production › Engineering) is listed here for the people in
@@ -438,6 +448,7 @@ const ALL_MODULES = [
         items: [
           { to: "/design/workspace", label: "Design work desk", hint: "Sales orders step by step: review, BOM, drawings, cost, hand over", icon: MessageSquareText, perm: "design.read" },
           { to: "/production/boms", label: "Bills of material (BOM)", hint: "Create & revise SS / Clean Room / MS BOMs", icon: Layers, perm: ["design.read", "production.read"], nationalOnly: true },
+          { to: "/sop/release", label: "GA drawing & BOM sign-off", hint: "Release signed SS & Clean Room specs to Store", icon: FileCheck2, perm: "design.read", nationalOnly: true },
           /* Listed here for the people in Design (design.read). Who may open the page is unchanged: the
              address keeps Production's rule (production.read or design.read), and Sales, who see this
              module for costing, keep the Design menu they had (Costing first, not this page). */
@@ -472,7 +483,7 @@ const ALL_MODULES = [
     home: "/purchase/desk",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
     /* Purchase works the requisitions and RFQs raised on work orders, and reads the store's GRNs. */
-    uses: ["/workflow/requisitions", "/workflow/rfqs", "/inventory/grns"],
+    uses: ["/workflow/requisitions", "/workflow/rfqs", "/inventory/grns", "/sop/materials"],
     sections: [
       {
         label: "Buying",
@@ -484,6 +495,13 @@ const ALL_MODULES = [
             label: "Purchase requisitions",
             icon: ClipboardList,
             perm: "purchase.read",
+          },
+          {
+            to: "/sop/materials",
+            label: "3-Day Purchase SLA tracker",
+            icon: AlarmClock,
+            perm: "purchase.read",
+            nationalOnly: true,
           },
           {
             to: "/purchase/rfqs",
@@ -561,7 +579,7 @@ const ALL_MODULES = [
     home: "/inventory/balances",
     match: (p) => p.startsWith("/inventory") || dash("inventory")(p),
     /* The store's own material check and issue for a work order, and requisitions. */
-    uses: [(p) => /^\/workflow\/work-orders\/[^/]+\/material(\/|$)/.test(p), "/workflow/requisitions"],
+    uses: [(p) => /^\/workflow\/work-orders\/[^/]+\/material(\/|$)/.test(p), "/workflow/requisitions", "/sop/materials", "/sop/fabrication"],
     sections: [
       {
         label: "Stock",
@@ -592,6 +610,13 @@ const ALL_MODULES = [
             label: "Material issues (WO)",
             icon: PackageCheck,
             perm: "inventory.read",
+          },
+          {
+            to: "/sop/materials",
+            label: "SS / Clean Room material check",
+            icon: ClipboardCheck,
+            perm: "inventory.read",
+            nationalOnly: true,
           },
           {
             to: "/inventory/purchase-requisitions",
@@ -712,7 +737,7 @@ const ALL_MODULES = [
        from mail), as before, for anyone who can see Production. A link inside Design stays in Design. */
     match: (p) => p.startsWith("/production") || p.startsWith("/engineering/packages") || dash("production", "ppc", "projects")(p),
     /* The full work order page and its drawings. */
-    uses: ["/workflow/orders", "/workflow/work-orders", "/design/packages"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/design/packages", "/sop/fabrication", "/sop/supervisor"],
     sections: [
       {
         label: "Shop floor",
@@ -729,6 +754,13 @@ const ALL_MODULES = [
             icon: Factory,
             perm: "production.read",
             badge: "workOrders",
+          },
+          {
+            to: "/sop/fabrication",
+            label: "SS & Clean Room fabrication",
+            icon: Wrench,
+            perm: "production.read",
+            nationalOnly: true,
           },
           {
             /* HT / LT panel orders (round 114): every order with panel lines — its BOMs, work orders and
@@ -801,11 +833,18 @@ const ALL_MODULES = [
     home: "/quality/inspections",
     match: (p) => p.startsWith("/quality") || dash("quality")(p),
     /* The rework desk opens the work order being reworked. */
-    uses: ["/workflow/orders", "/workflow/work-orders", "/inventory/grns"],
+    uses: ["/workflow/orders", "/workflow/work-orders", "/inventory/grns", "/sop/qc-dispatch"],
     sections: [
       {
         items: [
           { to: "/dashboards/quality", label: "Quality dashboard", icon: ChartNoAxesColumn, perm: "quality.read" },
+          {
+            to: "/sop/qc-dispatch",
+            label: "ISO Clean Room & 4-Way QC",
+            icon: ShieldCheck,
+            perm: "quality.read",
+            nationalOnly: true,
+          },
           {
             to: "/quality/queue",
             label: "Awaiting inspection",
@@ -874,11 +913,19 @@ const ALL_MODULES = [
   {
     id: "dispatch", domains: ["dispatch"], label: "Dispatch", caption: "Ready goods and shipments", icon: Truck, hue: "teal", home: "/dispatch/desk",
     match: (p) => p.startsWith("/dispatch") || dash("dispatch")(p),
+    uses: ["/sop/qc-dispatch"],
     sections: [
       {
         label: "Dispatch",
         items: [
           { to: "/dashboards/dispatch", label: "Dispatch dashboard", icon: ChartNoAxesColumn, perm: "dispatch.read" },
+          {
+            to: "/sop/qc-dispatch",
+            label: "Packing, PI gate & QC release",
+            icon: PackageCheck,
+            perm: "dispatch.read",
+            nationalOnly: true,
+          },
           {
             to: "/dispatch/desk",
             label: "Dispatch desk",

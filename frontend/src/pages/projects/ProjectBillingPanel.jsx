@@ -14,12 +14,15 @@ export default function ProjectBillingPanel({
   financials: fin,
   raBills = [],
   canManage = false,
+  canOperate = false,
   closed = false,
   busy = false,
   run,
   AccountingHandoff,
 }) {
   const { can } = useAuth();
+  const canWrite = can('projects.update') || can('projects.create');
+  const canDraft = canManage || canOperate;
   const [execForm, setExecForm] = useState({ point: '', quantity: '', reference: '', date: today() });
   const [execKey, setExecKey] = useState(() => crypto.randomUUID());
 
@@ -156,7 +159,7 @@ export default function ProjectBillingPanel({
         </div>
       </div>
 
-      {!closed && canWork && can('projects.update') && (
+      {!closed && canWork && canWrite && (
         <div className="np-panel">
           <div className="np-head-small">
             <div>
@@ -215,7 +218,7 @@ export default function ProjectBillingPanel({
         </div>
       )}
 
-      {!closed && canManage && can('projects.update') && !finalApproved && (
+      {!closed && canDraft && canWrite && !finalApproved && (
         <div className="np-panel">
           <div className="np-head-small">
             <div>

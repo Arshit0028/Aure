@@ -1,11 +1,13 @@
 import { memo } from "react";
 import { useNavigate } from "react-router-dom";
+import { motion } from "framer-motion";
 import { Factory, LogOut, PanelLeftOpen } from "lucide-react";
 import UserAvatar from "../UserAvatar.jsx";
 import { cn } from "../../lib/cn.js";
+import { spring } from "../../theme/motion.js";
 
 const RAIL_ITEM = "ms-rail-item group relative flex shrink-0 flex-col items-center outline-none";
-const RAIL_WORD = "ms-rail-label relative max-w-full text-center";
+const RAIL_WORD = "ms-rail-label relative z-10 max-w-full text-center";
 
 function badgeFor(m, counts) {
   if (m.id === "overview") return counts?.approvals;
@@ -35,7 +37,10 @@ const ModuleRail = memo(function ModuleRail({
 
   return (
     <div className="ms-rail flex h-full w-[74px] shrink-0 flex-col items-center">
-      <button
+      <motion.button
+        whileHover={{ scale: 1.04 }}
+        whileTap={{ scale: 0.96 }}
+        transition={spring.snappy}
         onClick={() => { navigate("/", { state: { module: "overview" } }); onClose?.(); }}
         type="button"
         aria-label={national ? "National Enterprises ERP home" : "NEMR ERP home"}
@@ -50,7 +55,7 @@ const ModuleRail = memo(function ModuleRail({
           draggable={false}
           style={national ? { objectFit: "contain", background: "#fff", borderRadius: 8 } : undefined}
         />
-      </button>
+      </motion.button>
 
       <nav aria-label="Authorized modules" className="ms-rail-nav flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto">
         {modules.map((m) => {
@@ -59,9 +64,10 @@ const ModuleRail = memo(function ModuleRail({
           const badge = badgeFor(m, counts);
 
           return (
-            <button
+            <motion.button
               key={m.id}
               type="button"
+              whileTap={{ scale: 0.96 }}
               data-prefetch={m.home}
               onClick={() => {
                 navigate(m.home, { state: { module: m.id } });
@@ -73,13 +79,21 @@ const ModuleRail = memo(function ModuleRail({
               data-hue={m.hue || "iris"}
               className={cn(RAIL_ITEM, active && "ms-rail-item--active")}
             >
-              <span className="ms-rail-icon"><Icon className="size-[19px]" strokeWidth={1.8} aria-hidden="true" /></span>
+              {active && (
+                <motion.span
+                  layoutId="ms-rail-active-bar"
+                  transition={spring.layout}
+                  className="ms-rail-pill"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="ms-rail-icon relative z-10"><Icon className="size-[19px]" strokeWidth={1.8} aria-hidden="true" /></span>
               <span className={RAIL_WORD} aria-hidden="true">{m.label}</span>
 
               {badge > 0 && (
                 <span
                   className={cn(
-                    "absolute right-3 top-1 grid size-4 place-items-center rounded-full font-mono text-[9px] font-bold",
+                    "absolute right-3 top-1 z-20 grid size-4 place-items-center rounded-full font-mono text-[9px] font-bold",
                     m.id === "store"
                       ? "bg-rose-500 text-white"
                       : "bg-amber-500 text-ink-900",
@@ -88,7 +102,7 @@ const ModuleRail = memo(function ModuleRail({
                   {badge > 9 ? "9+" : badge}
                 </span>
               )}
-            </button>
+            </motion.button>
           );
         })}
       </nav>

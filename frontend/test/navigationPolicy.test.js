@@ -109,4 +109,85 @@ test('separate sequential SOP stage-gate routes highlight uniquely and advance c
   assert.equal(done.stages.every(s => s.done), true);
 });
 
+test('strict National ModuleShell enforces job roles and hides ungranted modules even when templates include cross-desk *.read', () => {
+  const fullNav = [
+    { id: 'overview', always: true, home: '/', sections: [{ items: [{ to: '/' }, { to: '/national/hub', perm: ['projects.read', 'sales.read', 'production.read'], nationalOnly: true }] }] },
+    { id: 'projects', nationalOnly: true, home: '/projects', sections: [{ items: [{ to: '/projects', perm: 'projects.read' }, { to: '/projects/new', perm: ['projects.create', 'projects.import'] }] }] },
+    { id: 'equipment', nationalOnly: true, home: '/equipment', sections: [{ items: [{ to: '/equipment', perm: ['projects.read', 'sales.read', 'production.read'] }] }] },
+    { id: 'sop', nationalOnly: true, home: '/sop', sections: [{ items: [{ to: '/sop', perm: ['projects.read', 'production.read', 'sales.read', 'accounts.read', 'inventory.read', 'quality.read', 'dispatch.read'] }] }] },
+    { id: 'sales', home: '/sales/orders', sections: [{ items: [{ to: '/sales/orders', perm: 'sales.read' }] }] },
+    { id: 'purchase', home: '/purchase/desk', sections: [{ items: [{ to: '/purchase/desk', perm: 'purchase.read' }] }] },
+    { id: 'store', home: '/inventory/balances', sections: [{ items: [{ to: '/inventory/balances', perm: 'inventory.read' }] }] },
+    { id: 'production', home: '/production/work-orders', sections: [{ items: [{ to: '/production/work-orders', perm: 'production.read' }] }] },
+    { id: 'quality', home: '/quality/inspections', sections: [{ items: [{ to: '/quality/inspections', perm: 'quality.read' }] }] },
+    { id: 'finance', home: '/accounts/reports', sections: [{ items: [{ to: '/accounts/reports', perm: 'accounts.read' }] }] },
+    { id: 'admin', home: '/admin/access', sections: [{ items: [{ to: '/admin/access', perm: 'admin.read' }] }] },
+  ];
+
+  // Buyer + Purchase Manager + custom projects.{read,create,update,delete} (inherits background inventory/production/quality/accounts.read)
+  const purchaseWithProjectsPerms = [
+    'purchase.read', 'purchase.create', 'purchase.update', 'purchase.approve',
+    'inventory.read', 'production.read', 'quality.read', 'accounts.read',
+    'projects.read', 'projects.create', 'projects.update', 'projects.delete',
+  ];
+  const strictNationalBuyer = filterNavigation(
+    fullNav,
+    purchaseWithProjectsPerms,
+    ['PURCHASE', 'PURCHASE_MANAGER'],
+    { national: true, strictNational: true, extraPermissions: ['projects.read', 'projects.create', 'projects.update', 'projects.delete'] },
+  );
+  assert.deepEqual(strictNationalBuyer.map(m => m.id), ['overview', 'projects', 'purchase']);
+  assert.deepEqual(strictNationalBuyer.find(m => m.id === 'projects').sections[0].items.map(i => i.to), ['/projects', '/projects/new']);
+
+  // NEMR behavior for the same permissions remains 100% untouched (national: false)
+  const nemrBuyer = filterNavigation(fullNav, purchaseWithProjectsPerms, ['PURCHASE', 'PURCHASE_MANAGER'], { national: false });
+  assert.deepEqual(nemrBuyer.map(m => m.id), ['overview', 'purchase', 'store', 'production', 'quality', 'finance']);
+
+  // National Project Supervisor sees ONLY Home, Projects, SOP & Floor (not Store despite inventory.read)
+  const supervisor = filterNavigation(
+    fullNav,
+    ['projects.read', 'projects.create', 'projects.update', 'inventory.read'],
+    ['PROJECT_SUPERVISOR'],
+    { national: true, strictNational: true },
+  );
+  assert.deepEqual(supervisor.map(m => m.id), ['overview', 'projects', 'sop']);
+
+  // National Project Manager sees ONLY Home, Projects, Equipment, SOP & Floor (not Store/Purchase despite readOnly lookups)
+  const manager = filterNavigation(
+    fullNav,
+    ['projects.read', 'projects.create', 'projects.update', 'projects.approve', 'projects.import', 'inventory.read', 'purchase.read'],
+    ['PROJECT_MANAGER'],
+    { national: true, strictNational: true },
+  );
+  assert.deepEqual(manager.map(m => m.id), ['overview', 'projects', 'equipment', 'sop']);
+
+  // Explicitly denying purchase.read removes Purchase even when user holds PURCHASE role
+  const deniedPurchase = filterNavigation(
+    fullNav,
+    ['projects.read', 'projects.create'],
+    ['PURCHASE'],
+    { national: true, strictNational: true },
+  );
+  assert.deepEqual(deniedPurchase.map(m => m.id), ['overview', 'projects']);
+
+  // External custom viewer role (not in ROLE_MODULES) with only projects.read sees ONLY Home + Projects
+  const viewer = filterNavigation(
+    fullNav,
+    ['projects.read'],
+    ['CI_PROJECT_VIEWER'],
+    { national: true, strictNational: true },
+  );
+  assert.deepEqual(viewer.map(m => m.id), ['overview', 'projects']);
+
+  // Admin keeps full visibility across all National modules
+  const admin = filterNavigation(
+    fullNav,
+    ['*'],
+    ['ADMIN'],
+    { national: true, strictNational: true },
+  );
+  assert.deepEqual(admin.map(m => m.id), ['overview', 'projects', 'equipment', 'sop', 'sales', 'purchase', 'store', 'production', 'quality', 'finance', 'admin']);
+});
+
+
 

@@ -31,6 +31,15 @@ async function start() {
     .then((m) => m.ensureCatalogueViews(mongoose.connection.db, { warn: (msg) => logger.warn(msg) }))
     .then((done) => { if (done.length) logger.info({ views: done }, "master views ready"); })
     .catch((err) => logger.warn({ err }, "master views: check skipped"));
+  /* Ensure National Project hierarchy roles (PROJECT_SUPERVISOR / PROJECT_MANAGER) exist automatically on deploy. */
+  await import("./services/ensureSystemRoles.js")
+    .then((m) => m.ensureSystemRoles())
+    .then((r) => {
+      if (r.created?.length || r.updated?.length) {
+        logger.info({ created: r.created, updated: r.updated }, "system roles synced");
+      }
+    })
+    .catch((err) => logger.warn({ err }, "system roles: sync skipped"));
   /* Indexes the screens' queries need (round 72). Built in the background: the server answers
      while they build, so a first start on a large database is not held up. */
   await import("./models/performanceIndexes.js")

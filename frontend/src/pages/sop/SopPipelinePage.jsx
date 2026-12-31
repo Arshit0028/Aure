@@ -11,6 +11,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { get } from '../../api/client.js';
+import { Stagger, Item } from '../../components/motion.jsx';
 import {
   INR,
   STAGE_DEFS,
@@ -101,10 +102,10 @@ export default function SopPipelinePage() {
     <>
       <header className="np-head">
         <div>
-          <div className="np-kicker">National Enterprises · Manufacturing SOP</div>
+          <div className="np-kicker">National Enterprises · SS &amp; Clean Room SOP</div>
           <h1>Order-to-Dispatch Pipeline</h1>
           <p>
-            Track every SS Furniture, Clean Room, MS Furniture, and Panel order step by step — from commercial release and BOM through Store 3-day SLA, fabrication, and 4-way QC clearance.
+            Track every SS 304/316L Furniture, ISO Clean Room, MS Furniture, and Panel order step by step — from commercial release and BOM through Store 3-day SLA, TIG fabrication, ISO/4-way QC, and Dispatch.
           </p>
         </div>
         <div className="np-row" style={{ gap: 8 }}>
@@ -127,42 +128,42 @@ export default function SopPipelinePage() {
         </div>
       )}
 
-      <div className="np-kpi-grid">
-        <div className="np-kpi-card">
+      <Stagger className="np-kpi-grid" gap={0.035} delay={0.02}>
+        <Item className="np-kpi-card">
           <div className="np-kpi-label">Active Orders</div>
           <div className="np-kpi-value">{kpis.totalOrders ?? 0}</div>
           <div className="np-kpi-sub">In National stage trail</div>
-        </div>
-        <div className="np-kpi-card">
+        </Item>
+        <Item className="np-kpi-card">
           <div className="np-kpi-label">Release &amp; Material Pending</div>
           <div className="np-kpi-value">{kpis.preProductionPending ?? 0}</div>
           <div className="np-kpi-sub">Stages 1–2 before floor</div>
-        </div>
-        <div className="np-kpi-card">
+        </Item>
+        <Item className="np-kpi-card">
           <div className="np-kpi-label">3-Day Purchase SLA Overdue</div>
           <div className="np-kpi-value" style={{ color: (kpis.overduePurchaseFollowUp || 0) > 0 ? 'var(--np-red)' : undefined }}>
             {kpis.overduePurchaseFollowUp ?? 0}
           </div>
           <div className="np-kpi-sub">Shortage follow-ups past due</div>
-        </div>
-        <div className="np-kpi-card">
+        </Item>
+        <Item className="np-kpi-card">
           <div className="np-kpi-label">On Shopfloor</div>
           <div className="np-kpi-value">{kpis.inFabrication ?? 0}</div>
-          <div className="np-kpi-sub">Cutting to surface finish</div>
-        </div>
-        <div className="np-kpi-card">
-          <div className="np-kpi-label">4-Way QC Pending</div>
+          <div className="np-kpi-sub">Cutting to passivation</div>
+        </Item>
+        <Item className="np-kpi-card">
+          <div className="np-kpi-label">ISO / 4-Way QC Pending</div>
           <div className="np-kpi-value">{kpis.qcSignoffPending ?? 0}</div>
-          <div className="np-kpi-sub">Marketing · Design · Client · Sup</div>
-        </div>
-        <div className="np-kpi-card">
+          <div className="np-kpi-sub">PAO · Design · Client · Sup</div>
+        </Item>
+        <Item className="np-kpi-card">
           <div className="np-kpi-label">Dispatch Ready</div>
           <div className="np-kpi-value" style={{ color: 'var(--np-green)' }}>
             {kpis.dispatchReady ?? 0}
           </div>
           <div className="np-kpi-sub">QC + Advance + Against-PI clear</div>
-        </div>
-      </div>
+        </Item>
+      </Stagger>
 
       <section className="np-panel">
         <div className="np-head-small" style={{ gap: 12 }}>

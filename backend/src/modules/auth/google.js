@@ -216,6 +216,8 @@ export const publicUser = (user) => ({
   id: user._id, name: user.name, email: user.email,
   roles: (user.roles || []).map((r) => ({ id: r._id, code: r.code, name: r.name })),
   roleCodes: user.roleCodes, permissions: user.permissions,
+  extraPermissions: user.extraPermissions || [],
+  deniedPermissions: user.deniedPermissions || [],
   department: user.department, mustChangePassword: user.mustChangePassword,
   avatarUrl: user.avatarUrl || null,
 });
