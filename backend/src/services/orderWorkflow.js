@@ -16,7 +16,7 @@ import { availableQty, availableQtyMany, postMovementLine, issueFifo } from "./s
 import { withTransaction } from "../config/db.js";
 import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
-import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { logger } from "../config/logger.js";
 import bi from "./bomIngest.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
@@ -1785,6 +1785,11 @@ async function issueMaterialUnlocked({
 }) {
   if (!["ISSUE", "RETURN"].includes(direction))
     throw badRequest("Direction must be ISSUE or RETURN.");
+
+  /* Defense-in-depth: only Store (inventory.post) can issue or return stock against a work order. */
+  if (actor?.permissionSet && !actor.permissionSet.has("inventory.post") && !actor.permissionSet.has("*")) {
+    throw forbidden("Only Store can issue or return material against a work order.");
+  }
 
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");

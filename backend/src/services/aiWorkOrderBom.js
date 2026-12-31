@@ -3,7 +3,7 @@ import { compatible, panelWarning } from './panelChecks.js';
 import { materialScope, materialIndex, insertMaterial } from './plantMaterial.js';
 import XLSX from "xlsx";
 import mongoose from "mongoose";
-import { Item, Uom, Bom, WorkOrder } from "../models/index.js";
+import { Item, Uom, Tax, Bom, WorkOrder } from "../models/index.js";
 import { MaterialAlias } from "../models/materialAlias.js";
 import { inspectBomSheet, materialNameKey, stockUnitKey, readRate } from "./bomIngest.js";
 import { groqEnabled, groqRespond } from "./groqAI.js";
@@ -11,6 +11,8 @@ import { availableQtyMany } from "./stockService.js";
 import { explodeBom } from "./bomRequirement.js";
 import { checkChange } from "./woBomDecision.js";
 import { fingerprint, bomNumberFor, findIdenticalBom } from "./bomNumbering.js";
+import { catalogueCandidates } from "./comparisons/catalogueIdentity.js";
+import { nextItemCode } from "./itemCodes.js";
 import { recordAudit } from "./audit.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 
@@ -512,6 +514,138 @@ async function extractFreeFormatRowsFromPdf(buffer, filename = "bom.pdf", { useA
   throw badRequest("No BOM component rows could be extracted from that PDF.");
 }
 
+const ALLOWED_NEW_ITEM_TYPES = ["RAW", "CONSUMABLE", "SPARE", "SERVICE", "ASSET"];
+const VALID_GST_SLABS = [0, 5, 12, 18, 28];
+const cleanText = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+
+function safeCatalogueText(value, max = 120) {
+  const t = cleanText(value).replace(/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  if (!t || /^(?:-|–|—|n\/?a|nil|none)$/i.test(t)) return "";
+  return t.slice(0, max);
+}
+
+function stripTrailingMake(name, make = "") {
+  let out = cleanText(name).replace(/^(?:sr\.?\s*no\.?\s*)?\d{1,3}\s*[.)\-:]\s+(?=[A-Za-z0-9])/i, "").trim();
+  const mk = cleanText(make);
+  if (!out) return "";
+  const m = out.match(/^(.*\S)\s*\(([^()]{2,50})\)\s*$/);
+  if (m && mk) {
+    const inside = cleanText(m[2]).toLowerCase();
+    const mkLow = mk.toLowerCase();
+    if (inside === mkLow || inside.includes(mkLow) || mkLow.includes(inside) || /^make\s*[:\-]/i.test(inside)) {
+      const base = cleanText(m[1]);
+      if (base.length >= 3) return base;
+    }
+  }
+  return out;
+}
+
+function cleanHsn(val) {
+  const digits = String(val ?? "").replace(/\D/g, "");
+  return digits.length >= 4 && digits.length <= 8 ? digits : "";
+}
+
+function cleanGstPct(val) {
+  if (val == null || val === "") return null;
+  const n = Number(String(val).replace(/[^0-9.]/g, ""));
+  return Number.isFinite(n) && VALID_GST_SLABS.includes(n) ? n : null;
+}
+
+export function resolveBomUomId(uomHint, uoms = []) {
+  if (!uoms.length) return "";
+  const hint = cleanText(uomHint).toUpperCase().replace(/\.$/, "");
+  const key = stockUnitKey(hint);
+  const hit = uoms.find((u) => cleanText(u.code).toUpperCase() === key)
+    || uoms.find((u) => cleanText(u.code).toUpperCase() === hint)
+    || uoms.find((u) => stockUnitKey(u.code) === key)
+    || uoms.find((u) => stockUnitKey(u.name) === key)
+    || uoms.find((u) => cleanText(u.code).toUpperCase() === "NOS")
+    || uoms.find((u) => cleanText(u.code).toUpperCase() === "PCS")
+    || uoms[0];
+  return S(hit?._id);
+}
+
+export function resolveBomMaterialGroupId(hintText, itemText, groups = []) {
+  const active = (groups || []).filter((g) => g && g.isActive !== false);
+  if (!active.length) return "";
+  const probe = `${hintText || ""} ${itemText || ""}`.toUpperCase();
+  const probeTokens = new Set(probe.match(/[A-Z0-9]{2,}/g) || []);
+  let best = null;
+  let bestScore = -1;
+  for (const g of active) {
+    const gCode = cleanText(g.code).toUpperCase();
+    const gName = cleanText(g.name).toUpperCase();
+    const gTokens = new Set(`${gCode} ${gName}`.match(/[A-Z0-9]{2,}/g) || []);
+    let score = 0;
+    if (hintText && (gCode === cleanText(hintText).toUpperCase() || gName.includes(cleanText(hintText).toUpperCase()))) {
+      score += 5;
+    }
+    for (const t of gTokens) {
+      if (probeTokens.has(t)) score += 2;
+      else if (t.length >= 4 && probe.includes(t.slice(0, 4))) score += 0.6;
+    }
+    if (/MCB|MCCB|ACB|VCB|RELAY|CONTACTOR|SWITCH|BREAKER|FUSE|METER|LED|LAMP|PUSH\s*BUTTON|TERMINAL|PLC|SMPS/.test(probe) && /ELE|SWG|PAN|PANEL|CTRL|CONTROL/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/CABLE|WIRE|LUG|GLAND|SLEEVE|CONDUIT|FERULE|FERRULE/.test(probe) && /CAB|WIR|ELE/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/BOLT|NUT|WASHER|SCREW|STUD|FASTENER|RIVET|ANCHOR/.test(probe) && /FAS|HDW|HARD|BOLT/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/COPPER|CRGO|OIL|BUSHING|RADIATOR|SILICA|BUCHHOLZ|CORE|WINDING|TRANSFORMER/.test(probe) && /TRF|TRANS|CU|COP/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/SS\s*304|SS\s*316|SHEET|PLATE|PIPE|ANGLE|CHANNEL|FLAT|BEAM|MS\s|STEEL|ALUMINIUM/.test(probe) && /STL|SS|MS|MET|RAW|FAB|STR/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/PAINT|THINNER|PRIMER|POWDER|EPOXY|ADHESIVE|GLUE|SILICON|GREASE/.test(probe) && /PNT|CHM|CON|CHEM/.test(`${gCode} ${gName}`)) score += 2.5;
+    if (/FILTER|HEPA|CLEAN\s*ROOM|BLOWER|GASKET|DOOR|PANEL/.test(probe) && /CLN|CLEAN|HVAC|FLT|RAW/.test(`${gCode} ${gName}`)) score += 2;
+    if (score > bestScore) {
+      bestScore = score;
+      best = g;
+    }
+  }
+  if (best && bestScore > 0) return S(best._id);
+  const fallback = active.find((g) => /GEN|MISC|OTH|CON|RAW/i.test(`${g.code} ${g.name}`)) || active[0];
+  return S(fallback?._id);
+}
+
+export function resolveBomTaxId(gstPct, taxes = []) {
+  const active = (taxes || []).filter((t) => t && t.isActive !== false);
+  if (!active.length) return "";
+  const target = gstPct != null && Number.isFinite(Number(gstPct)) ? Number(gstPct) : 18;
+  const exact = active.filter((t) => Number(t.rate) === target);
+  if (exact.length) {
+    return S((exact.find((t) => /GST/i.test(`${t.code} ${t.name}`) && !/RCM|EXEMPT/i.test(`${t.code} ${t.name}`)) || exact[0])._id);
+  }
+  return "";
+}
+
+export function buildBomNewItemDraft(line = {}, ref = {}) {
+  const make = safeCatalogueText(line.make || line.catalogueMake, 100);
+  const catalogueNo = safeCatalogueText(line.catalogueNo || line.rawSku, 120);
+  const name = stripTrailingMake(line.name || line.rawName || "", make).slice(0, 180);
+  const specifications = cleanText(line.specifications || line.specification || line.remarks || "").slice(0, 500);
+  const uom = isId(line.uom) ? S(line.uom) : resolveBomUomId(line.uomHint || line.rawUom, ref.uoms || []);
+  const materialGroup = isId(line.materialGroup)
+    ? S(line.materialGroup)
+    : resolveBomMaterialGroupId(line.suggestedMaterialGroupHint, `${name} ${specifications}`, ref.groups || []);
+  const hsnSac = cleanHsn(line.hsnSac || line.suggestedHsn);
+  const gstPct = cleanGstPct(line.gstPct ?? line.suggestedGstPct) ?? 18;
+  const tax = isId(line.tax) ? S(line.tax) : resolveBomTaxId(gstPct, ref.taxes || []);
+  const typeRaw = cleanText(line.type || line.suggestedType || "RAW").toUpperCase();
+  const type = ALLOWED_NEW_ITEM_TYPES.includes(typeRaw) ? typeRaw : "RAW";
+  const descParts = [
+    specifications,
+    make ? `Make: ${make}` : "",
+    catalogueNo ? `Cat. no.: ${catalogueNo}` : "",
+  ].filter(Boolean);
+  return {
+    name,
+    specifications,
+    description: descParts.join(" · ") || name,
+    catalogueMake: make,
+    catalogueNo,
+    materialGroup,
+    type,
+    uom,
+    hsnSac,
+    tax,
+    gstPct,
+  };
+}
+
 const describeItem = (i) => ({
   _id: i._id,
   sku: i.sku,
@@ -521,6 +655,12 @@ const describeItem = (i) => ({
   uom: i.uom?.code || null,
   uomId: i.uom?._id || null,
   decimals: i.uom?.decimals ?? 3,
+  specifications: i.specifications || "",
+  catalogueMake: i.catalogueMake || "",
+  catalogueNo: i.catalogueNo || "",
+  materialGroup: i.materialGroup || null,
+  hsnSac: i.hsnSac || "",
+  tax: i.tax || null,
   standardCost: i.standardCost ?? null,
   movingAverageCost: i.movingAverageCost ?? null,
 });
@@ -529,14 +669,16 @@ const describeItem = (i) => ({
  * Ranks duplicate Item Master entries sharing the same name/code so the cleanest canonical
  * raw material item is automatically picked.
  */
-function pickCanonicalMasterItem(candidates = [], rawUom = "") {
+function pickCanonicalMasterItem(candidates = [], rawUom = "", make = "") {
   if (!candidates.length) return null;
   if (candidates.length === 1) return candidates[0];
+  const makeLow = cleanText(make).toLowerCase();
   const scored = candidates.map((it) => {
     let score = 0;
     if (!it.isProduct) score += 40;
     if (["RAW", "CONSUMABLE", "SPARE", "WIP"].includes(it.type)) score += 25;
     if (rawUom && stockUnitKey(it.uom?.code) === rawUom) score += 20;
+    if (makeLow && it.catalogueMake && cleanText(it.catalogueMake).toLowerCase() === makeLow) score += 15;
     if (Number(it.movingAverageCost || 0) > 0) score += 10;
     if (Number(it.standardCost || 0) > 0) score += 5;
     return { it, score };
@@ -545,9 +687,13 @@ function pickCanonicalMasterItem(candidates = [], rawUom = "") {
   return scored[0].it;
 }
 
-function lexicalScore(rawName, item, rawUom = "") {
-  const a = extractSpecTokens(rawName);
-  const b = extractSpecTokens(item.name);
+function lexicalScore(rawName, item, rawUom = "", make = "", rawSku = "") {
+  const queryText = [rawName, make, rawSku].filter(Boolean).join(" ");
+  const itemText = [item.name, item.specifications, item.description, item.catalogueMake, item.catalogueNo]
+    .filter(Boolean)
+    .join(" ");
+  const a = extractSpecTokens(queryText);
+  const b = extractSpecTokens(itemText);
   if (!a.words.size || !b.words.size) return { score: 0, dimsMatch: true, shared: 0 };
 
   let shared = 0;
@@ -565,8 +711,9 @@ function lexicalScore(rawName, item, rawUom = "") {
   }
 
   const uomBonus = rawUom && stockUnitKey(item.uom?.code) === rawUom ? 0.06 : 0;
+  const makeBonus = make && item.catalogueMake && cleanText(item.catalogueMake).toLowerCase() === cleanText(make).toLowerCase() ? 0.05 : 0;
   const rawBonus = !item.isProduct ? 0.03 : 0;
-  const score = jaccard * 0.65 + coverage * 0.35 + uomBonus + rawBonus;
+  const score = jaccard * 0.6 + coverage * 0.4 + uomBonus + makeBonus + rawBonus;
   return { score, dimsMatch, shared };
 }
 
@@ -595,13 +742,42 @@ const AI_MATCH_SCHEMA = {
   },
 };
 
+const AI_ENRICH_NEW_ITEMS_SCHEMA = {
+  name: "bom_new_item_enrichment",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["items"],
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["rowIndex", "name", "specifications", "suggestedHsn", "suggestedGstPct", "suggestedType", "suggestedMaterialGroupHint"],
+          properties: {
+            rowIndex: { type: "number" },
+            name: { type: "string" },
+            specifications: { type: "string" },
+            suggestedHsn: { type: "string" },
+            suggestedGstPct: { type: "number" },
+            suggestedType: { type: "string" },
+            suggestedMaterialGroupHint: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+};
+
 /**
  * Matches extracted BOM rows against the active plant's Item Master:
  *   1. Exact SKU / Normalised SKU
- *   2. Learned MaterialAlias
- *   3. Exact normalised item name (auto-handling duplicate master entries!)
- *   4. Dimension-safe high-confidence token name match
- *   5. Groq AI semantic item-name matching over top plant Item Master candidates
+ *   2. Catalogue No. + Make match (catalogueIdentity)
+ *   3. Exact normalised item name (including trailing-make stripped name, auto-handling duplicate master entries!)
+ *   4. Learned MaterialAlias
+ *   5. Dimension-safe high-confidence token match across name + specifications + make + catalogueNo
+ *   6. Groq AI semantic item-name/spec matching over top plant Item Master candidates
  *
  * Pure & testable with injected `items`, `aliases`, `groqFn`.
  */
@@ -658,11 +834,11 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
       masterDuplicates: [],
     };
 
-    /* 1. Exact SKU */
+    /* 1. Exact SKU & Normalised SKU */
     if (base.rawSku) {
       const exactSkus = bySku.get(base.rawSku.toUpperCase()) || [];
       if (exactSkus.length) {
-        const picked = pickCanonicalMasterItem(exactSkus, base.rawUom);
+        const picked = pickCanonicalMasterItem(exactSkus, base.rawUom, base.make);
         return {
           ...base,
           match: "EXACT_SKU",
@@ -672,10 +848,9 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
           masterDuplicates: exactSkus.length > 1 ? exactSkus.filter((x) => S(x._id) !== S(picked._id)).map(describeItem) : [],
         };
       }
-      /* 2. Normalised SKU */
       const nearSkus = bySkuKey.get(skuKey(base.rawSku)) || [];
       if (nearSkus.length) {
-        const picked = pickCanonicalMasterItem(nearSkus, base.rawUom);
+        const picked = pickCanonicalMasterItem(nearSkus, base.rawUom, base.make);
         return {
           ...base,
           match: "NORMALISED_SKU",
@@ -685,15 +860,32 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
           masterDuplicates: nearSkus.length > 1 ? nearSkus.filter((x) => S(x._id) !== S(picked._id)).map(describeItem) : [],
         };
       }
+      /* 2. Catalogue number + Make match (common in panel / electrical BOMs with CAT NO column) */
+      const catHits = catalogueCandidates({ catalogueNo: base.rawSku, catalogueMake: base.make }, items)
+        .filter((it) => compatible(base, it));
+      if (catHits.length) {
+        const picked = pickCanonicalMasterItem(catHits, base.rawUom, base.make);
+        return {
+          ...base,
+          match: "CATALOGUE_NO",
+          confidence: 0.98,
+          matchReason: `Matched Catalogue No. ${picked.catalogueNo} on plant Item Master`,
+          item: describeItem(picked),
+          masterDuplicates: catHits.length > 1 ? catHits.filter((x) => S(x._id) !== S(picked._id)).map(describeItem) : [],
+          candidates: catHits.slice(0, 6).map(describeItem),
+        };
+      }
     }
 
     if (base.rawName) {
+      const strippedName = stripTrailingMake(base.rawName, base.make);
       const nk = materialNameKey(base.rawName);
+      const nkStripped = materialNameKey(strippedName);
 
-      /* 3. Exact normalised name on Plant Item Master (handles duplicates cleanly!) */
-      const exactNames = byNameKey.get(nk) || [];
+      /* 3. Exact normalised name on Plant Item Master (handles duplicates & trailing "(MAKE)" cleanly!) */
+      const exactNames = byNameKey.get(nk) || (nkStripped && nkStripped !== nk ? byNameKey.get(nkStripped) : null) || [];
       if (exactNames.length) {
-        const picked = pickCanonicalMasterItem(exactNames, base.rawUom);
+        const picked = pickCanonicalMasterItem(exactNames, base.rawUom, base.make);
         const hasDup = exactNames.length > 1;
         return {
           ...base,
@@ -709,7 +901,7 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
       }
 
       /* 4. Previously learned MaterialAlias in this plant */
-      const aliasHit = aliasByKey.get(nk);
+      const aliasHit = aliasByKey.get(nk) || (nkStripped ? aliasByKey.get(nkStripped) : null);
       if (aliasHit) {
         return {
           ...base,
@@ -720,32 +912,32 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
         };
       }
 
-      /* 5. Score lexical candidates from plant Item Master */
+      /* 5. Score lexical candidates from plant Item Master (name + specifications + catalogueMake + catalogueNo) */
       const scored = [];
       for (const it of items) {
-        const sc = lexicalScore(base.rawName, it, base.rawUom);
-        if (sc.shared >= 1 && sc.score >= 0.25 && compatible(base, it)) scored.push({ it, ...sc });
+        const sc = lexicalScore(base.rawName, it, base.rawUom, base.make, base.rawSku);
+        if (sc.shared >= 1 && sc.score >= 0.24 && compatible(base, it)) scored.push({ it, ...sc });
       }
       scored.sort((a, b) => b.score - a.score || b.shared - a.shared);
       const topCandidates = scored.slice(0, 12);
       base.candidates = topCandidates.slice(0, 6).map((x) => describeItem(x.it));
 
-      /* High-confidence deterministic name match (dimension-safe!) */
+      /* High-confidence deterministic name/spec match (dimension-safe!) */
       const top = topCandidates[0];
       const second = topCandidates[1];
-      if (top && top.dimsMatch && top.shared >= 2 && top.score >= 0.78) {
+      if (top && top.dimsMatch && top.shared >= 2 && top.score >= 0.76) {
         /* If top 2 are effectively duplicates of the same normalized name, pick canonical! */
         const sameGroup = topCandidates.filter((x) => x.score >= top.score - 0.04 && x.dimsMatch);
-        const picked = pickCanonicalMasterItem(sameGroup.map((x) => x.it), base.rawUom);
-        if (!second || top.score - second.score >= 0.12 || sameGroup.length > 1) {
+        const picked = pickCanonicalMasterItem(sameGroup.map((x) => x.it), base.rawUom, base.make);
+        if (!second || top.score - second.score >= 0.1 || sameGroup.length > 1) {
           return {
             ...base,
             match: "FUZZY_NAME",
-            confidence: r2(Math.min(0.94, top.score)),
+            confidence: r2(Math.min(0.95, top.score)),
             matchReason:
               sameGroup.length > 1
-                ? `Auto-matched item name across ${sameGroup.length} similar master items (picked ${picked.sku})`
-                : "High-confidence item name match on plant Item Master",
+                ? `Auto-matched item name/spec across ${sameGroup.length} similar master items (picked ${picked.sku})`
+                : "High-confidence item name & specification match on plant Item Master",
             item: describeItem(picked),
             masterDuplicates: sameGroup.length > 1 ? sameGroup.map((x) => x.it).filter((x) => S(x._id) !== S(picked._id)).map(describeItem) : [],
           };
@@ -757,12 +949,12 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
   });
 
   for (const r of results) {
-    r.candidates = r.candidates.filter(c => compatible(r, c));
+    r.candidates = r.candidates.filter((c) => compatible(r, c));
     if (r.item && !compatible(r, r.item)) {
       Object.assign(r, { item: null, match: "UNMATCHED", confidence: 0, matchReason: "Check rating, type and stock unit" });
     }
   }
-  /* 6. Groq AI semantic name matcher for any remaining unmatched rows (batched in a single call). */
+  /* 6. Groq AI semantic name/spec matcher for any remaining unmatched rows (batched in a single call). */
   const unresolved = results.filter((r) => !r.item && (r.rawName || r.rawSku));
   if (useAi && unresolved.length && items.length) {
     try {
@@ -771,11 +963,11 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
         const batchPayload = unresolved.slice(offset, offset + 40).map((r) => {
           let pool = r.candidates;
           if (!pool.length) {
-            /* Include prefix / substring hits across all items */
-            const qTokens = [...extractSpecTokens(r.rawName || r.rawSku).words].filter((w) => w.length >= 2);
+            /* Include prefix / substring hits across all items (including specifications, catalogueMake, catalogueNo) */
+            const qTokens = [...extractSpecTokens(`${r.rawName || ""} ${r.rawSku || ""} ${r.make || ""}`).words].filter((w) => w.length >= 2);
             pool = items
               .map((it) => {
-                const hay = `${it.sku} ${it.name}`.toUpperCase();
+                const hay = `${it.sku} ${it.name} ${it.specifications || ""} ${it.catalogueMake || ""} ${it.catalogueNo || ""}`.toUpperCase();
                 const hits = qTokens.filter((t) => hay.includes(t)).length;
                 return { it, hits };
               })
@@ -788,11 +980,15 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
             rowIndex: r.rowIndex,
             rawSku: r.rawSku,
             rawName: r.rawName,
+            make: r.make || "",
             rawUom: r.rawUom,
-            candidates: pool.filter(c => compatible(r, c)).map((c) => ({
+            candidates: pool.filter((c) => compatible(r, c)).map((c) => ({
               id: S(c._id),
               sku: c.sku,
               name: c.name,
+              specifications: c.specifications || "",
+              catalogueMake: c.catalogueMake || "",
+              catalogueNo: c.catalogueNo || "",
               uom: c.uom,
               type: c.type,
             })),
@@ -804,7 +1000,8 @@ export async function matchAgainstPlantItems(rawRows = [], { items = [], aliases
             system:
               "You are a precision ERP Item Master matching engine for an industrial manufacturing plant. " +
               "For each BOM row, match it to the exact candidate item `id` from the plant's Item Master ONLY when it represents the SAME physical material/component. " +
-              "Handle Indian engineering abbreviations (Cu = Copper, Al = Aluminium, SS304 = Stainless Steel 304, GI = Galvanized Iron, MS = Mild Steel, FP = 4P / 4 Pole, TP = 3P / 3 Pole, MCCB/MCB/ACB, CRGO, etc.), word reordering, and duplicate master entries (prefer RAW/CONSUMABLE with matching UOM). " +
+              "Use candidate `name`, `specifications`, `catalogueMake`, and `catalogueNo` together. " +
+              "Handle Indian engineering abbreviations (Cu = Copper, Al = Aluminium, SS304 = Stainless Steel 304, GI = Galvanized Iron, MS = Mild Steel, FP = 4P / 4 Pole, TP = 3P / 3 Pole, MCCB/MCB/ACB/VCB, CRGO, etc.), word reordering, and duplicate master entries (prefer RAW/CONSUMABLE with matching UOM). " +
               "CRITICAL: NEVER match items with different electrical ratings, sizes, thicknesses, or material grades (e.g. 32A != 63A, 10mm != 12mm, SS304 != SS316). If no candidate is truly the same item, return matchedItemId: null with confidence 0.",
             input: JSON.stringify({ rows: batchPayload }),
             jsonSchema: AI_MATCH_SCHEMA,
@@ -902,23 +1099,29 @@ export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode =
     ? await extractFreeFormatRowsFromPdf(buffer, filename)
     : await extractFreeFormatRowsFromWorkbook(buffer, filename, { sheets });
 
-  /* Load the active plant's Item Master (tenancy plugin automatically scopes Item to the active plant). */
-  const [items, aliases, uoms] = await Promise.all([
+  /* Load the active plant's Item Master (with specs & catalogue identity) plus reference masters for item creation. */
+  const MaterialGroupModel = mongoose.models.MaterialGroup;
+  const [items, aliases, uoms, groups, taxes] = await Promise.all([
     Item.find({ ...scope.filter, isProduct: { $ne: true }, isActive: { $ne: false }, deletedAt: null })
-      .select("sku name type isProduct uom category movingAverageCost standardCost")
+      .select("sku name type isProduct uom category specifications description catalogueNo catalogueMake materialGroup hsnSac tax movingAverageCost standardCost")
       .populate("uom", "code decimals")
       .lean(),
     MaterialAlias.find().select("key description item").lean().catch(() => []),
-    Uom.find().select("code").lean(),
+    Uom.find().select("code name decimals").sort({ code: 1 }).lean(),
+    MaterialGroupModel
+      ? MaterialGroupModel.find({ isActive: { $ne: false } }).select("code name codePrefix isActive").sort({ code: 1 }).lean().catch(() => [])
+      : Promise.resolve([]),
+    Tax.find({ isActive: { $ne: false } }).select("code name rate isActive").sort({ rate: 1 }).lean().catch(() => []),
   ]);
-  const uomByCode = new Map(uoms.map((u) => [String(u.code || "").toUpperCase(), u._id]));
+  const uomByCode = new Map(uoms.map((u) => [stockUnitKey(u.code), u._id]));
+  const ref = { uoms, groups, taxes };
 
   // Match once per specification, then restore quantities and provenance per occurrence.
-  const key = r => JSON.stringify([r.rawSku, r.rawName, r.rawUom, r.make]);
-  const unique = new Map(extracted.rows.map(r => [key(r), r]));
+  const key = (r) => JSON.stringify([r.rawSku, r.rawName, r.rawUom, r.make]);
+  const unique = new Map(extracted.rows.map((r) => [key(r), r]));
   const picks = await matchAgainstPlantItems([...unique.values()], { items, aliases });
   const byKey = new Map([...unique.keys()].map((k, i) => [k, picks[i]]));
-  const matched = extracted.rows.map(r => ({ ...byKey.get(key(r)), ...r }));
+  const matched = extracted.rows.map((r) => ({ ...byKey.get(key(r)), ...r }));
   const { lines, mergedDuplicates } = deduplicateMatchedLines(matched);
 
   const scaleFactor = qtyMode === "TOTAL" ? 1 : Math.max(1, Number(wo.quantity) || 1);
@@ -933,7 +1136,7 @@ export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode =
             components: resolvedRows.map((l) => ({
               item: l.item._id,
               quantity: l.quantity,
-              uom: l.rawUom && uomByCode.get(l.rawUom) ? uomByCode.get(l.rawUom) : l.item.uomId || undefined,
+              uom: l.rawUom && uomByCode.get(stockUnitKey(l.rawUom)) ? uomByCode.get(stockUnitKey(l.rawUom)) : l.item.uomId || undefined,
               scrapPct: l.scrapPct || 0,
             })),
           },
@@ -957,21 +1160,69 @@ export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode =
     line.freeQty = r2(Math.max(0, st.free));
     line.shortageQty = r2(Math.max(0, reqQty - Math.max(0, st.free)));
     line.resolved = true;
-    if (ex && !ex.ok && line.rawUom && line.item.uom && line.rawUom !== line.item.uom) {
+    if (ex && !ex.ok && line.rawUom && line.item.uom && stockUnitKey(line.rawUom) !== stockUnitKey(line.item.uom)) {
       line.uomWarning = `Sheet unit ${line.rawUom} differs from stock unit ${line.item.uom} — using quantity as ${line.item.uom}`;
     }
   });
 
-  for (const line of lines) {
+  const unmatchedLines = [];
+  lines.forEach((line, idx) => {
     if (!line.item?._id) {
       line.resolved = false;
       line.requiredQty = r3(line.quantity * (1 + (line.scrapPct || 0) / 100) * scaleFactor);
+      unmatchedLines.push({ idx, line });
+    }
+  });
+
+  /* Optional fast AI enrichment for unmatched items so HSN, GST, specifications & material group are accurate out of the box. */
+  const aiEnrichByIdx = new Map();
+  if (groqEnabled() && unmatchedLines.length > 0 && unmatchedLines.length <= 40) {
+    try {
+      const enrichInput = unmatchedLines.map(({ idx, line }) => ({
+        rowIndex: idx,
+        rawName: line.rawName,
+        rawSku: line.rawSku,
+        make: line.make || "",
+        rawUom: line.rawUom || "",
+        remarks: line.remarks || "",
+      }));
+      const aiEnrich = await groqRespond({
+        system:
+          "You are an Indian industrial ERP Item Master specialist. For each unmatched BOM component, return a clean ERP Item Master `name` (never put `(MAKE)` in parentheses at the end), concise technical `specifications`, valid 4-8 digit Indian GST `suggestedHsn`, `suggestedGstPct` (0, 5, 12, 18, or 28), `suggestedType` (RAW, CONSUMABLE, SPARE, SERVICE, or ASSET), and short `suggestedMaterialGroupHint` (e.g. ELECTRICAL, SWITCHGEAR, CABLES, FASTENERS, STEEL, TRANSFORMER, PANEL, CLEANROOM, CONSUMABLES).",
+        input: JSON.stringify({ items: enrichInput }),
+        jsonSchema: AI_ENRICH_NEW_ITEMS_SCHEMA,
+        temperature: 0,
+        maxTokens: 2500,
+      });
+      for (const item of aiEnrich?.data?.items || []) {
+        if (Number.isInteger(item.rowIndex)) aiEnrichByIdx.set(item.rowIndex, item);
+      }
+    } catch {
+      /* Heuristic draft defaults still cover every unmatched item cleanly. */
     }
   }
 
+  lines.forEach((line, idx) => {
+    const aiHint = aiEnrichByIdx.get(idx);
+    line.newItemDraft = buildBomNewItemDraft(
+      {
+        name: aiHint?.name || line.rawName || line.rawSku,
+        specifications: aiHint?.specifications || line.remarks || "",
+        make: line.make || "",
+        catalogueNo: line.rawSku || "",
+        uomHint: line.rawUom || "",
+        suggestedHsn: aiHint?.suggestedHsn || "",
+        suggestedGstPct: aiHint?.suggestedGstPct,
+        suggestedType: aiHint?.suggestedType || "RAW",
+        suggestedMaterialGroupHint: aiHint?.suggestedMaterialGroupHint || "",
+      },
+      ref,
+    );
+  });
+
   void actor;
   const aiMatched = lines.filter((l) => l.match === "AI_NAME_MATCH").length;
-  const nameMatched = lines.filter((l) => ["EXACT_NAME", "EXACT_NAME_DEDUPED", "FUZZY_NAME", "PLANT_ALIAS"].includes(l.match)).length;
+  const nameMatched = lines.filter((l) => ["EXACT_NAME", "EXACT_NAME_DEDUPED", "FUZZY_NAME", "PLANT_ALIAS", "CATALOGUE_NO"].includes(l.match)).length;
   const masterDups = lines.filter((l) => (l.masterDuplicates || []).length > 0).length;
 
   return {
@@ -992,6 +1243,12 @@ export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode =
     skipped: extracted.skipped || [],
     mergedDuplicates,
     lines,
+    reference: {
+      uoms: uoms.map((u) => ({ _id: u._id, code: u.code, name: u.name || u.code })),
+      groups: groups.map((g) => ({ _id: g._id, code: g.code, name: g.name, codePrefix: g.codePrefix || "RM" })),
+      taxes: taxes.map((t) => ({ _id: t._id, code: t.code, name: t.name, rate: t.rate })),
+      itemTypes: ALLOWED_NEW_ITEM_TYPES,
+    },
     summary: {
       extractedRows: extracted.rows.length,
       rows: lines.length,
@@ -1010,36 +1267,99 @@ export async function previewAiWoBom({ woId, buffer, filename, sheets, qtyMode =
  * Generates a unique raw-material SKU inside the active plant when auto-creating a genuinely
  * missing item. Always checks the plant's Item Master first so duplicates are never created.
  */
-async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, scope, index, uomByCode, actor }) {
-  const cleanName = String(rawName || "").trim();
+async function findOrCreatePlantRawItem({
+  rawName,
+  rawSku,
+  rawUom,
+  make,
+  rate,
+  newItem = null,
+  scope,
+  index,
+  docs = [],
+  uoms = [],
+  uomByCode,
+  uomsById,
+  actor,
+}) {
+  const catMake = safeCatalogueText(newItem?.catalogueMake ?? make, 100);
+  const catNo = safeCatalogueText(newItem?.catalogueNo ?? rawSku, 120);
+  const cleanName = stripTrailingMake(newItem?.name || rawName || "", catMake).slice(0, 180);
   if (!cleanName) throw badRequest("Every unmatched BOM line needs a material name.");
 
-  const existing = index.find({ rawName, rawSku, rawUom });
+  let uomDoc = null;
+  if (isId(newItem?.uom) && uomsById?.has(S(newItem.uom))) {
+    uomDoc = uomsById.get(S(newItem.uom));
+  } else {
+    const unitKey = stockUnitKey(newItem?.uomCode || rawUom);
+    const matchedId = unitKey ? uomByCode.get(unitKey) : null;
+    if (matchedId) uomDoc = uomsById?.get(S(matchedId)) || { _id: matchedId, code: unitKey };
+    else if (newItem && uoms.length) {
+      const fallbackId = resolveBomUomId(rawUom, uoms);
+      uomDoc = uomsById?.get(fallbackId) || uoms[0];
+    }
+  }
+  if (!uomDoc?._id) throw badRequest("Check the stock unit for " + cleanName + " before creating it.");
+  const uomCode = String(uomDoc.code || stockUnitKey(rawUom) || "NOS").toUpperCase();
+
+  /* 1. Reuse existing plant item by exact name/SKU or Catalogue No. + Make so we never duplicate. */
+  const existing = index.find({ rawName: cleanName, rawSku: catNo || rawSku, rawUom: uomCode, make: catMake });
   if (existing) return { item: existing, created: false };
-  /* 2. Build clean unique SKU. */
-  const baseCode = (rawSku || cleanName)
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 18) || "MAT";
-  let candidateSku = rawSku && /^[A-Z0-9][A-Z0-9\-_./]{2,28}$/i.test(rawSku) ? rawSku.toUpperCase() : `RM-${baseCode}`;
-  let suffix = 1;
-  while (await Item.exists({ sku: candidateSku })) {
-    suffix += 1;
-    candidateSku = `RM-${baseCode.slice(0, 14)}-${suffix}`;
+  if (catNo) {
+    const catHits = catalogueCandidates({ catalogueNo: catNo, catalogueMake: catMake }, docs);
+    if (catHits.length === 1) return { item: catHits[0], created: false };
   }
 
-  const uomId = uomByCode.get(stockUnitKey(rawUom));
-  if (!uomId) throw badRequest("Check the stock unit for " + cleanName + " before creating it.");
+  /* 2. Build official MaterialGroup SKU via atomic nextItemCode when group is supplied, else unique RM- code. */
+  let candidateSku = "";
+  const groupId = isId(newItem?.materialGroup) ? S(newItem.materialGroup) : "";
+  if (groupId && mongoose.models.MaterialGroup) {
+    try {
+      candidateSku = await nextItemCode(groupId);
+    } catch {
+      candidateSku = "";
+    }
+  }
+  if (!candidateSku) {
+    const baseCode = (catNo || cleanName)
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 18) || "MAT";
+    candidateSku = catNo && /^[A-Z0-9][A-Z0-9\-_./]{2,28}$/i.test(catNo) ? catNo.toUpperCase() : `RM-${baseCode}`;
+    let suffix = 1;
+    while (await Item.exists({ sku: candidateSku })) {
+      suffix += 1;
+      candidateSku = `RM-${baseCode.slice(0, 14)}-${suffix}`;
+    }
+  }
+
+  const specifications = cleanText(newItem?.specifications || newItem?.specification || "").slice(0, 500);
+  const typeRaw = cleanText(newItem?.type || "RAW").toUpperCase();
+  const type = ALLOWED_NEW_ITEM_TYPES.includes(typeRaw) ? typeRaw : "RAW";
+  const hsnSac = cleanHsn(newItem?.hsnSac);
+  const taxId = isId(newItem?.tax) ? oid(newItem.tax) : undefined;
+  const descParts = [
+    specifications,
+    catMake ? `Make: ${catMake}` : "",
+    catNo ? `Cat. no.: ${catNo}` : "",
+  ].filter(Boolean);
 
   const createdItem = await insertMaterial(Item, scope.owner, {
     sku: candidateSku,
-    name: cleanName.slice(0, 180),
-    type: "RAW",
+    name: cleanName,
+    type,
     isProduct: false,
-    uom: uomId,
+    uom: uomDoc._id,
+    ...(specifications ? { specifications } : {}),
+    ...(descParts.length ? { description: descParts.join(" · ").slice(0, 600) } : {}),
+    ...(catMake ? { catalogueMake: catMake } : {}),
+    ...(catNo ? { catalogueNo: catNo } : {}),
+    ...(groupId ? { materialGroup: oid(groupId) } : {}),
+    ...(hsnSac ? { hsnSac } : {}),
+    ...(taxId ? { tax: taxId } : {}),
     standardCost: Number.isFinite(Number(rate)) && Number(rate) >= 0 ? Number(rate) : 0,
-    notes: "Created automatically from Work Order AI BOM upload after verifying plant Item Master.",
+    notes: "Created from Work Order AI BOM import after verifying plant Item Master.",
     createdBy: actor?._id,
   });
 
@@ -1050,11 +1370,14 @@ async function findOrCreatePlantRawItem({ rawName, rawSku, rawUom, rate, scope, 
     entityId: createdItem._id,
     entityNumber: createdItem.sku,
     actor,
-    message: `Created raw material ${createdItem.sku} (${createdItem.name}) from Work Order AI BOM upload`,
+    message: `Created ${type} item ${createdItem.sku} (${createdItem.name}) from Work Order AI BOM upload`,
   }).catch(() => {});
 
-  index.add({ ...createdItem.toObject(), uom: { code: rawUom } });
-  return { item: createdItem.toObject(), created: true };
+  const plain = createdItem.toObject ? createdItem.toObject() : createdItem;
+  const indexed = { ...plain, uom: { _id: uomDoc._id, code: uomCode } };
+  index.add(indexed);
+  docs.push(indexed);
+  return { item: plain, created: true };
 }
 
 /**
@@ -1081,37 +1404,65 @@ export async function attachAiWoBom({
     throw badRequest("No BOM components were provided to attach.");
   }
 
-  const uoms = await Uom.find().select("code").lean();
-  const uomByCode = new Map(uoms.map((u) => [String(u.code || "").toUpperCase(), u._id]));
+  const uoms = await Uom.find().select("code name").lean();
+  const uomByCode = new Map(uoms.map((u) => [stockUnitKey(u.code), u._id]));
+  const uomsById = new Map(uoms.map((u) => [S(u._id), u]));
   const scope = await materialScope(wo.plant);
   if (wo.salesOrder && wo.salesOrderLine) {
     const order = await mongoose.model("SalesOrder").findById(wo.salesOrder).select("lines._id lines.panel.title lines.description").lean();
-    const line = order?.lines.find(l => S(l._id) === S(wo.salesOrderLine));
+    const line = order?.lines.find((l) => S(l._id) === S(wo.salesOrderLine));
     if (line?.panel?.title) {
       const warning = panelWarning(line, wo.item);
       if (warning) throw conflict(warning);
     }
   }
-  const missing = components.some(row => !isId(row.item));
-  if (missing && !autoCreateMissing) throw badRequest("Resolve every unmatched row before attaching.");
-  if (missing && !actor?.permissionSet?.has("inventory.create")) throw badRequest("Inventory create permission required.");
-  const docs = await Item.find({ ...scope.filter, ...(missing ? {} : { _id: { $in: components.map(r => r.item) } }) })
-    .select("sku name type uom isProduct isActive deletedAt").populate("uom", "code").lean();
-  const byId = new Map(docs.map(i => [S(i._id), i]));
+  const hasPerm = (perm) => Boolean(actor?.permissionSet?.has?.(perm) || actor?.permissions?.includes?.(perm));
+  const canCreateItems = hasPerm("inventory.create") || hasPerm("production.create") || hasPerm("design.create");
+  const missing = components.some((row) => !isId(row.item));
+  const wantsCreate = autoCreateMissing || components.some((row) => !isId(row.item) && row.createNew === true);
+  if (missing && !wantsCreate) throw badRequest("Resolve every unmatched row before attaching.");
+  if (missing && !canCreateItems) throw badRequest("Item Master create permission required.");
+  const docs = await Item.find({ ...scope.filter, ...(missing ? {} : { _id: { $in: components.map((r) => r.item) } }) })
+    .select("sku name type uom specifications description catalogueMake catalogueNo isProduct isActive deletedAt")
+    .populate("uom", "code")
+    .lean();
+  const knownItems = [...docs];
+  const byId = new Map(docs.map((i) => [S(i._id), i]));
   const index = materialIndex(docs);
   for (const row of components) {
     const qty = Number(row.requiredQty ?? row.quantity);
     if (!Number.isFinite(qty) || r3(qty) <= 0) throw badRequest("Every BOM quantity must be positive.");
-    if (row.item && !compatible(row, byId.get(S(row.item)))) throw conflict("Review material, rating and stock unit for " + row.rawName);
+    if (row.item) {
+      const matchedDoc = byId.get(S(row.item));
+      if (row.manualPick) {
+        if (!matchedDoc || matchedDoc.isProduct || matchedDoc.isActive === false || matchedDoc.deletedAt) {
+          throw conflict("Selected item is not an active material on this plant's Item Master for " + (row.rawName || row.rawSku || row.item));
+        }
+      } else if (!compatible(row, matchedDoc)) {
+        throw conflict("Review material, rating and stock unit for " + row.rawName);
+      }
+    }
     if (!row.item) {
-      if (!row.rawName?.trim() || !uomByCode.has(stockUnitKey(row.rawUom))) throw badRequest("Check missing item name and unit.");
-      index.find(row);
+      const candidateName = stripTrailingMake(row.newItem?.name || row.rawName || row.name, row.newItem?.catalogueMake || row.make);
+      const hasExplicitUom = isId(row.newItem?.uom) && uomsById.has(S(row.newItem.uom));
+      const unitKey = stockUnitKey(row.newItem?.uomCode || row.rawUom || row.uom);
+      const hasMappedUom = Boolean(unitKey && uomByCode.has(unitKey));
+      const hasFallbackUom = Boolean(row.newItem && uoms.length);
+      if (!candidateName || (!hasExplicitUom && !hasMappedUom && !hasFallbackUom)) {
+        throw badRequest("Check missing item name and unit.");
+      }
+      const resolvedCode = hasExplicitUom
+        ? String(uomsById.get(S(row.newItem.uom))?.code || "").toUpperCase()
+        : hasMappedUom
+          ? unitKey
+          : String((uomsById.get(resolveBomUomId(row.rawUom, uoms)) || uoms[0])?.code || "").toUpperCase();
+      index.find({ rawName: candidateName, rawSku: row.newItem?.catalogueNo || row.rawSku, rawUom: resolvedCode, make: row.newItem?.catalogueMake || row.make });
     }
   }
 
   /* Resolve rows, optionally creating genuinely missing raw materials (duplicate-checked), and merge duplicate item IDs. */
   // Do not create stock items when the proposed change would strand issued stock.
-  checkChange(wo.components || [], components.filter(r => r.item).map(r => ({
+  checkChange(wo.components || [], components.filter((r) => r.item).map((r) => ({
     item: r.item, requiredQty: r3(r.requiredQty ?? r.quantity),
   })));
   const merged = new Map();
@@ -1122,14 +1473,19 @@ export async function attachAiWoBom({
     const qty = Number(row.requiredQty ?? row.quantity);
     let itemId = isId(row.item) ? S(row.item) : null;
     if (!itemId) {
-
       const res = await findOrCreatePlantRawItem({
         rawName: row.rawName || row.name,
         rawSku: row.rawSku || row.sku,
         rawUom: row.rawUom || row.uom,
+        make: row.make,
         rate: row.rate,
-        scope, index,
+        newItem: row.newItem || null,
+        scope,
+        index,
+        docs: knownItems,
+        uoms,
         uomByCode,
+        uomsById,
         actor,
       });
       itemId = S(res.item._id);
@@ -1203,12 +1559,7 @@ export async function attachAiWoBom({
   /* Create or reuse a real Bom document so BOM register, WO, and OrderPackage stay 100% synced. */
   const productId = wo.item?._id || wo.item;
   const woQty = Math.max(1, Number(wo.quantity) || 1);
-  const canApproveBom = Boolean(
-    actor?.permissionSet?.has?.("production.approve") ||
-    actor?.permissionSet?.has?.("design.approve") ||
-    actor?.permissions?.includes?.("production.approve") ||
-    actor?.permissions?.includes?.("design.approve"),
-  );
+  const canApproveBom = hasPerm("production.approve") || hasPerm("design.approve");
   const now = new Date();
   let linkedBom = null;
 
@@ -1266,11 +1617,12 @@ export async function attachAiWoBom({
     }
   }
 
-  /* Update WorkOrder with the new components + linked BOM. */
+  /* Update WorkOrder with the new components + linked BOM and auto-advance engineering readiness. */
   wo.components = nextWoComponents;
   wo.bomCustomised = true;
   wo.bomAttachedAt = now;
   wo.bomAttachedBy = actor?._id;
+  wo.pendingBom = undefined;
   if (linkedBom) {
     wo.bom = linkedBom._id;
     wo.bomVersion = linkedBom.version;
@@ -1282,7 +1634,27 @@ export async function attachAiWoBom({
     wo.bomApprovedAt = now;
     wo.bomApprovedBy = actor?._id;
   }
-  if (wo.engineeringStatus === "PENDING") wo.engineeringStatus = "IN_PROGRESS";
+  const bomReady = Boolean(wo.bomApprovedAt || linkedBom?.status === "APPROVED");
+  const designReady = wo.designApprovalRequired === false || Boolean(wo.designApprovedAt && wo.designRevision);
+  if (bomReady && designReady) {
+    wo.engineeringStatus = "READY";
+    if (["ORDER_RECEIVED", "ENGINEERING"].includes(wo.productionStage)) {
+      const fromStage = wo.productionStage;
+      wo.productionStage = "READY_FOR_PRODUCTION";
+      wo.stageHistory = [
+        ...(wo.stageHistory || []),
+        {
+          from: fromStage,
+          to: "READY_FOR_PRODUCTION",
+          at: now,
+          by: actor?._id,
+          note: `BOM attached (${linkedBom ? `${linkedBom.number || linkedBom.code} v${linkedBom.version}` : `${nextWoComponents.length} items`}) — engineering complete`,
+        },
+      ];
+    }
+  } else if (wo.engineeringStatus === "PENDING") {
+    wo.engineeringStatus = "IN_PROGRESS";
+  }
   await wo.save();
 
   /* Auto-sync OrderPackage so Order Package & Order Folder immediately reflect this WO BOM! */
@@ -1332,6 +1704,8 @@ export async function attachAiWoBom({
       number: wo.number,
       components: nextWoComponents.length,
       bomApproved: Boolean(wo.bomApprovedAt),
+      engineeringStatus: wo.engineeringStatus,
+      productionStage: wo.productionStage,
     },
     bom: linkedBom
       ? {
@@ -1353,6 +1727,10 @@ export default {
   extractFreeFormatRowsFromWorkbook,
   matchAgainstPlantItems,
   deduplicateMatchedLines,
+  buildBomNewItemDraft,
+  resolveBomUomId,
+  resolveBomMaterialGroupId,
+  resolveBomTaxId,
   previewAiWoBom,
   attachAiWoBom,
 };

@@ -106,7 +106,7 @@ export async function workOrderSteps(id) {
   add({ key: 'issue', label: 'Material issued to the floor', owner: 'Store',
     state: (comps.length && !owed) || (!comps.length && past('IN_PRODUCTION')) ? 'done' : issuedAny ? 'partial' : 'waiting',
     detail: comps.length ? `${comps.length - owed} of ${comps.length} lines issued in full` : 'No BOM yet.',
-    action: { label: 'Issue material', to: woPage } });
+    action: { label: 'Store issue', to: `${engPage}/material` } });
   /* 10 — production starts. */
   add({ key: 'start', label: 'Production started', owner: 'Production floor',
     state: wo.actualStart || past('IN_PRODUCTION') ? 'done' : 'waiting', at: wo.actualStart || firstTo('IN_PRODUCTION')?.at || null, by: who(firstTo('IN_PRODUCTION')?.by),

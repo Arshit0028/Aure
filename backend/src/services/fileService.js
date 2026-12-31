@@ -16,6 +16,9 @@ const ALLOWED_MIME = [
   "image/jpeg",
   "image/webp",
   "image/gif",
+  "image/bmp",
+  "image/tiff",
+  "image/svg+xml",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.ms-excel",
   "text/csv",
@@ -23,10 +26,37 @@ const ALLOWED_MIME = [
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/octet-stream",
+  "application/zip",
+  "application/x-zip-compressed",
   "image/vnd.dwg",
+  "image/x-dwg",
+  "application/dwg",
+  "application/x-dwg",
+  "application/acad",
+  "application/x-acad",
+  "application/x-autocad",
+  "application/autocad_dwg",
+  "drawing/dwg",
   "application/dxf",
+  "application/x-dxf",
   "image/vnd.dxf",
+  "image/x-dxf",
+  "drawing/dxf",
+  "application/step",
+  "model/step",
+  "application/stp",
+  "application/iges",
+  "model/iges",
 ];
+const ALLOWED_EXT = new Set([
+  "pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "svg",
+  "xlsx", "xls", "csv", "txt", "doc", "docx",
+  "dwg", "dxf", "step", "stp", "igs", "iges", "sldprt", "sldasm", "zip",
+]);
+const CAD_RAW_EXT = new Set([
+  "dwg", "dxf", "step", "stp", "igs", "iges", "sldprt", "sldasm", "pdf", "zip", "svg", "tif", "tiff", "bmp",
+]);
+const RASTER_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 export const MAX_BYTES = 25 * 1024 * 1024;
 
 if (isCloudinaryConfigured()) {
@@ -50,13 +80,21 @@ export function validateFile(file) {
     throw badRequest(
       `File is larger than the ${MAX_BYTES / 1024 / 1024}MB limit`,
     );
-  if (!ALLOWED_MIME.includes(file.mimetype))
-    throw badRequest(`File type ${file.mimetype} is not accepted`);
+  const cleanMime = String(file.mimetype || "").trim().toLowerCase().split(";")[0].trim();
+  const ext = path.extname(String(file.originalname || "")).replace(/^\./, "").toLowerCase();
+  const mimeAllowed = Boolean(cleanMime) && ALLOWED_MIME.includes(cleanMime);
+  /* Browsers on Windows/macOS often emit empty, generic, or vendor-specific MIME strings for CAD/drawing files (.dwg/.dxf/.step/.stp/.igs). */
+  const extAllowed = ALLOWED_EXT.has(ext) && (!cleanMime || cleanMime === "application/octet-stream" || CAD_RAW_EXT.has(ext));
+  if (!mimeAllowed && !extAllowed)
+    throw badRequest(`File type ${file.mimetype || ext || "unknown"} is not accepted`);
 }
 
-function resourceTypeFor(mimetype) {
-  if (mimetype.startsWith("image/")) return "image";
-  if (mimetype.startsWith("video/")) return "video";
+export function resourceTypeFor(mimetype = "", filename = "") {
+  const cleanMime = String(mimetype || "").trim().toLowerCase().split(";")[0].trim();
+  const ext = path.extname(String(filename || "")).replace(/^\./, "").toLowerCase();
+  if (CAD_RAW_EXT.has(ext)) return "raw";
+  if (RASTER_IMAGE_MIME.has(cleanMime)) return "image";
+  if (cleanMime.startsWith("video/")) return "video";
   return "raw";
 }
 
@@ -242,7 +280,7 @@ export function buildCloudinaryPublicId(originalName, mimetype) {
     .replace(/^_+|_+$/g, "")
     .slice(0, 48) || "file";
   const suffix = crypto.randomBytes(4).toString("hex");
-  const resourceType = resourceTypeFor(mimetype || "application/octet-stream");
+  const resourceType = resourceTypeFor(mimetype || "application/octet-stream", originalName);
   /*
    * Cloudinary raw uploads via upload_stream ignore use_filename and strip extensions unless
    * public_id explicitly carries the extension — which caused PDFs to be stored extensionless
@@ -253,7 +291,7 @@ export function buildCloudinaryPublicId(originalName, mimetype) {
 }
 
 async function uploadToCloudinary(file, folder) {
-  const resourceType = resourceTypeFor(file.mimetype);
+  const resourceType = resourceTypeFor(file.mimetype, file.originalname);
   const publicId = buildCloudinaryPublicId(file.originalname, file.mimetype);
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -280,7 +318,7 @@ async function uploadLocal(file, folder) {
   return {
     public_id: `${folder}/${id}`,
     secure_url: `/files/local/${folder}/${filename}`,
-    resource_type: resourceTypeFor(file.mimetype),
+    resource_type: resourceTypeFor(file.mimetype, file.originalname),
     format: ext.replace(".", ""),
     bytes: file.size,
   };

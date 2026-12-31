@@ -364,7 +364,16 @@ export function materialNameKey(value) {
 }
 export function stockUnitKey(value) {
   const u = String(value || '').trim().toUpperCase().replace(/\.$/, '');
-  return ({ KGS:'KG', KILOGRAM:'KG', KILOGRAMS:'KG', LITRE:'LTR', LITRES:'LTR', LITER:'LTR', LITERS:'LTR', LTRS:'LTR', GRAM:'G', GRAMS:'G', PCK:'PKT', PACKET:'PKT', NUMBER:'NOS', NUMBERS:'NOS', NO:'NOS', METRE:'MTR', METRES:'MTR' })[u] || u;
+  return ({
+    KGS: 'KG', KILO: 'KG', KILOS: 'KG', KILOGRAM: 'KG', KILOGRAMS: 'KG',
+    LITRE: 'LTR', LITRES: 'LTR', LITER: 'LTR', LITERS: 'LTR', LTRS: 'LTR', L: 'LTR',
+    GRAM: 'G', GRAMS: 'G',
+    PCK: 'PKT', PKTS: 'PKT', PACK: 'PKT', PACKET: 'PKT', PACKETS: 'PKT',
+    NUMBER: 'NOS', NUMBERS: 'NOS', NO: 'NOS', PC: 'NOS', PCS: 'NOS', PIECE: 'NOS', PIECES: 'NOS', EA: 'NOS', EACH: 'NOS', UNIT: 'NOS', UNITS: 'NOS',
+    M: 'MTR', MTRS: 'MTR', METRE: 'MTR', METRES: 'MTR', METER: 'MTR', METERS: 'MTR', RMT: 'MTR',
+    SETS: 'SET', PAIRS: 'PAIR', ROLLS: 'ROLL', BOXES: 'BOX', BAGS: 'BAG', SHEETS: 'SHEET',
+    TON: 'MT', TONS: 'MT', TONNE: 'MT', TONNES: 'MT',
+  })[u] || u;
 }
 export function exactMaterialCandidates(items, name, unit) {
   const k = materialNameKey(name);
