@@ -233,11 +233,12 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
         if (!ml || ml.status === 'CANCELLED') throw badRequest(`A line of ${mr.number} is not open.`);
         if (S(ml.item) !== S(l.item)) throw badRequest(`${mr.number}: that requisition line is for a different item.`);
         const open = r3(Number(ml.quantity || 0) - Number(ml.orderedQty || 0));
+        if (!(open > 0)) throw conflict(`${mr.number}: nothing left open on that line — it has already been ordered.`, { code: 'OVER_ORDER' });
         const qty = r3(a.quantity);
-        if (qty > open) throw conflict(`${mr.number}: ${qty} asked, ${open} still open on that line.`, { code: 'OVER_ORDER' });
+        const overQty = qty > open + 1e-9 ? r3(qty - open) : 0;
         return { materialRequest: mr._id, materialRequestNumber: mr.number, materialRequestLine: ml._id, quantity: qty, releasedQty: 0,
           ...(origin ? { projectPoint: ml.projectPoint, projectPointCode: ml.projectPointCode } : {}),
-          _ml: ml, _mr: mr };
+          _ml: ml, _mr: mr, _open: open, _overQty: overQty };
       });
       const quantity = allocations.length ? r3(allocations.reduce((t, a) => t + a.quantity, 0)) : r3(l.quantity);
       if (!(quantity > 0)) throw badRequest('Every line needs a quantity above zero.');
@@ -295,7 +296,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       paymentTermDays: days,
       ...(payText ? { paymentTerms: payText } : {}),
       ...(deliveryText ? { deliveryTerms: deliveryText } : {}),
-      lines: tax.lines.map(({ taxOverride, ...l }) => ({ ...l, allocations: (l.allocations || []).map(({ _ml, _mr, ...a }) => a) })), // eslint-disable-line no-unused-vars
+      lines: tax.lines.map(({ taxOverride, ...l }) => ({ ...l, allocations: (l.allocations || []).map(({ _ml, _mr, _open, _overQty, ...a }) => a) })), // eslint-disable-line no-unused-vars
       subTotal: tax.subTotal, discountTotal: tax.discountTotal, taxTotal: tax.taxTotal, roundOff: tax.roundOff, grandTotal: tax.grandTotal, freight: freightAmt,
       supplyType: tax.supplyType, supplierStateCode: tax.supplierStateCode, deliveryStateCode: tax.deliveryStateCode,
       cgstTotal: tax.cgstTotal, sgstTotal: tax.sgstTotal, igstTotal: tax.igstTotal,
@@ -311,16 +312,24 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     if (dryRun) return previewOf(doc, built, sup, { manualReasonNeeded: anyManual && String(manualReason || '').trim().length < 5 });
     const [po] = await M('PurchaseOrder').create([doc], { session });
 
-    /* Claim each allocation on its requisition line: only if it is still open. */
+    /* Claim each allocation on its requisition line: atomic optimistic guard prevents concurrent
+       double-ordering while allowing the purchaser to increase PO quantity above the PR open qty. */
+    const increasedAllocations = [];
     for (const b of built) {
       for (const a of b.allocations) {
-        const maxBefore = r3(Number(a._ml.quantity || 0) - a.quantity);
+        const seenOrdered = r3(Number(a._ml.orderedQty || 0));
+        const maxBefore = a.quantity > a._open + 1e-9
+          ? seenOrdered
+          : r3(Number(a._ml.quantity || 0) - a.quantity);
         const res = await M('MaterialRequest').updateOne(
           { _id: a.materialRequest, status: 'APPROVED' },
           { $inc: { 'lines.$[l].orderedQty': a.quantity } },
-          { session, arrayFilters: [{ 'l._id': a.materialRequestLine, 'l.orderedQty': { $lte: maxBefore + 1e-9 } }] },
+          { session, arrayFilters: [{ 'l._id': a.materialRequestLine, 'l.status': { $ne: 'CANCELLED' }, 'l.orderedQty': { $lte: maxBefore + 1e-9 } }] },
         );
         if (res.modifiedCount !== 1) throw conflict(`${a.materialRequestNumber} was ordered by someone else a moment ago — reload.`, { code: 'OVER_ORDER' });
+        if (a._overQty > 0) {
+          increasedAllocations.push(`${a.materialRequestNumber} (${b.description || 'item'}: requested open ${a._open} → ordered ${a.quantity}, +${a._overQty})`);
+        }
       }
     }
     for (const mrId of mrIds) await refreshRequisition(mrId, { addPo: po._id, session });
@@ -330,6 +339,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     await recordAudit({
       action: 'CREATE', module: 'purchase', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor,
       message: `${service ? `Service PO (${doc.manualReason})${serviceFor.label ? ` for ${serviceFor.label}` : ''}${terms ? `, terms ${terms.code} v${terms.version}` : ', no Service PO terms set up'}` : po.manual ? `Manual PO (${doc.manualReason})` : `Against ${mrs.map((m) => m.number).join(', ')}`} — ${po.lines.length} line(s), ${tax.supplyType === 'INTRA' ? 'CGST+SGST' : tax.supplyType === 'INTER' ? 'IGST' : 'GST'} ${tax.taxTotal}, total ${tax.grandTotal}`
+        + (increasedAllocations.length ? `. Qty increased above PR: ${increasedAllocations.join('; ')}` : '')
         + (overrides.length ? `. Tax overridden: ${overrides.map((o) => `${o.hsnSac || ''} ${o.itemTaxRate ?? '—'}% → ${o.taxRate}% (${o.taxOverrideReason})`).join('; ')}` : ''),
     }, session);
     return po.toObject();
@@ -340,8 +350,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
 
 /**
  * What the Review & Confirm screen shows (round 111): the order as it would be created — supplier and
- * its terms, every line with item code, description, unit, quantity (and the most that may be
- * ordered against its requisition lines), rate, discount, GST and amounts — plus the totals.
+ * its terms, every line with item code, description, unit, quantity (with the requisition's open
+ * quantity shown as reference; buyers may increase above requested), rate, discount, GST and amounts — plus the totals.
  */
 async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
   const itemIds = doc.lines.map((l) => oid(l.item));
@@ -356,11 +366,13 @@ async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
   const lines = doc.lines.map((l, i) => {
     const it = itemOf.get(S(l.item)) || {};
     const b = built[i] || {};
-    const maxQty = (b.allocations || []).length ? r3(b.allocations.reduce((t, a) => t + r3(Number(a._ml.quantity || 0) - Number(a._ml.orderedQty || 0)), 0)) : null;
+    const requestedOpen = (b.allocations || []).length
+      ? r3(b.allocations.reduce((t, a) => t + Math.max(0, r3(Number(a._ml.quantity || 0) - Number(a._ml.orderedQty || 0))), 0))
+      : null;
     return {
       item: l.item, sku: it.sku || null, name: it.name || null, description: l.description || it.name || null, lotHeading: l.lotHeading,
       uom: l.uom || null, uomCode: (l.uom && uomOf.get(S(l.uom))) || null,
-      quantity: l.quantity, maxQuantity: maxQty, rate: l.rate, discountPct: l.discountPct,
+      quantity: l.quantity, requestedOpen, maxQuantity: null, rate: l.rate, discountPct: l.discountPct,
       taxRate: l.taxRate, hsnSac: l.hsnSac || null, taxSource: l.taxSource, taxOverrideReason: l.taxOverrideReason || null,
       taxableValue: l.taxableValue, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, taxAmount: l.taxAmount, lineTotal: l.lineTotal,
       allocations: (l.allocations || []).map((a) => ({ materialRequest: a.materialRequest, materialRequestNumber: a.materialRequestNumber, materialRequestLine: a.materialRequestLine, projectPointCode: a.projectPointCode, quantity: a.quantity })),
@@ -502,7 +514,8 @@ export async function reclaimLineFromRequisitions(po, line, qty, session) {
     if (!(take > 0)) continue;
     const mr = await M('MaterialRequest').findById(a.materialRequest).select('number lines').session(session || null).lean();
     const ml = (mr?.lines || []).find((x) => S(x._id) === S(a.materialRequestLine));
-    const maxBefore = r3(Number(ml?.quantity || 0) - take);
+    const cap = Math.max(Number(ml?.quantity || 0), Number(a.quantity || 0));
+    const maxBefore = r3(cap - take);
     const res = await M('MaterialRequest').updateOne({ _id: a.materialRequest }, { $inc: { 'lines.$[l].orderedQty': take } },
       { session, arrayFilters: [{ 'l._id': a.materialRequestLine, 'l.orderedQty': { $lte: maxBefore + 1e-9 } }] });
     if (res.modifiedCount !== 1) throw conflict(`${mr?.number || 'The requisition'} has since been ordered elsewhere — the cancelled quantity cannot be re-opened on this PO.`);

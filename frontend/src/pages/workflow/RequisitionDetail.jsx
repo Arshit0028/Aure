@@ -86,6 +86,7 @@ export default function RequisitionDetail() {
     expectedDate: "",
     remarks: "",
   });
+  const [poQty, setPoQty] = useState({}); // { [lineId]: qtyString } — defaults to openQty(l), editable up or down
   /* Round 111: ticked lines; the supplier assignment; the order under review. */
   const [sel, setSel] = useState(() => new Set());
   const [assignOpen, setAssignOpen] = useState(false);
@@ -244,6 +245,9 @@ export default function RequisitionDetail() {
   /* Order: the ticked open items approved for the chosen supplier. */
   const poLines = poForm.supplier ? tickedOpen.filter((l) => coveredBy(l, [poForm.supplier])) : [];
   const poLeftOut = poForm.supplier ? tickedOpen.filter((l) => !coveredBy(l, [poForm.supplier])) : [];
+  const poQtyStr = (l) => (Object.hasOwn(poQty, String(l._id)) ? poQty[String(l._id)] : String(openQty(l)));
+  const poQtyVal = (l) => Math.round((Number(poQtyStr(l)) || 0) * 1000) / 1000;
+  const poQtyInvalid = poLines.some((l) => !(poQtyVal(l) > 0));
 
   const raiseRfq = () =>
     run(
@@ -266,7 +270,7 @@ export default function RequisitionDetail() {
     run(
       () => previewPurchaseOrder(id, {
         supplier: poForm.supplier,
-        lines: poLines.map((l) => ({ requisitionLine: l._id, quantity: openQty(l) })),
+        lines: poLines.map((l) => ({ requisitionLine: l._id, quantity: poQtyVal(l) })),
       }),
       ({ data }) => {
         setReviewErr(null);
@@ -289,7 +293,7 @@ export default function RequisitionDetail() {
         ...edited.header,
         requestKey: poKey.current,
       });
-      setReview(null); setPoOpen(false); setSel(new Set());
+      setReview(null); setPoOpen(false); setPoQty({}); setSel(new Set());
       if (submit) {
         try {
           const result=await post(`/workflow/purchase-orders/${data._id}/submit`, {}, {silent:true});
@@ -524,6 +528,11 @@ export default function RequisitionDetail() {
                       </td>
                       <td className="right cell-num">
                         {fmtNum(l.orderedQty || 0)}
+                        {Number(l.orderedQty || 0) > Number(l.quantity || 0) + 1e-9 && (
+                          <div className="cr-small por-over">
+                            +{fmtNum(Math.round((Number(l.orderedQty) - Number(l.quantity)) * 1000) / 1000)} extra
+                          </div>
+                        )}
                       </td>
                       <td className="right cell-num">
                         {l.status === "CANCELLED" ? <span className="muted">—</span> : <>{fmtNum(openQty(l))} {l.uom?.code || ""}</>}
@@ -925,16 +934,16 @@ export default function RequisitionDetail() {
       {/* ---------------------------- Purchase order ---------------------------- */}
       <Modal
         open={poOpen}
-        onClose={() => setPoOpen(false)}
+        onClose={() => { setPoOpen(false); setPoQty({}); }}
         title={mr.nationalProject ? `Raise a ${poKindLabel} (${mr.projectNumber})` : "Raise a purchase order"}
         footer={
           <>
-            <button className="btn" onClick={() => setPoOpen(false)}>
+            <button className="btn" onClick={() => { setPoOpen(false); setPoQty({}); }}>
               Cancel
             </button>
             <button
               className="btn btn-signal"
-              disabled={busy || mixedTickedPo || !poForm.supplier || !poLines.length}
+              disabled={busy || mixedTickedPo || !poForm.supplier || !poLines.length || poQtyInvalid}
               onClick={reviewPo}
             >
               Enter rates & review GST — {poLines.length} item{poLines.length === 1 ? "" : "s"}
@@ -958,7 +967,7 @@ export default function RequisitionDetail() {
         <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
           {mr.nationalProject
             ? <>This raises a <b>{poKindLabel}</b> linked directly to National project <b>{mr.projectNumber}</b> with per-BOQ-line cost tracking. Completed receipts and vendor bills automatically flow into Project Expenses &amp; Profit.</>
-            : <>An order for the ticked items approved for the supplier, each at what is still open on it, at the last purchase rate. You review and correct it before it is created. If you have run an enquiry, award it from the comparison sheet instead — that carries the quoted rates and the reason for the choice onto the order.</>}
+            : <>Starts from each item’s open requisition quantity at the last purchase rate — you can adjust or increase order quantities here or on the review step before creating the draft PO. If you have run an enquiry, award it from the comparison sheet instead to carry quoted rates and selection reason.</>}
         </div>
         <Field label="Supplier" hint="Suppliers approved for at least one ticked item">
           <Select
@@ -983,13 +992,45 @@ export default function RequisitionDetail() {
         )}
         {poForm.supplier && (
           <ul className="pr-assign-list" aria-label="Items on this order">
-            {poLines.map((l) => (
-              <li key={l._id}><span><b className="mono">{label(l)}</b> {l.item?.name || l.description}{l.projectPointCode ? ` · BOQ ${l.projectPointCode}` : ""}</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
-            ))}
+            {poLines.map((l) => {
+              const lid = String(l._id);
+              const open = openQty(l);
+              const valStr = poQtyStr(l);
+              const qtyNum = poQtyVal(l);
+              const bad = !(qtyNum > 0);
+              const extra = qtyNum > open + 1e-9 ? Math.round((qtyNum - open) * 1000) / 1000 : 0;
+              return (
+                <li key={lid}>
+                  <div>
+                    <b className="mono">{label(l)}</b> {l.item?.name || l.description}{l.projectPointCode ? ` · BOQ ${l.projectPointCode}` : ""}
+                    <div className="cr-small muted">
+                      PR open {fmtNum(open)} {l.uom?.code || ""}
+                      {extra > 0 && <span className="por-over"> · +{fmtNum(extra)} above PR</span>}
+                    </div>
+                  </div>
+                  <span className="pr-qty-edit">
+                    <input
+                      className={`input${bad ? " is-invalid" : ""}`}
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      aria-label={`Order quantity for ${label(l)}`}
+                      value={valStr}
+                      onChange={(e) => setPoQty((q) => ({ ...q, [lid]: e.target.value }))}
+                    />
+                    <span className="muted cr-small">{l.uom?.code || ""}</span>
+                  </span>
+                </li>
+              );
+            })}
             {poLeftOut.map((l) => (
               <li key={l._id} className="muted"><span><b className="mono">{label(l)}</b> not approved for this supplier — left out</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
             ))}
           </ul>
+        )}
+        {poForm.supplier && poQtyInvalid && (
+          <p className="por-err" role="alert" style={{ marginTop: 8 }}>Enter an order quantity above zero for every selected item.</p>
         )}
         {tickedShut.length > 0 && <p className="hint" style={{ marginTop: 8 }}>Left out — fully ordered or cancelled: {tickedShut.map(label).join(", ")}.</p>}
       </Modal>
