@@ -165,8 +165,10 @@ export default function PoNew() {
     for (const [itemId, p] of Object.entries(picked)) {
       const g = groupOf(itemId);
       for (const l of g?.lines || []) {
-        const q = Number(p.alloc[idOf(l.materialRequestLine)] || 0);
-        if (q < 0 || q > l.open + 0.0005) bad.push(idOf(l.materialRequestLine));
+        const raw = p.alloc[idOf(l.materialRequestLine)];
+        if (raw === "" || raw === undefined) continue;
+        const q = Number(raw);
+        if (!Number.isFinite(q) || q < 0) bad.push(idOf(l.materialRequestLine));
       }
     }
     return bad;
@@ -184,7 +186,7 @@ export default function PoNew() {
     !lines.length && "Pick at least one requisition line or add a manual line.",
     lines.some((l) => !(l.rate > 0)) && "Every line needs a rate above zero.",
     lines.some((l) => !(l._qty > 0)) && "Every line needs a quantity above zero.",
-    overAlloc.length > 0 && "A quantity is more than is still open on its requisition line.",
+    overAlloc.length > 0 && "Enter a valid non-negative quantity for each requisition line.",
     dupItems.length > 0 && "An item is both on a requisition line and a manual line — keep it on one line.",
     hasManual && head.manualReason.trim().length < 5 && "Manual lines need the reason for buying without a requisition (at least 5 characters).",
   ].filter(Boolean);
@@ -342,14 +344,18 @@ export default function PoNew() {
                           const lid = idOf(l.materialRequestLine);
                           const v = p.alloc[lid] ?? "";
                           const bad = overAlloc.includes(lid);
+                          const extra = !bad && Number(v) > l.open + 0.0005 ? r3(Number(v) - l.open) : 0;
                           return (
                             <div key={lid} className="pc-alloc">
                               <label>
                                 <input type="checkbox" checked={Number(v) > 0} onChange={(e) => setAlloc(id, lid, e.target.checked ? String(l.open) : "")} aria-label={`Include ${l.materialRequestNumber}`} />
                                 <span className="mono-xs">{l.materialRequestNumber}</span>
                               </label>
-                              <span className="muted">{l.workOrderNumber ? `${l.workOrderNumber} · ` : ""}{l.requiredBy ? `needed ${fmtDate(l.requiredBy)} · ` : ""}open {fmtNum(l.open)} of {fmtNum(l.quantity)} {l.uomCode || ""}</span>
-                              <input className={`input pc-num pc-alloc__qty${bad ? " is-invalid" : ""}`} type="number" min="0" step="any" max={l.open} inputMode="decimal" value={v}
+                              <span className="muted">
+                                {l.workOrderNumber ? `${l.workOrderNumber} · ` : ""}{l.requiredBy ? `needed ${fmtDate(l.requiredBy)} · ` : ""}open {fmtNum(l.open)} of {fmtNum(l.quantity)} {l.uomCode || ""}
+                                {extra > 0 && <span className="por-over"> · +{fmtNum(extra)} above PR</span>}
+                              </span>
+                              <input className={`input pc-num pc-alloc__qty${bad ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" value={v}
                                 aria-label={`Quantity from ${l.materialRequestNumber}`} aria-invalid={bad || undefined}
                                 onChange={(e) => setAlloc(id, lid, e.target.value)} />
                             </div>

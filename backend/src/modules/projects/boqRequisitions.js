@@ -95,7 +95,7 @@ export function requirements(points, totals = new Map()) {
       const issued = Number(m.issued || 0);
       // A receipt followed by an issue must not consume the same allowance twice.
       const fromStock = Math.max(0, issued - received);
-      const used = requested + fromStock;
+      const used = Math.max(requested, ordered) + fromStock;
       const open = Math.max(0, Math.floor(Number((limit - used).toFixed(6)) * 100 + 1e-6) / 100);
       rows.push({ point: String(point._id), code: point.code, item: String(m.item),
         name: m.name, sku: m.sku, uom: m.uom, limit, issued, requested, ordered, received, open,
@@ -126,7 +126,7 @@ export function boqLineRequirements(points, totals = new Map()) {
     const { requested = 0, received = 0, ordered = 0 } = totals.get(key(point._id, point.item)) || {};
     const issued = Number(ownTakeoff?.issued || 0);
     const fromStock = kind === 'MATERIAL' ? Math.max(0, issued - received) : 0;
-    const used = requested + fromStock;
+    const used = Math.max(requested, ordered) + fromStock;
     const open = Math.max(0, Math.floor(Number((limit - used).toFixed(6)) * 100 + 1e-6) / 100);
     rows.push({
       point: String(point._id),

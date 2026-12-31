@@ -1419,9 +1419,8 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
           ? outstanding.find((x) => String(x.line._id) === String(input.requisitionLine))
           : outstanding.find((x) => String(x.line._id) === String(input.requisitionLine) || String(asId(x.line.item)) === String(input.item));
         if (!match) throw badRequest("One of the order lines is not outstanding on this requisition.");
-        const qty = round2(Number(input.quantity ?? match.remaining));
+        const qty = Math.round(Number(input.quantity ?? match.remaining) * 1000) / 1000;
         if (!(qty > 0)) throw badRequest("Order quantity must be greater than zero.");
-        if (qty > match.remaining) throw conflict(`${qty} exceeds the ${match.remaining} still outstanding on that requisition line.`);
         return { source: match.line, quantity: qty, rate: input.rate, discountPct: input.discountPct, taxOverride: input.taxOverride };
       })
     : (quoted || outstanding).map((x) => ({ source: x.line, quantity: x.remaining }));
@@ -1568,9 +1567,8 @@ export async function awardRfqLines({ rfqId, lines: choices, reason, actor, orde
       const lines = g.lines.map((l) => {
         const ov = (o?.lines || []).find((x) => String(x.lineId) === String(l.line._id)) || null;
         if (ov && has(ov.quantity)) {
-          const q = round2(Number(ov.quantity));
+          const q = Math.round(Number(ov.quantity) * 1000) / 1000;
           if (!(q > 0)) throw badRequest(`${l.line.description || "A line"}: the quantity must be above zero.`);
-          if (q > l.open + 1e-9) throw conflict(`${l.line.description || "A line"}: ${q} is more than the ${l.open} still open on ${mr.number}.`, { code: "OVER_ORDER" });
           l.quantity = q;
         }
         if (ov && has(ov.rate) && round2(Number(ov.rate)) !== round2(Number(l.quoteLine.rate || 0))) rateChanges.push(`${l.line.description || "a line"} ${l.quoteLine.rate} → ${round2(Number(ov.rate))}`);

@@ -44,7 +44,6 @@ function problemsOf(draft, st) {
     const name = l.sku || l.description || `Line ${i + 1}`;
     const q = Number(e.quantity);
     if (!(q > 0)) out.push(`${name}: quantity must be above zero.`);
-    else if (l.maxQuantity != null && q > l.maxQuantity + 1e-9) out.push(`${name}: ${q} is more than the ${fmtNum(l.maxQuantity)} still open on the requisition.`);
     if (!(Number(e.rate) > 0)) out.push(`${name}: enter the rate.`);
     const d = e.discountPct === "" ? 0 : Number(e.discountPct);
     if (!(d >= 0 && d <= 100)) out.push(`${name}: discount is 0–100%.`);
@@ -116,7 +115,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
         {allowSubmit && <button className="btn btn-signal" disabled={busy||!allOk} onClick={()=>confirm(true)}>Create & submit for approval</button>}
       </>}>
       {Object.values(calculating).some(Boolean)&&<p className="muted" role="status">Recalculating GST and totals…</p>}
-      <p className="muted por-intro">Check every figure before the order is created — it is raised as a draft for approval as usual. Correct a quantity, rate, discount, freight or the terms here; GST comes from the Item Master.</p>
+      <p className="muted por-intro">Check every figure before the order is created — it is raised as a draft for approval as usual. Adjust quantity (including increasing above the requisition), rate, discount, freight or terms here; GST comes from the Item Master.</p>
       {drafts.map((d, i) => {
         const st = state[i];
         if (!st) return null;
@@ -148,7 +147,11 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
                 <tbody>{d.po.lines.map((l, k) => {
                   const e = st.lines[k];
                   const single = !l.allocations?.length || l.allocations.length === 1;
-                  const over = l.maxQuantity != null && Number(e.quantity) > l.maxQuantity + 1e-9;
+                  const reqOpen = l.requestedOpen ?? l.maxQuantity;
+                  const qtyNum = Number(e.quantity);
+                  const invalidQty = !(qtyNum > 0);
+                  const over = reqOpen != null && qtyNum > reqOpen + 1e-9;
+                  const extraQty = over ? r3(qtyNum - reqOpen) : 0;
                   return (
                     <tr key={`${l.item}-${k}`}>
                       <td className="mono" data-label="Item code">{l.sku || "—"}</td>
@@ -157,9 +160,9 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
                       </td>
                       <td data-label="UOM">{l.uomCode || "—"}</td>
                       <td className="right" data-label="Quantity">
-                        <input className={`input por-num${over ? " is-invalid" : ""}`} inputMode="decimal" aria-label={`Quantity — ${l.sku || l.description}`} value={e.quantity}
+                        <input className={`input por-num${invalidQty ? " is-invalid" : ""}`} inputMode="decimal" aria-label={`Quantity — ${l.sku || l.description}`} value={e.quantity}
                           disabled={!single} title={single ? undefined : "Several requisition lines make this line — change them on the requisition"} onChange={(ev) => setLine(i, k, "quantity", ev.target.value)} />
-                        {l.maxQuantity != null && <div className="muted cr-small">open {fmtNum(l.maxQuantity)}</div>}
+                        {reqOpen != null && <div className={`cr-small ${over ? "por-over" : "muted"}`}>PR open {fmtNum(reqOpen)}{over ? ` · +${fmtNum(extraQty)} extra` : ""}</div>}
                       </td>
                       <td className="right" data-label="Rate"><input className={`input por-num${Number(e.rate) > 0 ? "" : " is-invalid"}`} inputMode="decimal" aria-label={`Rate — ${l.sku || l.description}`} value={e.rate} onChange={(ev) => setLine(i, k, "rate", ev.target.value)} /></td>
                       <td className="right" data-label="Disc. %"><input className="input por-num por-num--sm" inputMode="decimal" aria-label={`Discount % — ${l.sku || l.description}`} value={e.discountPct} onChange={(ev) => setLine(i, k, "discountPct", ev.target.value)} /></td>
