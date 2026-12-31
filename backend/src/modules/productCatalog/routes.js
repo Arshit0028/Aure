@@ -1,3 +1,7 @@
+import mongoose from 'mongoose';
+import XLSX from 'xlsx';
+import { catalogueContext } from '../../tenancy/plantScope.js';
+import { draftFilter, reviewSheets } from '../../services/designDrafts.js';
 import fs from 'node:fs';
 import express, { Router } from 'express';
 import voltageTidy from '../../services/productVoltageTidy.js';
@@ -57,6 +61,46 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     }));
   }));
 
+  r.get('/design-drafts', authenticate, requirePermission('production.read', 'design.read'), run(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const ctx = await catalogueContext();
+    if (!ctx?.isLegacy || !ctx.working) return res.json(envelope([]));
+    const drafts = await mongoose.connection.collection('bom_design_drafts').find(
+      { plant: ctx.legacy, status: 'DESIGN_REVIEW' },
+      { projection: { item: 1, sku: 1, origin: 1, warning: 1 } },
+    ).toArray();
+    const products = await mongoose.models.Item.find({ _id: { $in: drafts.map(d => d.item) } })
+      .select('sku plant isActive productStatus isProduct').lean();
+    const allowed = new Map(products.filter(p => draftFilter(ctx, p)).map(p => [String(p._id), p.sku]));
+    res.json(envelope(drafts.filter(d => allowed.get(String(d.item)) === d.sku)));
+  }));
+
+  r.get('/design-drafts/:id', authenticate, requirePermission('production.read', 'design.read'), run(async (req, res) => {
+    const missing = () => res.status(404).json({ error: { message: 'Design draft unavailable.' } });
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return missing();
+    const product = await mongoose.models.Item.findById(req.params.id)
+      .select('sku plant isActive productStatus isProduct').lean();
+    const filter = draftFilter(await catalogueContext(), product);
+    if (!filter) return missing();
+    const drafts = await mongoose.connection.collection('bom_design_drafts').find(filter, {
+      projection: { source: 1, 'links.sku': 1, 'links.row': 1, variant: 1, sku: 1, warning: 1, rows: 1, digest: 1, origin: 1 },
+    }).sort({ variant: 1 }).toArray();
+    res.set('Cache-Control', 'private, no-store');
+    if (req.query.exportId !== undefined) {
+      const selected = drafts.find(d => String(d._id) === req.query.exportId);
+      if (!selected) return missing();
+      const book = XLSX.utils.book_new();
+      for (const [name, rows] of Object.entries(reviewSheets(selected))) {
+        const sheet = XLSX.utils.aoa_to_sheet(rows);
+        sheet['!cols'] = (name === 'Review' ? [24, 100] : [64, 14, 12, 32, 10, 44]).map(wch => ({ wch }));
+        XLSX.utils.book_append_sheet(book, sheet, name);
+      }
+      const filename = (product.sku + '-' + selected.variant).replace(/[^a-z0-9-]/gi, '_');
+      return res.attachment(filename + '-review.xlsx').send(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+    }
+    res.json(envelope(drafts));
+  }));
+
   r.get('/master', authenticate, requirePermission('inventory.read', 'sales.read', 'production.read'), run(async (req, res) => {
     res.json(envelope(await list()));
   }));
@@ -110,4 +154,3 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
 }
 
 export default createProductCatalogRouter;
-

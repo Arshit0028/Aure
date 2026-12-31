@@ -1,3 +1,4 @@
+import DesignDraft from "./DesignDraft.jsx";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Plus, Search } from "lucide-react";
@@ -22,6 +23,9 @@ export default function BomCoverage() {
   const [group, setGroup] = useState("");
   const params = useMemo(() => ({ for: "bom", limit: 1000, bomStatus: status || undefined, q: q.trim() || undefined, group: group || undefined }), [status, q, group]);
   const { data, loading, refreshing } = useResource("/product-catalog/filters", params, { live: ["Bom", "Item"] });
+  const [review, setReview] = useState(null);
+  const { data: drafts } = useResource("/product-catalog/design-drafts", null, { skip: !(can("production.read") || can("design.read")) });
+  const byProduct = useMemo(() => new Map((drafts || []).map(d => [d.item, d])), [drafts]);
   const rows = data?.products || [];
   const groups = data?.facets?.find((f) => f.key === "group")?.values || [];
   const mayCreate = can("production.create");
@@ -36,6 +40,7 @@ export default function BomCoverage() {
 
   return (
     <>
+      {review && <DesignDraft key={review._id} product={review} close={() => setReview(null)} />}
       <PageHeader
         eyebrow="Production · Engineering"
         title="BOM status by product"
@@ -89,7 +94,9 @@ export default function BomCoverage() {
                         </div>
                       )}
                     </td>
-                    <td className="r"><span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>{action(p)}<Link className="btn btn--sm btn--ghost" to={`/production/boms/products/${p._id}`} title="Which customer, which BOM, which work order">Customers &amp; WOs</Link></span></td>
+                    <td className="r"><span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>{byProduct.has(p._id) && <button type="button" className="btn btn--sm" onClick={() => setReview(p)}>
+                      {byProduct.get(p._id).warning ? "Winding conflict · Review" : byProduct.get(p._id).origin === "SOURCE" ? "Review sheet" : "Design template"}
+                    </button>}{action(p)}<Link className="btn btn--sm btn--ghost" to={`/production/boms/products/${p._id}`} title="Which customer, which BOM, which work order">Customers &amp; WOs</Link></span></td>
                   </tr>
                 ))}
               </tbody>
