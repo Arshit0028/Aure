@@ -105,3 +105,76 @@ test('National work domain: verified Workspace only and exact domain matching',a
  await assert.rejects(google.verifyIdToken(cfg,sign({...national,hd:'nemrgroup.com'})),e=>e.code==='WRONG_DOMAIN');
  await assert.rejects(google.verifyIdToken(cfg,sign({...national,email:'employee@nationalgroupinc.com.evil.test'})),e=>e.code==='WRONG_DOMAIN');
 });
+
+test('Google-only login policy disables manual password login whenever Google SSO is enabled unless break-glass ALLOW_PASSWORD_LOGIN=true', () => {
+  const off = google.config({});
+  assert.equal(off.enabled, false);
+  assert.equal(off.passwordLogin, true);
+  assert.equal(off.googleOnly, false);
+
+  const on = google.config({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'sec', GOOGLE_WORKSPACE_DOMAINS: 'nemrgroup.com' });
+  assert.equal(on.enabled, true);
+  assert.equal(on.passwordLogin, false);
+  assert.equal(on.googleOnly, true);
+
+  const breakGlass = google.config({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'sec', GOOGLE_WORKSPACE_DOMAINS: 'nemrgroup.com', ALLOW_PASSWORD_LOGIN: 'true' });
+  assert.equal(breakGlass.enabled, true);
+  assert.equal(breakGlass.passwordLogin, true);
+  assert.equal(breakGlass.googleOnly, false);
+});
+
+test('POST /api/auth/login returns 403 GOOGLE_ONLY and GET /api/auth/google/config reports googleOnly when Google SSO is enabled', async () => {
+  const { default: express } = await import('express');
+  const { default: authRoutes } = await import('../../src/modules/auth/routes.js');
+  const { LoginHistory } = await import('../../src/models/index.js');
+  const prevCreate = LoginHistory.create;
+  const logged = [];
+  LoginHistory.create = async (doc) => { logged.push(doc); return doc; };
+  const prevEnv = {
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    GOOGLE_WORKSPACE_DOMAINS: process.env.GOOGLE_WORKSPACE_DOMAINS,
+    ALLOW_PASSWORD_LOGIN: process.env.ALLOW_PASSWORD_LOGIN,
+  };
+  process.env.GOOGLE_CLIENT_ID = 'cid.apps.googleusercontent.com';
+  process.env.GOOGLE_CLIENT_SECRET = 'sec';
+  process.env.GOOGLE_WORKSPACE_DOMAINS = 'nemrgroup.com';
+  delete process.env.ALLOW_PASSWORD_LOGIN;
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', authRoutes);
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || err.statusCode || 500).json({ error: { code: err.code, message: err.message } });
+  });
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const cfgRes = await fetch(`${base}/api/auth/google/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfgBody = await cfgRes.json();
+    assert.equal(cfgBody.data.enabled, true);
+    assert.equal(cfgBody.data.passwordLogin, false);
+    assert.equal(cfgBody.data.googleOnly, true);
+
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'user@nemrgroup.com', password: 'Password123' }),
+    });
+    assert.equal(loginRes.status, 403);
+    const loginBody = await loginRes.json();
+    assert.equal(loginBody.error.code, 'GOOGLE_ONLY');
+    assert.match(loginBody.error.message, /Sign in with Google/i);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].reason, 'password login disabled (google-only)');
+  } finally {
+    await new Promise((r) => srv.close(r));
+    LoginHistory.create = prevCreate;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+

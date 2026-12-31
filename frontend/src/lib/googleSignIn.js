@@ -19,9 +19,14 @@ let config = null;
 
 export const inNativeApp = () => Capacitor.isNativePlatform?.() === true;
 
-export async function googleConfig() {
-  if (inNativeApp()) return { enabled: false };
-  if (!config) config = get("/auth/google/config", undefined, { silent: true }).then((r) => r.data || { enabled: false }).catch(() => { config = null; return { enabled: false }; });
+export async function googleConfig({ force = false } = {}) {
+  if (inNativeApp()) return { enabled: false, passwordLogin: true };
+  if (force) config = null;
+  if (!config) {
+    config = get("/auth/google/config", undefined, { silent: true })
+      .then((r) => r.data || { enabled: false, passwordLogin: true })
+      .catch(() => { config = null; return { enabled: false, failed: true }; });
+  }
   return config;
 }
 
@@ -65,12 +70,12 @@ export function takeFromHash(name) {
 export const GOOGLE_MESSAGES = {
   EXPIRED: "The Google sign-in took too long or was already used. Try again.",
   DENIED: "Google sign-in was cancelled.",
-  WRONG_DOMAIN: "Use your work Google account (your company address), not a personal Gmail.",
-  NOT_VERIFIED: "Google has not verified this address yet.",
-  NO_ACCOUNT: "There is no ERP login with that work address. Ask your administrator to set your work e-mail on your login.",
-  INACTIVE: "Your ERP login is not active. Ask your administrator.",
+  WRONG_DOMAIN: "Use your verified work Google Workspace account (not a personal Gmail).",
+  NOT_VERIFIED: "Google has not verified this email address yet.",
+  NO_ACCOUNT: "There is no ERP account for that email. Ask your administrator to create your account and verify your email in Setup › Mail.",
+  INACTIVE: "Your ERP account is not active. Ask your administrator.",
   MISMATCH: "That Google account is not the one on your ERP login. Choose your own work account.",
-  NOT_APPROVED: "Your Google address has not been verified by the administrator yet. They have been told — try again once they verify it. You can still sign in with your password.",
+  NOT_APPROVED: "Your Google email has not been verified by the administrator yet. Your sign-in request has been logged — try again once an administrator verifies your email in Setup › Mail.",
   FAILED: "Google sign-in did not complete. Try again.",
   NO_SEND: "Google is connected, but sending was not allowed. Connect again and tick “Send email on your behalf”.",
   CONNECTED: "Gmail connected — mail you send from the ERP now leaves from your own Gmail.",
