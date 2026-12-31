@@ -83,7 +83,7 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     const filter = draftFilter(await catalogueContext(), product);
     if (!filter) return missing();
     const drafts = await mongoose.connection.collection('bom_design_drafts').find(filter, {
-      projection: { source: 1, variant: 1, sku: 1, warning: 1, rows: 1, digest: 1, origin: 1 },
+      projection: { source: 1, 'links.sku': 1, 'links.row': 1, variant: 1, sku: 1, warning: 1, rows: 1, digest: 1, origin: 1 },
     }).sort({ variant: 1 }).toArray();
     res.set('Cache-Control', 'private, no-store');
     if (req.query.exportId !== undefined) {

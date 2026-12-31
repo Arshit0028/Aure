@@ -11,6 +11,7 @@ export default function DesignDraft({ product, close }) {
   const url = "/product-catalog/design-drafts/" + product._id;
   const { data, loading, error } = useResource(url);
   const draft = data?.[index];
+  const candidates = new Map((draft?.links || []).map(link => [link.row, link.sku]));
   useEffect(() => { dialog.current.showModal(); }, []);
   const download = async () => {
     try { await downloadXlsx(url + "?exportId=" + encodeURIComponent(draft._id)); }
@@ -35,9 +36,9 @@ export default function DesignDraft({ product, close }) {
         <label><input type="checkbox" checked={flagged} onChange={e => setFlagged(e.target.checked)} /> Only flagged rows ({draft.rows.filter(r => r[5]).length} of {draft.rows.length})</label>
         <div style={{ overflow: "auto", maxHeight: "48vh", marginTop: 12 }}>
           <table className="table">
-            <thead><tr><th>Row</th><th>Section</th><th>Material</th><th>Qty</th><th>Unit</th><th>Review</th></tr></thead>
+            <thead><tr><th>Row</th><th>Section</th><th>Material</th><th>Candidate SKU</th><th>Qty</th><th>Unit</th><th>Review</th></tr></thead>
             <tbody>{draft.rows.filter(r => !flagged || r[5]).map(([row, section, name, qty, unit, note]) => (
-              <tr key={row}><td>{row}</td><td>{section}</td><td>{name || "Missing name"}</td><td>{qty ?? "—"}</td><td>{unit}</td><td>{note}</td></tr>
+              <tr key={row}><td>{row}</td><td>{section}</td><td>{name || "Missing name"}</td><td>{candidates.get(row) || "Unmapped"}</td><td>{qty ?? "—"}</td><td>{unit}</td><td>{note}</td></tr>
             ))}</tbody>
           </table>
         </div>

@@ -14,8 +14,9 @@ test('review requires a scoped active product and matching legacy plant', () => 
 });
 
 test('a missing quantity stays blank and a missing material keeps its source row', () => {
-  const sheets = reviewSheets({ rows: [[5,'Tank','Oil',null,'L','Check'],[38,'','',5,'ROLL','Missing']] });
+  const sheets = reviewSheets({ links: [{ row: 5, sku: 'RM-1' }], rows: [[5,'Tank','Oil',null,'L','Check'],[38,'','',5,'ROLL','Missing']] });
   assert.equal(sheets.Materials[1][1], null);
-  assert.deepEqual(sheets.Materials[2], ['',5,'ROLL','',38,'Missing']);
+  assert.equal(sheets.Materials[1][6], 'RM-1');
+  assert.deepEqual(sheets.Materials[2], ['',5,'ROLL','',38,'Missing','']);
   assert.match(sheets.Review[0][0], /REVIEW ONLY/);
 });

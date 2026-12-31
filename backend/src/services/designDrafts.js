@@ -10,6 +10,7 @@ export function draftFilter(context, product) {
 
 export function reviewSheets(draft) {
   const { sku, variant, source, warning, rows, digest } = draft;
+  const suggestions = new Map((draft.links || []).map(link => [link.row, link.sku]));
   return {
     Review: [
       ['DESIGN REVIEW ONLY', 'Do not issue material from this workbook.'],
@@ -19,8 +20,8 @@ export function reviewSheets(draft) {
       ['Next step', 'Resolve all flags. Import the checked Materials tab in the BOM editor and submit for approval.'],
     ],
     Materials: [
-      ['Item Name', 'Quantity', 'Unit', 'Section', 'Row', 'Review note'],
-      ...rows.map(([n, section, name, qty, unit, flag]) => [name, qty, unit, section, n, flag]),
+      ['Item Name', 'Quantity', 'Unit', 'Section', 'Row', 'Review note', 'Candidate SKU'],
+      ...rows.map(([n, section, name, qty, unit, flag]) => [name, qty, unit, section, n, flag, suggestions.get(n) || '']),
     ],
   };
 }
