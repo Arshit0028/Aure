@@ -1,7 +1,20 @@
 import QueueFilter from "./QueueFilter.jsx";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CircleAlert, Factory, ArrowRight, RefreshCw, LayoutGrid, List, Calendar } from "lucide-react";
+import {
+  CircleAlert,
+  Factory,
+  ArrowRight,
+  RefreshCw,
+  LayoutGrid,
+  List,
+  Calendar,
+  Layers,
+  AlertTriangle,
+  PlayCircle,
+  CheckCircle2,
+  FolderOpen,
+} from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { put, getWorkingPlant } from "../../api/client.js";
@@ -16,6 +29,7 @@ import { productionAction, scopeLabel } from "../../lib/productionPresentation.j
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/easy-workspace.css";
+import "../../styles/work-order-apple.css";
 
 /**
  * Production's work orders, by shop floor: HT Panel | LT Panel | Transformer | Medical Equipment |
@@ -64,14 +78,26 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const singleFloor = assigned && meta.floors.length === 1;
   const scope = meta && !error && !loading && !refreshing ? scopeLabel(meta.floors, floors) : null;
 
+  const inProdCount = rows.filter((w) => w.productionStage === "IN_PRODUCTION").length;
+  const shortageCount = rows.filter((w) => ["SHORTAGE", "PARTIAL"].includes(w.materialStatus)).length;
+  const readyCount = rows.filter((w) => ["READY_FOR_PRODUCTION", "MATERIAL_READY", "MATERIAL_CHECK"].includes(w.productionStage)).length;
+
   return (
     <>
       {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
         subtitle="View incoming jobs and plan work after Design handover." />}
-      <section className="easy-surface">
+      <section className="easy-surface woa-queue-surface">
         <div className="easy-heading">
-          <div><h2>{scope || "Work orders"}</h2><p>{scope ? `${total} matching work orders` : error ? "Could not verify your work queue" : "Checking your access and loading jobs"}{scope && meta?.waitingOnDesign ? ` · ${meta.waitingOnDesign} still with Design across your authorized floors` : ""}</p></div>
-          <button type="button" className="btn btn--ghost" onClick={reload} disabled={loading || refreshing}><RefreshCw size={14} /> Refresh</button>
+          <div>
+            <h2>{scope || "Work orders"}</h2>
+            <p>
+              {scope ? `${total} matching work order${total === 1 ? "" : "s"}` : error ? "Could not verify your work queue" : "Checking your access and loading jobs"}
+              {scope && meta?.waitingOnDesign ? ` · ${meta.waitingOnDesign} awaiting Design across authorized floors` : ""}
+            </p>
+          </div>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={reload} disabled={loading || refreshing}>
+            <RefreshCw size={13} /> Refresh
+          </button>
         </div>
         <div className="easy-filters">
           <label>Shop floor
@@ -99,9 +125,9 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
           <QueueFilter key={customer} label="Product" placeholder={customer ? "Search this customer’s products" : "Search product name or SKU"}
             value={product} options={meta?.choices?.products} disabled={!scope} onChange={id => set("product", id)} />
         </div>
-        <label style={{ display: "inline-flex", gap: 8, marginTop: 12 }}>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, marginTop: 12, fontSize: 12.5, color: "var(--text-2)", cursor: "pointer" }}>
           <input type="checkbox" checked={waiting} onChange={event => set("view", event.target.checked ? "incoming" : "")} />
-          Awaiting Design only
+          Show awaiting Design handover only
         </label>
       </section>
       {scope && assigned && meta.floors.length === 0 &&
@@ -109,7 +135,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       <div className="prod-queue-bar">
         <div>
           <h2>Work Order queue</h2>
-          <p>Plan incoming work and continue existing jobs from one queue.</p>
+          <p>Open any job to upload BOM &amp; drawings, monitor Store material issue, and record output.</p>
         </div>
         <div className="prod-view-toggle" role="group" aria-label="View layout">
           <button type="button" className={viewMode === "cards" ? "is-on" : ""} onClick={() => setViewMode("cards")}><LayoutGrid size={13} /> Cards</button>
@@ -117,14 +143,25 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         </div>
       </div>
       {scope && rows.length > 0 && (
-        <section className="easy-page-summary" aria-label="Current page summary">
-          <div><strong>{total}</strong><small>Matching jobs in this view</small></div>
-          <div><strong>{rows.filter(w => ["SHORTAGE","PARTIAL"].includes(w.materialStatus)).length}</strong><small>Material shortages on this page</small></div>
-          <div><strong>{rows.filter(w => w.productionStage === "IN_PRODUCTION").length}</strong><small>In production on this page</small></div>
+        <section className="woa-queue-kpis" aria-label="Current page summary">
+          <div className="woa-queue-kpi">
+            <span className="woa-queue-kpi__icon"><Layers size={17} /></span>
+            <div><strong>{total}</strong><small>Matching work orders</small></div>
+          </div>
+          <div className="woa-queue-kpi">
+            <span className="woa-queue-kpi__icon"><CheckCircle2 size={17} /></span>
+            <div><strong>{readyCount}</strong><small>Ready / Store check</small></div>
+          </div>
+          <div className="woa-queue-kpi">
+            <span className="woa-queue-kpi__icon"><PlayCircle size={17} /></span>
+            <div><strong>{inProdCount}</strong><small>In production</small></div>
+          </div>
+          <div className="woa-queue-kpi">
+            <span className="woa-queue-kpi__icon"><AlertTriangle size={17} /></span>
+            <div><strong>{shortageCount}</strong><small>Material shortages</small></div>
+          </div>
         </section>
       )}
-      {/* Round 113: work orders whose product has no shop-floor group sit under Other — off every named
-          floor's list. Said to whoever sees every floor, with the way to fix it. */}
       {!meta?.floors && (meta?.counts?.OTHER || 0) > 0 && floor !== "OTHER" && (
         <div className="banner warn" role="status" style={{ marginBottom: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <CircleAlert size={14} /> {meta.counts.OTHER} work order{meta.counts.OTHER === 1 ? " is" : "s are"} under “Other”: the product has no shop-floor group, so no floor team sees {meta.counts.OTHER === 1 ? "it" : "them"} on their list.
@@ -142,10 +179,12 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                     const needsPlan = canPlan(w) && (!w.plannedStart || !w.plannedEnd);
                     const act = w.withDesign ? { stage: "Awaiting Design", action: "View work order", detail: "View only until Design handover" } : productionAction(w);
                     const builtPct = Number(w.quantity) > 0 ? Math.min(100, Math.round((Number(w.producedQty || 0) / Number(w.quantity)) * 100)) : 0;
+                    const matTone = w.materialStatus === "ISSUED" || w.materialStatus === "AVAILABLE" ? "ok" : ["SHORTAGE", "PARTIAL"].includes(w.materialStatus) ? "warn" : "";
+                    const matText = w.materialStatus === "ISSUED" ? "Material issued" : w.materialStatus === "AVAILABLE" ? "Material ready" : ["SHORTAGE", "PARTIAL"].includes(w.materialStatus) ? "Material shortage" : "Store check pending";
                     return (
                       <article
                         key={w._id}
-                        className="prod-card prod-card--click"
+                        className="prod-card prod-card--click woa-card"
                         tabIndex={0}
                         onClick={() => navigate(`/production/work-orders/${w._id}`)}
                         onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) navigate(`/production/work-orders/${w._id}`); }}
@@ -166,11 +205,20 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                           {w.item?.sku && <span className="mono-xs">{w.item.sku}</span>}
                         </div>
 
+                        <div className="woa-readiness-pills">
+                          <span className={`woa-mini-pill${matTone ? ` woa-mini-pill--${matTone}` : ""}`}>{matText}</span>
+                          {w.packageRef && (
+                            <span className="woa-mini-pill">
+                              <FolderOpen size={10} /> {w.packageRef}
+                            </span>
+                          )}
+                        </div>
+
                         <div className="prod-card__metrics">
                           <div className="prod-card__metric">
                             <small>Built progress</small>
                             <strong>{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</strong>
-                            <small>{fmtNum(Math.max(0,w.quantity - (w.producedQty || 0)),6)} remaining</small>
+                            <small>{builtPct}% · {fmtNum(Math.max(0, w.quantity - (w.producedQty || 0)), 6)} left</small>
                             <div className="prod-card__bar"><i style={{ width: `${builtPct}%` }} /></div>
                           </div>
                           <div className="prod-card__metric">

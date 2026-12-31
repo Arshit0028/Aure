@@ -294,7 +294,7 @@ router.get(
  * carries only drawings keeps the old guard.
  */
 const attachBomGuard = production();
-const attachDrawingGuard = production("design.update");
+const attachDrawingGuard = production("design.create", "design.update");
 router.patch(
   "/work-orders/:id/engineering",
   (req, res, next) => (req.body?.bomId ? attachBomGuard : attachDrawingGuard)(req, res, next),
@@ -508,9 +508,10 @@ router.patch(
   }),
 );
 
+/* Material issue & return against a work order is strictly a Store operation (inventory.post only). */
 router.post(
   "/work-orders/:id/issue-material",
-  requirePermission("inventory.post", "production.post"),
+  guard("inventory.post"),
   idempotent,
   asyncHandler(async (req, res) => {
     ok(

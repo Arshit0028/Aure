@@ -369,36 +369,32 @@ export async function linkPackage({ workOrder, packageId, actor, session }) {
  * editing it. Same rule as the BOM, same reason: an approved revision is what
  * somebody signed off, and work orders are running against it.
  */
-export async function attachDesign({ workOrder, files = [], changeReason, actor, session }) {
+export async function attachDesign({ workOrder, files = [], changeReason, actor, session, autoApprove = true }) {
   if (!files.length) throw badRequest("Nothing was uploaded.");
 
   const wo = await WorkOrder.findById(workOrder).populate("item", "sku name");
   if (!wo) throw notFound("Work order not found");
-  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
-  if (["COMPLETED", "CANCELLED"].includes(wo.productionStage)) {
-    throw conflict(`${wo.number} is ${wo.productionStage.toLowerCase()} — its design is history now.`);
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo, { changeOrder: true, session });
+  if (["COMPLETED", "CLOSED", "CANCELLED"].includes(wo.productionStage) || ["COMPLETED", "CLOSED", "CANCELLED"].includes(wo.status)) {
+    throw conflict(`${wo.number} is ${String(wo.productionStage || wo.status).toLowerCase()} — its design is history now.`);
   }
 
   const pkg = await packageFor(wo, { actor, session });
 
   let revision = pkg.currentRevision ? await DesignRevision.findById(pkg.currentRevision) : null;
+  let supersededPrev = null;
+  const effectiveReason = changeReason?.trim() || (revision?.status === "APPROVED" ? `Updated drawing uploaded on ${wo.number}` : "");
 
   if (!revision || revision.status === "APPROVED") {
     const previous = revision;
-    if (previous && !changeReason?.trim()) {
-      throw badRequest(
-        `${previous.revisionNo} is approved and work orders are running against it. ` +
-        "A new revision needs a reason — it is what the approver reads and what explains the change later.",
-      );
-    }
-
+    supersededPrev = previous;
     const sequence = (previous?.sequence ?? 0) + 1;
     revision = await DesignRevision.create(
       [{
         package: pkg._id,
         revisionNo: `R${sequence}`,
         sequence,
-        changeReason: changeReason?.trim(),
+        changeReason: effectiveReason || undefined,
         supersedes: previous?._id,
         status: "DRAFT",
         createdBy: actor?._id,
@@ -415,6 +411,8 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
     pkg.currentRevision = revision._id;
     pkg.status = "DRAFT";
     await pkg.save({ session });
+  } else if (effectiveReason && !revision.changeReason) {
+    revision.changeReason = effectiveReason;
   }
 
   /*
@@ -438,19 +436,69 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
        every drawing uploaded from a work order was refused. */
     revision[bucket] = [...(revision[bucket] || []), entry.file];
   }
+
+  const now = nowish();
+  const hasPerm = (perm) => Boolean(actor?.permissionSet?.has?.(perm) || actor?.permissions?.includes?.(perm));
+  const canAutoApprove = Boolean(autoApprove && (hasPerm("design.approve") || hasPerm("production.approve")));
+  if (canAutoApprove) {
+    revision.status = "APPROVED";
+    revision.frozenAt = revision.frozenAt || now;
+    revision.approval = { ...(revision.approval || {}), status: "APPROVED", approvedBy: actor?._id, approvedAt: now };
+    pkg.status = "APPROVED";
+    pkg.currentRevision = revision._id;
+    if (supersededPrev && supersededPrev.status !== "SUPERSEDED") {
+      supersededPrev.status = "SUPERSEDED";
+      supersededPrev.supersededBy = revision._id;
+      await supersededPrev.save({ session });
+    }
+    await pkg.save({ session });
+  }
   await revision.save({ session });
 
+  wo.designPackage = pkg._id;
   wo.designRevision = revision._id;
   wo.designRevisionNo = revision.revisionNo;
-  wo.designAttachedAt = nowish();
+  wo.designAttachedAt = now;
   wo.designAttachedBy = actor?._id;
-  if (wo.engineeringStatus === "PENDING") wo.engineeringStatus = "IN_PROGRESS";
+  wo.pendingDesignRevision = undefined;
+  wo.designUpdateAvailable = undefined;
+  if (canAutoApprove) {
+    wo.designApprovedAt = now;
+    wo.designApprovedBy = actor?._id;
+    wo.designApprovedRevisionNo = revision.revisionNo;
+  }
+
+  const bomAttached = Boolean(wo.bom && (wo.components || []).length);
+  const bomApproved = bomAttached && (Boolean(wo.bomApprovedAt) || Boolean(await Bom.exists({ _id: wo.bom, status: "APPROVED" })));
+  if (canAutoApprove && bomApproved) {
+    wo.engineeringStatus = "READY";
+    if (["ORDER_RECEIVED", "ENGINEERING"].includes(wo.productionStage)) {
+      const fromStage = wo.productionStage;
+      wo.productionStage = "READY_FOR_PRODUCTION";
+      wo.stageHistory = [
+        ...(wo.stageHistory || []),
+        {
+          from: fromStage,
+          to: "READY_FOR_PRODUCTION",
+          at: now,
+          by: actor?._id,
+          note: `Drawing ${revision.revisionNo} uploaded & approved — engineering complete`,
+        },
+      ];
+    }
+  } else if (wo.engineeringStatus === "PENDING") {
+    wo.engineeringStatus = "IN_PROGRESS";
+  }
   await wo.save({ session });
 
   /* Always keep OrderPackage synced whenever design files are uploaded on a WO. */
+  let orderPackage = null;
   try {
     const opkg = await import("./orderPackages.js");
-    const orderPkgId = wo.orderPackage || (wo.salesOrder ? (await opkg.linkWorkOrderSafe(wo, { actor }))?._id : null);
+    const linkedPkg = wo.orderPackage
+      ? await mongoose.models.OrderPackage?.findById(wo.orderPackage).select("_id ref").lean()
+      : (wo.salesOrder ? await opkg.linkWorkOrderSafe(wo, { actor }) : null);
+    const orderPkgId = linkedPkg?._id || wo.orderPackage || null;
     if (orderPkgId) {
       await opkg.noteDesign(orderPkgId, pkg._id, {
         source: String(pkg.orderPackage || "") === String(orderPkgId) ? "ORDER" : "WORK_ORDER",
@@ -465,21 +513,22 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
               by: actor?._id,
               byName: actor?.name || actor?.email || "",
               kind: "DESIGN",
-              text: `${files.length} design file(s) uploaded on ${wo.number} (${pkg.number || pkg.code} ${revision.revisionNo})${changeReason ? ` — ${changeReason}` : ""}`,
+              text: `${files.length} design file(s) uploaded on ${wo.number} (${pkg.number || pkg.code} ${revision.revisionNo}${canAutoApprove ? ", approved" : ""})${effectiveReason ? ` — ${effectiveReason}` : ""}`,
             },
           },
         },
       );
+      orderPackage = { _id: orderPkgId, ref: linkedPkg?.ref || wo.packageRef || null, synced: true };
     }
   } catch { /* non-blocking package sync */ }
 
   await recordAudit({
     action: "UPLOAD", module: "design", entityType: "WorkOrder",
     entityId: wo._id, entityNumber: wo.number, actor,
-    message: `${files.length} design file(s) attached to ${revision.revisionNo}${changeReason ? ` — ${changeReason}` : ""}`,
+    message: `${files.length} design file(s) attached to ${revision.revisionNo}${canAutoApprove ? " (approved)" : ""}${effectiveReason ? ` — ${effectiveReason}` : ""}`,
   });
 
-  return { workOrder: wo, package: pkg, revision };
+  return { workOrder: wo, package: pkg, revision, approved: canAutoApprove, orderPackage };
 }
 
 /* -------------------------------------------------------------------------- *

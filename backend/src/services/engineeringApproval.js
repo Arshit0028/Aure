@@ -176,7 +176,7 @@ export async function afterBomApproved(bomId, actor) {
 /** Files uploaded to a work order → design package revision (customer-tagged) → sent for approval. */
 export async function sendDesignForWorkOrder({ workOrderId, files, changeReason, actor }) {
   const wod = await import('./workOrderDesign.js');
-  const { workOrder, package: pkg, revision } = await wod.attachDesign({ workOrder: workOrderId, files, changeReason, actor });
+  const { workOrder, package: pkg, revision, orderPackage } = await wod.attachDesign({ workOrder: workOrderId, files, changeReason, actor, autoApprove: false });
 
   const tag = await customerTag(workOrder.salesOrder);
   const pkgSet = {};
@@ -203,14 +203,16 @@ export async function sendDesignForWorkOrder({ workOrderId, files, changeReason,
   }
   /* PENDING_APPROVAL already: the new files ride on the request that is open. */
 
-  await M('WorkOrder').updateOne({ _id: workOrder._id }, { $set: { pendingDesignRevision: rev._id } });
+  if (rev.status !== 'APPROVED') {
+    await M('WorkOrder').updateOne({ _id: workOrder._id }, { $set: { pendingDesignRevision: rev._id } });
+  }
   await recordAudit({
     action: 'SUBMIT', module: 'design', entityType: 'WorkOrder', entityId: workOrder._id, entityNumber: workOrder.number, actor,
     message: `Drawing ${pkg.code} ${rev.revisionNo}${tag.customerName ? ` (${tag.customerName}${tag.customerCode ? ` · ${tag.customerCode}` : ''})` : ''} ${approvalRequired ? 'sent for approval' : 'needs no approval'} — attaches when approved`,
   });
 
   if (rev.status === 'APPROVED') await afterDesignApproved(rev._id, actor);
-  return { package: pkg.code, revision: rev.revisionNo, status: rev.status, approvalRequired };
+  return { package: pkg.code, revision: rev.revisionNo, status: rev.status, approvalRequired, orderPackage: orderPackage || null };
 }
 
 const LIVE_STAGES = { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] };

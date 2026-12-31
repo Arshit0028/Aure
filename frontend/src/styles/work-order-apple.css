@@ -1,0 +1,563 @@
+/* ============================================================================
+ * Apple-Inspired Enterprise Work Order Workspace & Queue
+ * Theme-aware (light & dark), hairline borders, translucent elevation, crisp
+ * tabular figures, and calm visual hierarchy. Zero external dependencies.
+ * ============================================================================ */
+
+/* ── Work Order Detail Hero ────────────────────────────────────────────────── */
+.woa-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.woa-hero {
+  position: relative;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(640px 220px at 96% -20%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
+    var(--surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 30px -18px rgba(15, 23, 42, 0.14);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.woa-hero__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.woa-hero__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.woa-hero__crumbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.woa-hero__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  text-decoration: none;
+  font-weight: 550;
+  transition: color 0.15s ease;
+}
+.woa-hero__back:hover { color: var(--accent); }
+
+.woa-hero__title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.woa-hero__title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.woa-hero__subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.woa-hero__subtitle strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.woa-hero__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.woa-pkg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.woa-pkg-pill:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  transform: translateY(-0.5px);
+}
+
+.woa-store-only-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  text-decoration: none;
+}
+.woa-store-only-badge:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+
+.woa-hero__progress {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+
+.woa-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  min-width: 0;
+}
+
+.woa-kpi__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
+}
+
+.woa-kpi__val {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.woa-kpi__sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.woa-meter {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  margin-top: 4px;
+}
+.woa-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--ok, #10b981));
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ── Sticky Glass Pill Navigation ──────────────────────────────────────────── */
+.woa-pill-nav {
+  position: sticky;
+  top: 8px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 6px 20px -14px rgba(15, 23, 42, 0.25);
+}
+
+.woa-pill-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  text-decoration: none;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.woa-pill-nav a:hover,
+.woa-pill-nav a:focus-visible {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+/* ── Engineering Readiness Cards (Zero Manual Re-Attach) ───────────────────── */
+.woa-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.woa-sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.woa-sync-card.is-done {
+  border-color: color-mix(in srgb, var(--ok, #10b981) 42%, var(--line));
+  background: color-mix(in srgb, var(--ok, #10b981) 5%, var(--surface));
+}
+.woa-sync-card.is-warn {
+  border-color: color-mix(in srgb, var(--warn, #d97706) 46%, var(--line));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+}
+
+.woa-sync-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.woa-sync-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.woa-sync-card__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--text-3);
+  flex: none;
+}
+.woa-sync-card.is-done .woa-sync-card__dot { background: var(--ok, #10b981); }
+.woa-sync-card.is-warn .woa-sync-card__dot { background: var(--warn, #d97706); }
+
+.woa-sync-card__val {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text-1);
+  line-height: 1.35;
+}
+
+.woa-sync-card__foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── Apple Dropzone (AI BOM & Drawing Upload) ──────────────────────────────── */
+.woa-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface-2));
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.15s ease;
+}
+.woa-dropzone.is-drag {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  transform: scale(1.004);
+}
+
+.woa-dropzone__copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.woa-dropzone__icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+  flex: none;
+}
+
+.woa-dropzone__copy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-1);
+}
+
+.woa-dropzone__copy span {
+  display: block;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+
+.woa-dropzone__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── AI BOM New Item Creation Mode & Inline Form ───────────────────────────── */
+.woa-mode-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  gap: 2px;
+  width: fit-content;
+}
+
+.woa-mode-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.woa-mode-seg button.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.woa-new-item-box {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+
+.woa-new-item-box label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.woa-new-item-box .input,
+.woa-new-item-box .select {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.woa-span-2 { grid-column: span 2; }
+.woa-span-3 { grid-column: span 3; }
+
+.woa-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--ok, #10b981) 12%, var(--surface));
+  color: var(--ok, #059669);
+  border: 1px solid color-mix(in srgb, var(--ok, #10b981) 28%, var(--line));
+}
+
+/* ── Apple Shopfloor Queue Enhancements ────────────────────────────────────── */
+.woa-queue-surface {
+  border-radius: 20px !important;
+  border: 1px solid var(--line) !important;
+  background:
+    radial-gradient(520px 180px at 100% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 68%),
+    var(--surface) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px -18px rgba(15, 23, 42, 0.14);
+  padding: 18px 20px !important;
+}
+
+.woa-queue-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+.woa-queue-kpi {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  min-width: 0;
+}
+
+.woa-queue-kpi__icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  color: var(--accent);
+  flex: none;
+}
+
+.woa-queue-kpi strong {
+  display: block;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.woa-queue-kpi small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+
+.woa-card {
+  border-radius: 18px !important;
+  padding: 16px 18px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--surface) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 22px -18px rgba(15, 23, 42, 0.14);
+  transition: border-color 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease !important;
+}
+.woa-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line)) !important;
+  box-shadow: 0 14px 32px -16px rgba(15, 23, 42, 0.2) !important;
+  transform: translateY(-2px) !important;
+}
+
+.woa-readiness-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.woa-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.woa-mini-pill--ok {
+  background: color-mix(in srgb, var(--ok, #10b981) 12%, var(--surface));
+  color: var(--ok, #059669);
+  border-color: color-mix(in srgb, var(--ok, #10b981) 30%, var(--line));
+}
+.woa-mini-pill--warn {
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, var(--surface));
+  color: var(--warn, #b45309);
+  border-color: color-mix(in srgb, var(--warn, #d97706) 32%, var(--line));
+}
+
+@media (max-width: 960px) {
+  .woa-hero__progress,
+  .woa-queue-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .woa-sync-grid {
+    grid-template-columns: 1fr;
+  }
+  .woa-new-item-box {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .woa-span-3 { grid-column: span 2; }
+}
+
+@media (max-width: 560px) {
+  .woa-hero { padding: 15px; border-radius: 16px; }
+  .woa-hero__title { font-size: 21px; }
+  .woa-new-item-box { grid-template-columns: 1fr; }
+  .woa-span-2, .woa-span-3 { grid-column: span 1; }
+  .woa-queue-kpis { grid-template-columns: 1fr; }
+}

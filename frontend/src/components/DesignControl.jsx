@@ -58,6 +58,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
   const [design, setDesign] = useState(null);
   const [readiness, setReadiness] = useState(null);
   const [changeReason, setChangeReason] = useState("");
+  const [dragActive, setDragActive] = useState(false);
   const [busy, setBusy] = useState(false);
   /* Adopting a design that already exists. Without this, a drawing created on
      the Design Packages screen could only be linked from that end — which is
@@ -65,9 +66,9 @@ export default function DesignControl({ workOrderId, onChanged }) {
   const [picking, setPicking] = useState(false);
   const [candidates, setCandidates] = useState(null);
 
-  const mayUpload = can("design.update", "production.create");
-  const mayApproveDesign = can("design.approve");
-  const mayApproveBom = can("production.approve");
+  const mayUpload = can("design.create", "design.update", "production.create");
+  const mayApproveDesign = can("design.approve", "production.approve");
+  const mayApproveBom = can("production.approve", "design.approve");
 
   const load = () =>
     Promise.all([
@@ -81,26 +82,22 @@ export default function DesignControl({ workOrderId, onChanged }) {
 
   const upload = async (files) => {
     if (!files?.length) return;
-    const current = design?.currentRevision;
-    /* An approved revision is superseded, never edited — so a new one needs a
-       reason, and asking for it before the upload beats failing after it. */
-    if (current?.status === "APPROVED" && !changeReason.trim()) {
-      toast.error("That revision is approved. Give a reason for the new one first.");
-      return;
-    }
-
     setBusy(true);
     try {
       const form = new FormData();
       for (const f of files) form.append("files", f);
       if (changeReason.trim()) form.append("changeReason", changeReason.trim());
 
-      const { data } = await api.post(
-        `/production/work-orders/${workOrderId}/designs`,
-        form,
-        { headers: { "Content-Type": "multipart/form-data" } },
-      );
-      toast.success(`${data.data.files} file(s) filed against ${data.data.revision}`);
+      /* Do NOT manually override Content-Type: the browser/Axios attaches the exact multipart boundary automatically. */
+      const { data } = await api.post(`/production/work-orders/${workOrderId}/designs`, form);
+      const out = data?.data || {};
+      const statusText = out.approved ? " · approved & attached" : " · attached to WO";
+      const pkgText = out.orderPackage?.synced && out.orderPackage?.ref
+        ? ` · Order Package ${out.orderPackage.ref} auto-updated`
+        : out.orderPackage?.synced
+          ? " · Order Package auto-updated"
+          : "";
+      toast.success(`${out.files || files.length} file(s) uploaded to ${out.revision || "revision"}${statusText}${pkgText}`);
       setChangeReason("");
       await load();
       onChanged?.();
@@ -127,7 +124,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
     setBusy(true);
     try {
       await post(`/production/work-orders/${workOrderId}/design/link`, { package: pkgId });
-      toast.success("Design linked to this work order");
+      toast.success("Design linked to this work order & synced to Order Package");
       setPicking(false);
       setCandidates(null);
       await load();
@@ -153,7 +150,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
     }
   };
 
-  if (!design) return <Panel title="Design control"><Skeleton height={160} /></Panel>;
+  if (!design) return <Panel title="Design & drawings"><Skeleton height={160} /></Panel>;
 
   const rev = design.currentRevision;
   const others = (design.usedIn || []).filter((w) => String(w._id) !== String(workOrderId));
@@ -192,13 +189,18 @@ export default function DesignControl({ workOrderId, onChanged }) {
         </div>
       )}
       <Panel
-        title="Design control"
-        actions={design.package && <span className="muted mono-xs">{design.package.code}</span>}
+        title="Design & drawings"
+        actions={
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="woa-sync-pill">Auto-attaches &amp; syncs Order Package</span>
+            {design.package && <span className="muted mono-xs">{design.package.code}</span>}
+          </div>
+        }
       >
         {!design.package ? (
           <EmptyState
-            title="No design attached yet"
-            body="Upload the drawing, CAD file or datasheet for this work order. Revision history is kept automatically — you do not need to create anything first."
+            title="No drawing attached yet"
+            body="Drop or upload PDF, CAD (DWG / DXF / STEP), or image drawings below — they attach straight to this work order and update the Order Package automatically."
           />
         ) : (
           <>
@@ -217,12 +219,6 @@ export default function DesignControl({ workOrderId, onChanged }) {
                     {r.changeReason}
                   </p>
                 )}
-                {/*
-                  The files themselves, not a count. A panel that says "3 files"
-                  asks an engineer to take the system's word for what the drawing
-                  is; a thumbnail of the general arrangement tells them at a
-                  glance whether it is the right one.
-                */}
                 <FileGrid files={r.files} />
               </div>
             ))}
@@ -230,39 +226,55 @@ export default function DesignControl({ workOrderId, onChanged }) {
         )}
 
         {mayUpload && (
-          <div className="design-upload">
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              hidden
-              accept=".pdf,.xlsx,.xls,.doc,.docx,.dwg,.dxf,.step,.stp,.igs,.iges,.png,.jpg,.jpeg,.webp"
-              onChange={(e) => upload(Array.from(e.target.files || []))}
-            />
+          <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
             {rev?.status === "APPROVED" && (
               <Field
-                label="Reason for a new revision"
-                hint={`${rev.revisionNo} is approved and work orders are running against it. A new revision needs a reason — it is what the approver reads.`}
+                label="Revision note (optional)"
+                hint={`${rev.revisionNo} is approved. Uploading opens the next revision automatically and syncs the Order Package.`}
               >
                 <TextArea
                   rows={2}
                   value={changeReason}
                   onChange={(e) => setChangeReason(e.target.value)}
-                  placeholder="Tank dimensions revised after the customer's foundation drawing"
+                  placeholder="e.g. Updated GA dimensions after customer sign-off"
                 />
               </Field>
             )}
-            <div className="design-upload__buttons">
-              <button className="btn btn--ghost" onClick={() => fileRef.current?.click()} disabled={busy}>
-                <Upload size={14} /> {busy ? "Uploading…" : "Attach files"}
-              </button>
-              <button className="btn btn--ghost" onClick={openPicker} disabled={busy}>
-                <Link2 size={14} /> Link an existing design
-              </button>
+            <div
+              className={`woa-dropzone${dragActive ? " is-drag" : ""}`}
+              onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const dropped = Array.from(e.dataTransfer?.files || []);
+                if (dropped.length) upload(dropped);
+              }}
+            >
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                hidden
+                accept=".pdf,.xlsx,.xls,.doc,.docx,.dwg,.dxf,.step,.stp,.igs,.iges,.png,.jpg,.jpeg,.webp,.zip"
+                onChange={(e) => upload(Array.from(e.target.files || []))}
+              />
+              <div className="woa-dropzone__copy">
+                <span className="woa-dropzone__icon"><Upload size={18} /></span>
+                <div>
+                  <strong>Drop drawings here or browse files</strong>
+                  <span>PDF, AutoCAD (DWG / DXF), 3D STEP/IGES, Excel, Word, or photos — auto-attaches to WO &amp; Order Package.</span>
+                </div>
+              </div>
+              <div className="woa-dropzone__actions">
+                <button type="button" className="btn btn--primary btn--sm" onClick={() => fileRef.current?.click()} disabled={busy}>
+                  <Upload size={13} /> {busy ? "Uploading & syncing…" : "Upload drawing"}
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={openPicker} disabled={busy}>
+                  <Link2 size={13} /> Link existing
+                </button>
+              </div>
             </div>
-            <span className="muted" style={{ fontSize: 12 }}>
-              PDF, Excel, Word, CAD (DWG/DXF/STEP) and images.
-            </span>
           </div>
         )}
       </Panel>

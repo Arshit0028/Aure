@@ -133,7 +133,8 @@ export default function StoreMaterialCheck() {
   const { can } = useAuth();
 
   const mayRefresh = can("inventory.post", "inventory.update", "admin.update");
-  const mayIssue = can("inventory.post", "production.post", "admin.update");
+  /* Only Store (inventory.post) can issue or return material against a work order — never Production. */
+  const mayIssue = can("inventory.post");
   /* The store raises the PR for a shortage; purchase works it. */
   const mayRequisition = can(
     "inventory.create",

@@ -642,6 +642,13 @@ router.use('/work-orders', crudRouter({
 
 router.use('/material-issues', crudRouter({
   model: MaterialIssue, module: 'production', entityType: 'MaterialIssue',
+  /* Material issue is strictly a Store operation — Production can view issued records on a WO, never issue or return stock. */
+  access: {
+    read: ['production.read', 'inventory.read'],
+    create: ['inventory.create', 'inventory.post'],
+    update: ['inventory.update', 'inventory.post'],
+    delete: ['inventory.delete', 'inventory.cancel'],
+  },
   searchable: ['number'], filters: ['workOrder', 'direction', 'status'], numberField: 'number',
   detailPopulate: [{ path: 'lines.item', select: 'sku name' }, { path: 'workOrder', select: 'number status' }],
   beforeCreate: async (payload) => {
@@ -660,7 +667,7 @@ router.use('/material-issues', crudRouter({
     for (const l of body.lines || []) { delete l.unitCost; delete l.batchesUsed; }
   },
   extend: (r) => {
-    r.post('/:id/post', requirePermission('production.post', 'inventory.post'), idempotent, asyncHandler(async (req, res) => {
+    r.post('/:id/post', requirePermission('inventory.post'), idempotent, asyncHandler(async (req, res) => {
       const out = await withTransaction(async (session) => {
         const mi = await MaterialIssue.findById(req.params.id).session(session);
         if (!mi) throw notFound('Material issue not found');
@@ -1032,7 +1039,7 @@ router.post('/mrp/create-material-request', authenticate, requirePermission('inv
 router.post(
   '/work-orders/:id/designs',
   authenticate,
-  requirePermission('design.update', 'production.create'),
+  requirePermission('design.create', 'design.update', 'production.create'),
   upload.array('files', 10),
   asyncHandler(async (req, res) => {
     if (!req.files?.length) throw badRequest('Attach at least one file.');
@@ -1056,7 +1063,16 @@ router.post(
       changeReason: req.body.changeReason,
       actor: req.user
     });
-    created(res, { revision: out.revision.revisionNo, files: stored.length, package: out.package.code });
+    created(res, {
+      revision: out.revision.revisionNo,
+      status: out.revision.status,
+      approved: Boolean(out.approved),
+      files: stored.length,
+      package: out.package.code,
+      orderPackage: out.orderPackage || null,
+      engineeringStatus: out.workOrder.engineeringStatus,
+      productionStage: out.workOrder.productionStage,
+    });
   })
 );
 
@@ -1119,7 +1135,7 @@ router.get(
 router.post(
   '/work-orders/:id/design/link',
   authenticate,
-  requirePermission('design.update', 'production.create'),
+  requirePermission('design.create', 'design.update', 'production.create'),
   asyncHandler(async (req, res) => {
     if (!req.body.package) throw badRequest('Name the design to link.');
     ok(res, await wod.linkPackage({
