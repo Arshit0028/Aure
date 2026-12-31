@@ -6,8 +6,10 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
 import PermissionMatrix from '../../components/PermissionMatrix.jsx';
 import EmployeeRecordAccess from './EmployeeRecordAccess.jsx';
+import { MODULES } from '../../config/modules.jsx';
+import { filterNavigation } from '../../config/navigationPolicy.js';
 import '../../styles/easy-workspace.css';
-import { ShieldCheck, Search, Undo2, UserCog, TriangleAlert, Factory, Globe } from 'lucide-react';
+import { ShieldCheck, Search, Undo2, UserCog, TriangleAlert, Factory, Globe, ArrowRight, Eye } from 'lucide-react';
 
 /**
  * Who can do what, and where that came from.
@@ -283,6 +285,34 @@ export default function AccessControl() {
     });
     return expand(keys, catalogue.permissions || []);
   }, [draftRoles, roles, catalogue]);
+
+  const draftRoleCodes = useMemo(
+    () => draftRoles.map((id) => roles.find((r) => String(r._id) === String(id))?.code).filter(Boolean),
+    [draftRoles, roles],
+  );
+
+  const effectivePreviewPerms = useMemo(() => {
+    const out = new Set(rolePermissions);
+    for (const k of draftExtra) out.add(k);
+    for (const k of draftDenied) out.delete(k);
+    return [...out];
+  }, [rolePermissions, draftExtra, draftDenied]);
+
+  const workingPlantObj = useMemo(
+    () => plants.find((pl) => String(pl._id) === String(getWorkingPlant())) || null,
+    [plants],
+  );
+  const isNationalWorkspace = Boolean(workingPlantObj && isNationalCode(workingPlantObj.code));
+
+  const visibleModulePreview = useMemo(
+    () =>
+      filterNavigation(MODULES, effectivePreviewPerms, draftRoleCodes, {
+        national: isNationalWorkspace,
+        strictNational: isNationalWorkspace,
+        extraPermissions: [...draftExtra],
+      }),
+    [effectivePreviewPerms, draftRoleCodes, isNationalWorkspace, draftExtra],
+  );
 
   /*
    * One click cycles a cell through the three states that mean something:
@@ -617,13 +647,47 @@ export default function AccessControl() {
             {step === 'roles' && <section className="access-roles">
               <h3 className="access-roles__title">Job roles</h3>
               <p className="muted access-roles__lede">
-                A role is the job. Most people should get everything they need from one, and
-                a person carrying several individual grants usually means the role is wrong
-                rather than the person unusual.
+                A role is the job. In National Portal, <strong>ModuleShell enforces job roles strictly</strong> — modules outside the assigned role or explicit operational permissions stay hidden from the employee&apos;s sidebar.
               </p>
+
+              {isNationalWorkspace && (
+                <div style={{ margin: '12px 0 16px', padding: '14px 16px', borderRadius: 14, border: '1px solid var(--line)', background: 'var(--bg-subtle, rgba(0,113,227,0.04))' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                    <strong style={{ fontSize: 13.5 }}>National Project Hierarchy (Site → Manager → Approver)</strong>
+                    <span className="muted" style={{ fontSize: 12 }}>Supervisor drafts execution, PR &amp; RA bills · Manager leads &amp; approves</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    {['PROJECT_SUPERVISOR', 'PROJECT_MANAGER', 'PROJECT_APPROVER', 'PROJECT_POINT_MANAGER', 'PROJECT_STORE', 'PROJECT_ACCOUNTS', 'PROJECT_VIEWER'].map((code, idx) => {
+                      const roleDoc = roles.find((r) => r.code === code);
+                      if (!roleDoc) return null;
+                      const on = draftRoles.includes(String(roleDoc._id));
+                      const meta = catalogue?.roleMeta?.[code];
+                      return (
+                        <span key={code} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {idx > 0 && idx < 3 && <ArrowRight size={13} className="muted" aria-hidden="true" />}
+                          <button
+                            type="button"
+                            className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`}
+                            onClick={() => toggleRole(String(roleDoc._id))}
+                            disabled={!mayEdit}
+                            aria-pressed={on}
+                            title={meta?.summary || roleDoc.description || roleDoc.name}
+                          >
+                            <UserCog size={12} aria-hidden="true" />
+                            {roleDoc.name || meta?.label || code}
+                            {meta?.level ? <span style={{ opacity: 0.7, fontSize: 10, marginLeft: 3 }}>L{meta.level}</span> : null}
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="access-roles__list">
-                {roles.map((r) => {
+                {roles.filter((r) => !isNationalWorkspace || !String(r.code || '').startsWith('PROJECT_')).map((r) => {
                   const on = draftRoles.includes(String(r._id));
+                  const meta = catalogue?.roleMeta?.[r.code];
                   return (
                     <button
                       key={r._id}
@@ -632,12 +696,30 @@ export default function AccessControl() {
                       onClick={() => toggleRole(String(r._id))}
                       disabled={!mayEdit}
                       aria-pressed={on}
+                      title={meta?.summary || r.description || r.name}
                     >
                       <UserCog size={12} aria-hidden="true" />
                       {r.name || r.code}
                     </button>
                   );
                 })}
+              </div>
+
+              <div style={{ marginTop: 14, padding: '12px 14px', borderRadius: 12, border: '1px solid var(--line)', background: 'var(--surface)' }} aria-label="Visible sidebar modules preview">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, fontSize: 12.5, fontWeight: 600 }}>
+                  <Eye size={14} aria-hidden="true" />
+                  <span>Modules visible in {isNationalWorkspace ? 'National' : 'plant'} sidebar ({visibleModulePreview.length})</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {visibleModulePreview.map((m) => (
+                    <span key={m.id} className="pill pill--info pill--tiny">{m.label}</span>
+                  ))}
+                </div>
+                {isNationalWorkspace && (
+                  <p className="muted" style={{ fontSize: 11.5, margin: '8px 0 0' }}>
+                    Unlisted modules are hidden from the rail and blocked on direct URL access for this person.
+                  </p>
+                )}
               </div>
             </section>}
 
@@ -763,6 +845,23 @@ export default function AccessControl() {
                   person approve, post or delete — actions that move money or material. Worth
                   checking the role is not the better place for it.
                 </span>
+              </div>
+            )}
+
+            {step === 'advanced' && (
+              <div style={{ margin: '0 0 14px', padding: '10px 14px', borderRadius: 12, border: '1px solid var(--line)', background: 'var(--surface)' }} aria-label="Effective sidebar modules preview">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+                    <Eye size={14} aria-hidden="true" />
+                    Visible modules in {isNationalWorkspace ? 'National' : 'plant'} sidebar ({visibleModulePreview.length})
+                  </span>
+                  {isNationalWorkspace && <span className="muted" style={{ fontSize: 11.5 }}>Strict job-role + active permission enforcement</span>}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {visibleModulePreview.map((m) => (
+                    <span key={m.id} className="pill pill--info pill--tiny">{m.label}</span>
+                  ))}
+                </div>
               </div>
             )}
 

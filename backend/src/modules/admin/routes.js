@@ -7,7 +7,8 @@ import {
 } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, parseQuery, paginate } from '../../utils/http.js';
-import { ALL_PERMISSIONS, ROLE_TEMPLATES, MODULES, ACTIONS, MODULE_META, ACTION_META, ROLE_META } from '../../utils/permissions.js';
+import { ALL_PERMISSIONS, ROLE_TEMPLATES, MODULES, ACTIONS, MODULE_META, ACTION_META, ROLE_META, ROLE_HIERARCHY } from '../../utils/permissions.js';
+import { ensureSystemRolesOnce } from '../../services/ensureSystemRoles.js';
 import { TIERS } from '../../middleware/authz.js';
 import { recordAudit } from '../../services/audit.js';
 import { withLock } from '../../services/locks.js';
@@ -188,7 +189,10 @@ router.use('/users', crudRouter({
   }
 }));
 
-router.use('/roles', crudRouter({ model: Role, module: 'admin', entityType: 'Role', searchable: ['code', 'name'] }));
+router.use('/roles', asyncHandler(async (_req, _res, next) => {
+  await ensureSystemRolesOnce().catch(() => {});
+  next();
+}), crudRouter({ model: Role, module: 'admin', entityType: 'Role', searchable: ['code', 'name'] }));
 router.use('/departments', crudRouter({ model: Department, module: 'admin', entityType: 'Department', searchable: ['code', 'name'] }));
 /* A second plant ends "the company's only plant" (tenancy/plantScope.js solePlant) at once. */
 router.use('/plants', crudRouter({ model: Plant, module: 'admin', entityType: 'Plant', searchable: ['code', 'name'], afterCreate: () => forgetSolePlant() }));
@@ -262,6 +266,7 @@ router.get('/permissions', authenticate, requirePermission('admin.read'), asyncH
     moduleMeta: MODULE_META,
     actionMeta: ACTION_META,
     roleMeta: ROLE_META,
+    roleHierarchy: ROLE_HIERARCHY,
     tiers: TIERS
   })));
 

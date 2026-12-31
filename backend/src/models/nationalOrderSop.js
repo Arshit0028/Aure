@@ -4,10 +4,44 @@ const { Schema } = mongoose;
 const oid = ref => ({ type: Schema.Types.ObjectId, ref });
 
 export const PRODUCT_TRACKS = Object.freeze([
-  { key: 'SS_FURNITURE', label: 'SS Furniture', surfaceGuide: 'Polishing / Matt Finish / Mirror Finish' },
-  { key: 'CLEAN_ROOM', label: 'Clean Room Equipment', surfaceGuide: 'SS 304/316 Matt Finish + HEPA H14 / ISO Class Check' },
-  { key: 'MS_FURNITURE', label: 'MS Furniture', surfaceGuide: 'Powder Coating / Painting' },
-  { key: 'MS_PANEL', label: 'MS Panel', surfaceGuide: 'Fabrication Process / Wiring & Panel Assembly' },
+  { key: 'SS_FURNITURE', label: 'SS Furniture', surfaceGuide: 'SS 304/316L TIG Argon Weld · Buffing / Matt / Mirror (Ra <= 0.8µm) · Passivation' },
+  { key: 'CLEAN_ROOM', label: 'Clean Room Equipment', surfaceGuide: 'ISO Class 5–8 / GMP · SS 304/316L Matt Finish · HEPA H14 PAO/DOP (<0.01%) · 0.45 m/s Velocity · DQ/IQ/OQ' },
+  { key: 'MS_FURNITURE', label: 'MS Furniture', surfaceGuide: 'CRCA Sheet Fabrication · 7-Tank Pre-Treatment · Epoxy Powder Coating (60–80 µm)' },
+  { key: 'MS_PANEL', label: 'MS Panel', surfaceGuide: 'CRCA / GI Fabrication · Busbar & Control Wiring · Megger & HV Panel Testing' },
+]);
+
+export const SS_GRADES = Object.freeze(['SS 304', 'SS 316', 'SS 316L (Pharma)', 'SS 202', 'PCGI / GI', 'MS CRCA']);
+export const SS_FINISHES = Object.freeze([
+  'Matt / Satin (#4 · Ra <= 0.8µm)',
+  'Pharma Mirror (#8 · Ra <= 0.4µm)',
+  '2B Mill Finish',
+  'Electro-Polished (GMP)',
+  'Powder Coated (60–80µm)',
+]);
+export const SS_WELD_TYPES = Object.freeze(['TIG / Argon Purged (Sanitary)', 'TIG Standard', 'MIG', 'Spot / Projection']);
+export const CLEANROOM_CLASSES = Object.freeze([
+  'ISO Class 5 (Class 100 / GMP A)',
+  'ISO Class 6 (Class 1,000)',
+  'ISO Class 7 (Class 10,000 / GMP B-C)',
+  'ISO Class 8 (Class 100,000 / GMP D)',
+]);
+export const HEPA_GRADES = Object.freeze([
+  'H14 Mini-Pleat (99.995% @ 0.3µm)',
+  'H13 Mini-Pleat (99.95% @ 0.3µm)',
+  'ULPA U15 (99.9995% @ 0.12µm)',
+  'Pre-Filter G4 + Fine F7/F9',
+]);
+
+/** End-to-end 8-department SS Material & Clean Room manufacturing blueprint for National Enterprises. */
+export const NATIONAL_MANUFACTURING_FLOW = Object.freeze([
+  { step: 1, key: 'sales', dept: 'Sales & Marketing', title: 'Order Punch & Technical Spec', route: '/sales/orders', desc: 'Capture SS Grade (304/316L), Gauge SWG, ISO Class, dimensions, PI & advance terms.' },
+  { step: 2, key: 'design', dept: 'Design & Engineering', title: 'GA Drawings & 3D Approval', route: '/design/home', desc: 'Prepare GA / fabrication drawings, airflow schematic, and freeze client approval.' },
+  { step: 3, key: 'bom', dept: 'BOM & Sheet Nesting', title: 'AI BOM & Raw Material Plan', route: '/production/boms', desc: 'Explode SS sheets, tubular frames, HEPA H14, blowers, Magnehelic gauges & hardware.' },
+  { step: 4, key: 'store', dept: 'Store & Inventory', title: 'Stock Verify & Signed MIS Issue', route: '/inventory/balances', desc: 'Verify SS sheet heat/grade lot, issue via Store MIS, and log punching sheet scrap returns.' },
+  { step: 5, key: 'purchase', dept: 'Purchase (3-Day SLA)', title: 'Indent, RFQ & Vendor PO', route: '/purchase/desk', desc: 'Source short SS sheets, HEPA filters, blowers & gauges within the mandatory 3-day SLA.' },
+  { step: 6, key: 'production', dept: 'SS & Clean Room Floor', title: 'Laser/Cut, Bend, TIG Weld & Assemble', route: '/sop/fabrication', desc: 'Execute cutting, CNC punching/bending, Argon TIG welding, buffing, passivation & cleanroom assembly.' },
+  { step: 7, key: 'quality', dept: 'ISO / GMP Quality & FAT', title: 'PAO/DOP, Velocity, DQ/IQ/OQ & 4-Way QC', route: '/sop/qc-dispatch', desc: 'Verify HEPA PAO (<0.01%), 0.45 m/s velocity, particle count, Ra finish & 4-Stakeholder QC sign-off.' },
+  { step: 8, key: 'dispatch', dept: 'Packing, Dispatch & Accounts', title: 'Crating, Balance PI & Shipment', route: '/dispatch/desk', desc: 'Apply protective film, wooden crating, Packing List, verify Against-PI payment & dispatch.' },
 ]);
 
 /** Official National Group of Companies — 1. Production & Material Process Flow (16 Steps). */
@@ -117,6 +151,37 @@ const qcStakeholderSchema = new Schema({
   remarks: { type: String, default: '', maxlength: 400 },
 }, { _id: false });
 
+const ssSpecSchema = new Schema({
+  grade: { type: String, default: 'SS 304', maxlength: 50 },
+  gaugeSwg: { type: String, default: '16 SWG (1.6mm)', maxlength: 60 },
+  finish: { type: String, default: 'Matt / Satin (#4 · Ra <= 0.8µm)', maxlength: 90 },
+  weldType: { type: String, default: 'TIG / Argon Purged (Sanitary)', maxlength: 80 },
+  surfaceRoughnessRa: { type: String, default: '', maxlength: 40 },
+  sheetNestingYieldPct: { type: Number, min: 0, max: 100 },
+  passivationDone: { type: Boolean, default: false },
+  dimensionalCheckPassed: { type: Boolean, default: false },
+  inspectorNote: { type: String, default: '', maxlength: 400 },
+}, { _id: false });
+
+const cleanRoomSpecSchema = new Schema({
+  isoClass: { type: String, default: 'ISO Class 5 (Class 100 / GMP A)', maxlength: 80 },
+  hepaFilterGrade: { type: String, default: 'H14 Mini-Pleat (99.995% @ 0.3µm)', maxlength: 90 },
+  hepaSerialNo: { type: String, default: '', maxlength: 80 },
+  airVelocityMs: { type: String, default: '', maxlength: 40 },
+  dopPaoLeakPct: { type: String, default: '', maxlength: 40 },
+  diffPressurePa: { type: String, default: '', maxlength: 40 },
+  noiseDb: { type: String, default: '', maxlength: 40 },
+  luxLevel: { type: String, default: '', maxlength: 40 },
+  particleCountPassed: { type: Boolean, default: false },
+  validationPack: {
+    dq: { type: Boolean, default: false },
+    iq: { type: Boolean, default: false },
+    oq: { type: Boolean, default: false },
+    pq: { type: Boolean, default: false },
+    calibrationCerts: { type: Boolean, default: false },
+  },
+}, { _id: false });
+
 const dailyReportSchema = new Schema({
   date: { type: String, required: true, maxlength: 20 },
   supervisorName: { type: String, required: true, maxlength: 140 },
@@ -151,6 +216,8 @@ const nationalOrderSopSchema = new Schema({
   purchaseFollowUpNote: { type: String, default: '', maxlength: 500 },
   preSteps: { type: [preStepSchema], default: buildDefaultPreSteps },
   prodSteps: { type: [prodStepSchema], default: buildDefaultProdSteps },
+  ssSpec: { type: ssSpecSchema, default: () => ({}) },
+  cleanRoomSpec: { type: cleanRoomSpecSchema, default: () => ({}) },
   sheetWastage: { type: [wastageReceiptSchema], default: [] },
   qcSignoffs: {
     marketing: { type: qcStakeholderSchema, default: () => ({}) },
@@ -174,7 +241,7 @@ const nationalOrderSopSchema = new Schema({
 
 nationalOrderSopSchema.index({ plant: 1, salesOrder: 1 }, { unique: true });
 
-/** Pure progress & SLA calculator for National Order SOP records. */
+/** Pure progress, SLA & SS/Clean Room technical validation calculator for National Order SOP records. */
 export function computeSopMetrics(sop, nowMs = Date.now()) {
   const pre = Array.isArray(sop?.preSteps) ? sop.preSteps : [];
   const prod = Array.isArray(sop?.prodSteps) ? sop.prodSteps : [];
@@ -203,6 +270,34 @@ export function computeSopMetrics(sop, nowMs = Date.now()) {
   const packingDone = prod.some(s => s.code === 'F12' && s.status === 'DONE') || Boolean(gate.packingListNo);
   const dispatchReady = Boolean(gate.advancePaymentVerified && gate.againstPiPaymentVerified && qcAllSigned && packingDone);
 
+  // SS Fabrication Engineering Readiness
+  const ss = sop?.ssSpec || {};
+  const ssChecks = [
+    Boolean(ss.grade),
+    Boolean(ss.gaugeSwg),
+    Boolean(ss.finish),
+    Boolean(ss.passivationDone),
+    Boolean(ss.dimensionalCheckPassed),
+  ];
+  const ssChecksDone = ssChecks.filter(Boolean).length;
+  const ssQcReady = Boolean(ss.passivationDone && ss.dimensionalCheckPassed);
+
+  // Clean Room ISO / GMP FAT & Validation Pack Readiness
+  const cr = sop?.cleanRoomSpec || {};
+  const vp = cr.validationPack || {};
+  const crChecks = [
+    Boolean(cr.hepaSerialNo),
+    Boolean(cr.airVelocityMs),
+    Boolean(cr.dopPaoLeakPct),
+    Boolean(cr.particleCountPassed),
+    Boolean(vp.dq),
+    Boolean(vp.iq),
+    Boolean(vp.oq),
+    Boolean(vp.calibrationCerts),
+  ];
+  const cleanRoomChecksDone = crChecks.filter(Boolean).length;
+  const cleanRoomValidationPct = Math.round((cleanRoomChecksDone / crChecks.length) * 100);
+
   return {
     preDone,
     preTotal,
@@ -218,6 +313,12 @@ export function computeSopMetrics(sop, nowMs = Date.now()) {
     followUpDaysLeft,
     wastageReceiptsCount: (sop?.sheetWastage || []).length,
     dprCount: (sop?.dailyReports || []).length,
+    ssChecksDone,
+    ssChecksTotal: ssChecks.length,
+    ssQcReady,
+    cleanRoomChecksDone,
+    cleanRoomChecksTotal: crChecks.length,
+    cleanRoomValidationPct,
     dispatchReady,
   };
 }

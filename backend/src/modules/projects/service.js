@@ -60,12 +60,23 @@ async function readLargeAttachment(id){
   return Buffer.concat(chunks);
 }
 const permit=(actor,key)=>actor.permissionSet?.has(key)||actor.permissionSet?.has('*');
+const hasRole=(actor,...codes)=>Array.isArray(actor?.roleCodes)&&actor.roleCodes.some(c=>codes.includes(c));
 const admin=actor=>permit(actor,'admin.update');
 const internal=actor=>['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>permit(actor,k));
 const assertViewer=(p,actor)=>{if(!internal(actor)&&!p.viewers.some(id=>same(id,actor._id)))throw notFound('Project not found in the working plant.');};
-const isManager=(p,a)=>admin(a)||same(p.manager,a._id);
+const isProjectLead=a=>admin(a)||hasRole(a,'PROJECT_MANAGER','PLANT_HEAD','MANAGEMENT');
+const isSupervisor=a=>hasRole(a,'PROJECT_SUPERVISOR');
+const canWriteProject=a=>permit(a,'projects.update')||permit(a,'projects.create');
+const isManager=(p,a)=>isProjectLead(a)||same(p.manager,a._id)||(p.createdBy&&same(p.createdBy,a._id));
+const canDraftProject=(p,a)=>isManager(p,a)||(canWriteProject(a)&&(permit(a,'projects.create')||isSupervisor(a)));
 const requireManager=(p,a)=>{if(!isManager(p,a))throw forbidden('Only the project manager or administrator can take this action.');};
-const requirePoint=(p,point,a)=>{if(!isManager(p,a)&&!same(point.manager,a._id))throw forbidden('This BOQ point is not assigned to you.');};
+const requireDrafter=(p,a)=>{if(!canDraftProject(p,a))throw forbidden('Project manager, supervisor, or project creation permission is required for this action.');};
+const requirePoint=(p,point,a)=>{
+  if(isManager(p,a)||same(point.manager,a._id))return;
+  const hasPointAssignment=(p.points||[]).some(x=>same(x.manager,a._id));
+  if(!hasPointAssignment&&(permit(a,'projects.create')||isSupervisor(a)))return;
+  throw forbidden('This BOQ point is not assigned to you.');
+};
 const validId=(value,label='Record')=>{if(!mongoose.isValidObjectId(value))throw badRequest(label+' is invalid.');return value;};
 function date(value,label,required=false){if(!value&&!required)return undefined;if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))throw badRequest(label+' must be a date.');const d=new Date(value+'T00:00:00.000Z');if(!Number.isFinite(+d)||d.toISOString().slice(0,10)!==value)throw badRequest(label+' is invalid.');return d;}
 function work(p){if(!['IN_PROGRESS','TESTING'].includes(p.status))throw conflict('Project execution is not open.');}
@@ -761,14 +772,14 @@ export async function detail(plant,id,actor,{page=1}={}){
     const st=poBillingMap.get(String(o._id))||{billedGrandPaise:0,paidPaise:0,billCount:0};
     return {...o,billedGrandPaise:st.billedGrandPaise,paidPaise:st.paidPaise,billCount:st.billCount};
   });
-  return {canRequestBoq:allowedPoints(projectObj,actor).length>0,canAdminProject:isProjectAdmin(actor),requisitionCount,project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated:canReadPurchase&&purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
+  return {canRequestBoq:allowedPoints(projectObj,actor).length>0,canAdminProject:isProjectAdmin(actor),canOperate:canDraftProject(p,actor),projectRole:isProjectLead(actor)?'PROJECT_MANAGER':isSupervisor(actor)?'PROJECT_SUPERVISOR':(same(p.manager,actor._id)?'PROJECT_MANAGER':'MEMBER'),requisitionCount,project:projectObj,events,raBills,paymentEvents,docs,moneyFlow,vendorCash,purchaseOrders:enrichedPos,purchaseTruncated:canReadPurchase&&purchaseTruncated,pendingPurchaseBills,financials,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
   const kind=String(body.kind);
   if(!['ANNEXURE','AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
-  if(!['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))requireManager(p,actor);
-  else if(!isManager(p,actor)&&!p.points.some(x=>same(x.manager,actor._id)))throw forbidden('You are not assigned to a BOQ point.');
+  if(!['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))requireDrafter(p,actor);
+  else if(!canDraftProject(p,actor)&&!p.points.some(x=>same(x.manager,actor._id)))throw forbidden('You are not assigned to a BOQ point.');
   if(!file?.buffer?.length||file.buffer.length>MAX_PROJECT_FILE_BYTES||!/\.(pdf|xlsx|xls|csv|png|jpe?g)$/i.test(file.originalname))throw badRequest('Attach a PDF, Excel, CSV or image up to 32 MB.');
   const gridfsId=large?.get(0);
   if(file.buffer.length>INLINE_DOCUMENT_BYTES&&!gridfsId)throw conflict('Large attachment was not staged.');
@@ -784,7 +795,7 @@ export async function uploadDocument({plant,id,actor,body,file,large,session}){
 export async function documentAction({plant,id,docId,actor,action,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
   const d=await Doc.findOne({plant,project:p._id,_id:validId(docId)}).session(session);if(!d)throw notFound('Document not found.');
-  if(action==='SUBMIT'){requireManager(p,actor);if(!['DRAFT','REVISE'].includes(d.status))throw conflict('Document is not a draft.');d.status='SUBMITTED';}
+  if(action==='SUBMIT'){requireDrafter(p,actor);if(!['DRAFT','REVISE'].includes(d.status))throw conflict('Document is not a draft.');d.status='SUBMITTED';}
   else{assertApprover(p,actor,d);if(d.status!=='SUBMITTED'||!['APPROVE','REVISE'].includes(action))throw conflict('Submit the document before deciding.');d.status=action==='APPROVE'?'APPROVED':'REVISE';d.approvedBy=actor._id;d.approvedAt=new Date();}
   p.version++;await p.save({session});await d.save({session});await audit(p,actor,'UPDATE','Document '+action+' '+d.kind+' revision '+d.revision,session);
   const snap={_id:p._id,number:p.number,name:p.name,clientName:p.clientName};
@@ -827,6 +838,7 @@ export async function actionProject({plant,id,body,actor,session}){
   let e;
   const add=(kind,data,extra={})=>event(p,actor,key,kind,{...data,fingerprint},session,{point:pt?._id,...extra});
   const need=permission=>{if(!permit(actor,permission))throw forbidden('Missing '+permission+'.');};
+  const needWrite=()=>{if(!canWriteProject(actor))throw forbidden('Missing projects.update or projects.create.');};
   if(action==='HEADER'){
     need('projects.update');requireManager(p,actor);if(!['TENDERING','AWARDED'].includes(p.status))throw conflict('Contract header is locked after execution starts.');
     const award=text(body.awardNo||p.awardNo||'','Award no.',120,false),po=text(body.poNo||p.poNo||'','PO no.',120,false);
@@ -846,22 +858,22 @@ export async function actionProject({plant,id,body,actor,session}){
     }
     p.contractKey=digest([identity(p.clientName),identity(award||po||p.tenderNo),identity(p.schedule)]);p.awardNo=award;p.poNo=po;p.awardDate=aDate;p.completionDate=cDate;e=await add('STATUS',{header:true,awardNo:award,poNo:po,...(p.awardValue!==undefined?{awardValue:p.awardValue,awardTaxBasis:p.awardTaxBasis}:{})});
   }else if(action==='VIEWER'){
-    need('projects.update');requireManager(p,actor);const viewer=await assignedUser(body.viewer,plant,session);if(body.remove===true)p.viewers=p.viewers.filter(id=>!same(id,viewer));else if(!p.viewers.some(id=>same(id,viewer))){if(p.viewers.length>=100)throw badRequest('Maximum 100 assigned viewers.');p.viewers.push(viewer);}e=await add('ASSIGNMENT',{viewer,remove:body.remove===true});
+    needWrite();requireManager(p,actor);const viewer=await assignedUser(body.viewer,plant,session);if(body.remove===true)p.viewers=p.viewers.filter(id=>!same(id,viewer));else if(!p.viewers.some(id=>same(id,viewer))){if(p.viewers.length>=100)throw badRequest('Maximum 100 assigned viewers.');p.viewers.push(viewer);}e=await add('ASSIGNMENT',{viewer,remove:body.remove===true});
   }else if(action==='STATUS'){
-    need('projects.update');requireManager(p,actor);const target=text(body.target,'Status',30);
+    needWrite();requireManager(p,actor);const target=text(body.target,'Status',30);
     if(target==='CLOSED')throw forbidden('Request final closure from the approval tab.');
     const docs=await currentDocs(p,session),approved=new Set([...docs.values()].filter(d=>d.status==='APPROVED').map(d=>d.kind));
     if(!canTransition(p.status,target,approved))throw conflict('Status transition is not allowed, or required documents have not been approved.');
     if(target==='AWARDED'&&!p.awardNo&&!p.poNo)throw conflict('Recognise an award or PO before marking awarded.');
     const from=p.status;p.status=target;e=await add('STATUS',{from,target});
   }else if(action==='ASSIGN'){
-    need('projects.update');requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
+    needWrite();requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
     const manager=await assignedUser(body.manager,plant,session);pt.manager=manager;e=await add('ASSIGNMENT',{manager});
   }else if(action==='BUDGET'){
-    need('projects.update');requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
+    needWrite();requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
     pt.budget=paise(body.amount,'Point budget',true);e=await add('BUDGET',{budget:pt.budget});
   }else if(action==='EXECUTION_MODE'){
-    need('projects.update');requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
+    needWrite();requireManager(p,actor);if(!pt)throw badRequest('Choose a point.');
     const mode=identity(body.executionMode);
     if(!['IN_HOUSE','SUBCONTRACT','MIXED'].includes(mode))throw badRequest('Choose In-House, Subcontract, or Mixed execution mode.');
     pt.executionMode=mode;
@@ -879,7 +891,7 @@ export async function actionProject({plant,id,body,actor,session}){
     }
     e=await add('ASSIGNMENT',{policy:true,...p.toObject().approvalMatrix});
   }else if(action==='MATERIAL_PLAN'){
-    need('projects.update');work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
+    needWrite();work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
     const item=await owned('Item',body.item,plant,session,'sku name type uom isActive isSerialTracked');
     if(!item.isActive||item.type==='SERVICE'||item.isSerialTracked)throw badRequest('Choose an active, non-serialized stock item.');
     if(material(pt,item._id))throw conflict('Material plan already exists. Request an excess limit instead.');
@@ -887,7 +899,7 @@ export async function actionProject({plant,id,body,actor,session}){
     const planned=number(body.quantity,'Material plan quantity');
     e=await add('MATERIAL_PLAN',{item:item._id,sku:item.sku,name:item.name,uom:unit.code,planned,source:text(body.reason,'Takeoff basis / reason',500)},{status:'PENDING'});
   }else if(action==='EXCESS'){
-    need('projects.update');work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
+    needWrite();work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
     const m=body.item?material(pt,body.item):null;if(body.item&&!m)throw badRequest('Approve a material plan first.');
     const planned=m?m.planned:pt.quantity,used=m?m.issued:pt.executed,allowed=m?m.approvedLimit:pt.executedLimit,requested=number(body.quantity,'Requested additional quantity');
     const check=checkExcess({planned,used,requested,approvedLimit:allowed});
@@ -915,11 +927,11 @@ export async function actionProject({plant,id,body,actor,session}){
     created.amount=value;created.data={...created.data,ledger:entries.map(l=>({id:l._id,quantity:l.quantity,unitCost:l.unitCost,value:l.value,batch:l.batchNo}))};await created.save({session});e=created;
     m.issued=check.next;pt.materialCost+=value;p.totalMaterial+=value;
   }else if(action==='EXECUTION'){
-    need('projects.update');work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
+    needWrite();work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
     const qty=number(body.quantity,'Executed quantity'),check=checkExcess({planned:pt.quantity,used:pt.executed,requested:qty,approvedLimit:pt.executedLimit});if(check.requiresApproval)throw conflict('Executed quantity exceeds approved BOQ. Raise an excess request.',check);
     pt.executed=check.next;e=await add('EXECUTION',{quantity:qty,rate:pt.rate,cumulative:pt.executed,reference:text(body.reference||'','Measurement reference',200,false)},{date:dateOrNow(body.date)});
   }else if(action==='EXPENSE'){
-    need('projects.update');if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
+    needWrite();if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
     if(!['IN_PROGRESS','TESTING','COMPLETED'].includes(p.status))throw conflict('Expenses require an executing or completed project.');
     const description=text(body.description,'Expense description',500),category=text(body.category,'Expense category',100);
     const evidenceId=await evidence(p,body.evidence,'EXPENSE_EVIDENCE',session);
@@ -963,18 +975,18 @@ export async function actionProject({plant,id,body,actor,session}){
     const sourceKey='PAYMENT:'+digest([direction,identity(ref)]);
     e=await add('PAYMENT',{direction,reference:ref,evidence:proof,expense:linked?String(linked._id):undefined,trackingOnly:true},{cash:amount,sourceKey,date:dateOrNow(body.date)});
   }else if(action==='RA_BILL'){
-    need('projects.update');requireManager(p,actor);if(!['IN_PROGRESS','TESTING','COMPLETED'].includes(p.status))throw conflict('Project is not available for billing.');
+    needWrite();requireDrafter(p,actor);if(!['IN_PROGRESS','TESTING','COMPLETED'].includes(p.status))throw conflict('Project is not available for billing.');
     if(!Array.isArray(body.lines)||!body.lines.length||body.lines.length>p.points.length)throw badRequest('Choose measured bill quantities.');
     const seen=new Set();const lines=body.lines.map(l=>{const x=getPoint(p,l.point),q=number(l.quantity,'Bill quantity');if(seen.has(String(x._id)))throw badRequest('Duplicate bill point.');seen.add(String(x._id));if(qtyAdd(x.billed,q)>x.executed)throw conflict('Bill exceeds executed quantity at '+x.code+'.');return {point:String(x._id),code:x.code,quantity:q,rate:x.rate,amount:extendedPaise(q,x.rate),cumulativeBefore:x.billed,expenses:x.expenses+x.materialCost};});
     if(body.final===true&&p.status!=='COMPLETED')throw conflict('Final bill requires project completion.');
     const values=raValue(lines,body.discountKind,body.discountValue);
     e=await add('RA_BILL',{lines,...values,final:body.final===true,number:'RA-'+p.number+'-'+p.version,revision:p.revision},{status:'PENDING',amount:values.net,date:dateOrNow(body.date)});
   }else if(action==='REVISION'){
-    need('projects.update');requireManager(p,actor);if(!Array.isArray(body.changes)||!body.changes.length||body.changes.length>p.points.length)throw badRequest('Provide revised quantities or rates.');
+    needWrite();requireManager(p,actor);if(!Array.isArray(body.changes)||!body.changes.length||body.changes.length>p.points.length)throw badRequest('Provide revised quantities or rates.');
     const seen=new Set();const changes=body.changes.map(l=>{const x=getPoint(p,l.point);if(seen.has(String(x._id)))throw badRequest('Duplicate revised point.');seen.add(String(x._id));const quantity=number(l.quantity,'Revised quantity'),rate=number(l.rate,'Revised rate',{zero:true,decimals:12});if(quantity<Math.max(x.executed,x.billed))throw conflict('Revised quantity cannot be below actual execution or billing.');return {point:String(x._id),code:x.code,oldQuantity:x.quantity,oldRate:x.rate,oldAmount:x.amount,quantity,rate,amount:extendedPaise(quantity,rate)};});
     e=await add('REVISION',{changes,revision:p.revision,reason:text(body.reason,'Revision reason',500)},{status:'PENDING'});
   }else if(action==='CLOSE'){
-    need('projects.update');requireManager(p,actor);if(p.status!=='COMPLETED')throw conflict('Complete project testing and commissioning before closure.');
+    needWrite();requireManager(p,actor);if(p.status!=='COMPLETED')throw conflict('Complete project testing and commissioning before closure.');
     e=await add('STATUS',{target:'CLOSED',reason:text(body.reason,'Closure note',500)},{status:'PENDING'});
   }else throw badRequest('Unknown project action.');
   p.version++;await p.save({session});await audit(p,actor,'UPDATE',action+' against '+(pt?.code||p.number),session);

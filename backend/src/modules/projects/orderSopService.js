@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 import {
   NationalOrderSop,
   PRODUCT_TRACKS,
+  SS_GRADES,
+  SS_FINISHES,
+  SS_WELD_TYPES,
+  CLEANROOM_CLASSES,
+  HEPA_GRADES,
+  NATIONAL_MANUFACTURING_FLOW,
   PRE_PRODUCTION_STEPS,
   PRODUCTION_STEPS,
   SUPERVISOR_DUTIES,
@@ -156,6 +162,8 @@ export async function listNationalSops({ plant }) {
       productTrack: sop.productTrack,
       supervisorName: sop.supervisorName || '',
       materialAvailability: sop.materialAvailability || 'UNCHECKED',
+      ssSpec: sop.ssSpec || {},
+      cleanRoomSpec: sop.cleanRoomSpec || {},
       proformaCount: pis.length,
       latestProforma: pis[0]?.number || '',
       workOrderCount: wos.length,
@@ -178,6 +186,12 @@ export async function listNationalSops({ plant }) {
     rows,
     catalogs: {
       productTracks: PRODUCT_TRACKS,
+      ssGrades: SS_GRADES,
+      ssFinishes: SS_FINISHES,
+      ssWeldTypes: SS_WELD_TYPES,
+      cleanRoomClasses: CLEANROOM_CLASSES,
+      hepaGrades: HEPA_GRADES,
+      manufacturingFlow: NATIONAL_MANUFACTURING_FLOW,
       preSteps: PRE_PRODUCTION_STEPS,
       prodSteps: PRODUCTION_STEPS,
       supervisorDuties: SUPERVISOR_DUTIES,
@@ -207,7 +221,7 @@ export async function getOrderSop({ plant, salesOrderId, actor }) {
   ]);
 
   const supervisors = User && plantUserIds.length
-    ? await User.find({ _id: { $in: plantUserIds }, isActive: { $ne: false } }).select('name email').sort({ name: 1 }).limit(80).lean()
+    ? await User.find({ _id: { $in: plantUserIds }, isActive: { $ne: false } }).select('name email roles').populate('roles', 'code name').sort({ name: 1 }).limit(80).lean()
     : [];
 
   const sopObj = sop.toObject();
@@ -219,6 +233,12 @@ export async function getOrderSop({ plant, salesOrderId, actor }) {
     supervisors,
     catalogs: {
       productTracks: PRODUCT_TRACKS,
+      ssGrades: SS_GRADES,
+      ssFinishes: SS_FINISHES,
+      ssWeldTypes: SS_WELD_TYPES,
+      cleanRoomClasses: CLEANROOM_CLASSES,
+      hepaGrades: HEPA_GRADES,
+      manufacturingFlow: NATIONAL_MANUFACTURING_FLOW,
       preSteps: PRE_PRODUCTION_STEPS,
       prodSteps: PRODUCTION_STEPS,
       supervisorDuties: SUPERVISOR_DUTIES,
@@ -342,6 +362,45 @@ export async function updateOrderSop({ plant, salesOrderId, body, actor }) {
       f09.updatedBy = actor?._id;
       f09.updatedByName = actorName;
       f09.updatedAt = new Date();
+    }
+  }
+
+  // Update SS Material Fabrication Engineering Spec & Checks
+  if (body?.ssSpec && typeof body.ssSpec === 'object') {
+    const s = body.ssSpec;
+    if (!sop.ssSpec) sop.ssSpec = {};
+    if (s.grade !== undefined) sop.ssSpec.grade = text(s.grade || '', 'SS material grade', 50, false);
+    if (s.gaugeSwg !== undefined) sop.ssSpec.gaugeSwg = text(s.gaugeSwg || '', 'Sheet gauge / thickness', 60, false);
+    if (s.finish !== undefined) sop.ssSpec.finish = text(s.finish || '', 'Surface finish', 90, false);
+    if (s.weldType !== undefined) sop.ssSpec.weldType = text(s.weldType || '', 'Weld process', 80, false);
+    if (s.surfaceRoughnessRa !== undefined) sop.ssSpec.surfaceRoughnessRa = text(s.surfaceRoughnessRa || '', 'Surface roughness Ra', 40, false);
+    if (s.sheetNestingYieldPct !== undefined && String(s.sheetNestingYieldPct).trim() !== '') {
+      const y = Number(s.sheetNestingYieldPct);
+      if (Number.isFinite(y) && y >= 0 && y <= 100) sop.ssSpec.sheetNestingYieldPct = Number(y.toFixed(1));
+    }
+    if (s.passivationDone !== undefined) sop.ssSpec.passivationDone = Boolean(s.passivationDone);
+    if (s.dimensionalCheckPassed !== undefined) sop.ssSpec.dimensionalCheckPassed = Boolean(s.dimensionalCheckPassed);
+    if (s.inspectorNote !== undefined) sop.ssSpec.inspectorNote = text(s.inspectorNote || '', 'SS fabrication note', 400, false);
+  }
+
+  // Update Clean Room ISO/GMP Validation & FAT Specs
+  if (body?.cleanRoomSpec && typeof body.cleanRoomSpec === 'object') {
+    const c = body.cleanRoomSpec;
+    if (!sop.cleanRoomSpec) sop.cleanRoomSpec = { validationPack: {} };
+    if (!sop.cleanRoomSpec.validationPack) sop.cleanRoomSpec.validationPack = {};
+    if (c.isoClass !== undefined) sop.cleanRoomSpec.isoClass = text(c.isoClass || '', 'ISO / GMP class', 80, false);
+    if (c.hepaFilterGrade !== undefined) sop.cleanRoomSpec.hepaFilterGrade = text(c.hepaFilterGrade || '', 'HEPA filter grade', 90, false);
+    if (c.hepaSerialNo !== undefined) sop.cleanRoomSpec.hepaSerialNo = text(c.hepaSerialNo || '', 'HEPA serial number', 80, false);
+    if (c.airVelocityMs !== undefined) sop.cleanRoomSpec.airVelocityMs = text(c.airVelocityMs || '', 'Air velocity (m/s)', 40, false);
+    if (c.dopPaoLeakPct !== undefined) sop.cleanRoomSpec.dopPaoLeakPct = text(c.dopPaoLeakPct || '', 'DOP / PAO leak %', 40, false);
+    if (c.diffPressurePa !== undefined) sop.cleanRoomSpec.diffPressurePa = text(c.diffPressurePa || '', 'Differential pressure (Pa)', 40, false);
+    if (c.noiseDb !== undefined) sop.cleanRoomSpec.noiseDb = text(c.noiseDb || '', 'Noise level (dB)', 40, false);
+    if (c.luxLevel !== undefined) sop.cleanRoomSpec.luxLevel = text(c.luxLevel || '', 'Illumination (Lux)', 40, false);
+    if (c.particleCountPassed !== undefined) sop.cleanRoomSpec.particleCountPassed = Boolean(c.particleCountPassed);
+    if (c.validationPack && typeof c.validationPack === 'object') {
+      for (const k of ['dq', 'iq', 'oq', 'pq', 'calibrationCerts']) {
+        if (c.validationPack[k] !== undefined) sop.cleanRoomSpec.validationPack[k] = Boolean(c.validationPack[k]);
+      }
     }
   }
 

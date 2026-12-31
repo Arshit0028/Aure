@@ -1,7 +1,9 @@
 import { memo, useMemo } from "react";
 import { NavLink } from "react-router-dom";
+import { motion } from "framer-motion";
 import { PanelLeftClose } from "lucide-react";
 import { cn } from "../../lib/cn.js";
+import { spring } from "../../theme/motion.js";
 import { Button } from "../ui.jsx";
 import { isNavItemActive } from "./navMatch.js";
 
@@ -23,10 +25,18 @@ const SideLink = memo(function SideLink({ item, moduleId, active, count, onNavig
         active && "ms-side-link--active",
       )}
     >
-      <span className={cn("ms-side-icon", item.hint && "mt-px")}>
+      {active && (
+        <motion.span
+          layoutId={`ms-side-active-${moduleId}`}
+          transition={spring.layout}
+          className="ms-side-pill"
+          aria-hidden="true"
+        />
+      )}
+      <span className={cn("ms-side-icon relative z-10", item.hint && "mt-px")}>
         <Icon className="size-[16px]" strokeWidth={1.8} aria-hidden="true" />
       </span>
-      <span className="min-w-0 flex-1 break-words">
+      <span className="relative z-10 min-w-0 flex-1 break-words">
         {item.label}
         {item.hint && (
           <span className="mt-0.5 block text-[11.5px] font-normal leading-snug text-tertiary">
@@ -37,7 +47,7 @@ const SideLink = memo(function SideLink({ item, moduleId, active, count, onNavig
       {count > 0 && (
         <span
           className={cn(
-            "ml-auto grid h-4.5 min-w-5 place-items-center rounded-full px-1.5 font-mono text-[10.5px] font-semibold",
+            "relative z-10 ml-auto grid h-4.5 min-w-5 place-items-center rounded-full px-1.5 font-mono text-[10.5px] font-semibold",
             item.tone === "risk"
               ? "bg-rose-500 text-white"
               : item.tone === "warn"
@@ -110,7 +120,14 @@ const ModuleSidebar = memo(function ModuleSidebar({
           </p>
         </div>
 
-        <nav aria-label={`${module.label} navigation`} className="ms-side-nav min-h-0 flex-1 space-y-4 overflow-y-auto">
+        <motion.nav
+          key={module.id}
+          initial={{ opacity: 0, x: -6 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          aria-label={`${module.label} navigation`}
+          className="ms-side-nav min-h-0 flex-1 space-y-4 overflow-y-auto"
+        >
           {module.sections.map((section, i) => (
             <div key={section.label || i}>
               {section.label && (
@@ -132,7 +149,7 @@ const ModuleSidebar = memo(function ModuleSidebar({
               </div>
             </div>
           ))}
-        </nav>
+        </motion.nav>
       </div>
     </div>
   );

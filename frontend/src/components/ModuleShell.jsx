@@ -147,11 +147,17 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
 
   const userPerms = user?.permissions;
   const userRoles = user?.roleCodes;
+  const userExtraPerms = user?.extraPermissions;
   const permissionSet = useMemo(() => new Set(userPerms || []), [userPerms]);
 
   const visible = useMemo(
-    () => filterNavigation(modules, userPerms, userRoles, { national }),
-    [modules, userPerms, userRoles, national],
+    () =>
+      filterNavigation(modules, userPerms, userRoles, {
+        national,
+        strictNational: national,
+        extraPermissions: userExtraPerms,
+      }),
+    [modules, userPerms, userRoles, national, userExtraPerms],
   );
 
   // Track last active module in a ref instead of triggering a second state render on every switch.
@@ -166,8 +172,19 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const outOfReach = useMemo(() => {
     if (visible.some((m) => m.id === owner.id)) return false;
     const routePerms = permissionsFor(location.pathname);
-    return !routePerms?.some((p) => permissionSet.has(p));
-  }, [visible, owner.id, location.pathname, permissionSet]);
+    const hasRoutePerm = Boolean(routePerms?.some((p) => permissionSet.has(p) || permissionSet.has("*")));
+    if (!hasRoutePerm) return true;
+    if (!national) return false;
+    // In National Portal, hidden modules cannot be entered directly by typing a URL unless
+    // an authorized visible module explicitly declares this sub-route in `uses`.
+    const path = location.pathname;
+    const explicitlyUsed = visible.some((m) =>
+      (m.uses || []).some((u) =>
+        typeof u === "function" ? u(path) : path === u || path.startsWith(`${u}/`),
+      ),
+    );
+    return !explicitlyUsed;
+  }, [visible, owner.id, location.pathname, permissionSet, national]);
 
   const active = useMemo(
     () => visible.find((m) => m.id === owner.id) || visible[0] || EMPTY_MODULE,

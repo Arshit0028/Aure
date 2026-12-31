@@ -370,6 +370,29 @@ export async function getNationalPortalSummary({ plant, actor }) {
     })
     .filter(Boolean);
 
+  const MaterialRequest = mongoose.models.MaterialRequest;
+  const [openStoreReqs, openPlantPos] = internal
+    ? await Promise.all([
+        MaterialRequest
+          ? MaterialRequest.countDocuments({ plant: plantOid, status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'ACCEPTED', 'PARTIAL'] } })
+          : 0,
+        PurchaseOrder
+          ? PurchaseOrder.countDocuments({ plant: plantOid, status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIAL'] } })
+          : 0,
+      ])
+    : [0, 0];
+
+  const departmentPipeline = [
+    { step: 1, key: 'sales', dept: 'Sales', label: 'SS & Clean Room SOs', count: salesOrders.length, meta: `${openQuotations} open quotes`, route: '/sales/orders', perm: 'sales.read' },
+    { step: 2, key: 'design', dept: 'Design', label: 'GA & 3D Packages', count: designPackages.length, meta: `${stageCounts.docsPending} pending freeze`, route: '/design/home', perm: 'design.read' },
+    { step: 3, key: 'bom', dept: 'BOM', label: 'SS / CR BOMs', count: activeBoms.length, meta: `${stageCounts.bomPending} orders need BOM`, route: '/production/boms', perm: 'production.read' },
+    { step: 4, key: 'store', dept: 'Store', label: 'Open Requisitions', count: openStoreReqs, meta: 'MIS & sheet scrap', route: '/inventory/balances', perm: 'inventory.read' },
+    { step: 5, key: 'purchase', dept: 'Purchase', label: 'Active POs (3-Day SLA)', count: openPlantPos, meta: `${projectPos.length} project POs`, route: '/purchase/desk', perm: 'purchase.read' },
+    { step: 6, key: 'production', dept: 'Production', label: 'Active Work Orders', count: workOrders.length, meta: `${stageCounts.inProduction} on shopfloor`, route: '/production/work-orders', perm: 'production.read' },
+    { step: 7, key: 'quality', dept: 'Quality', label: 'ISO / 4-Way QC', count: inspections.length, meta: `${stageCounts.qcPending} awaiting QC`, route: '/sop/qc-dispatch', perm: 'quality.read' },
+    { step: 8, key: 'dispatch', dept: 'Dispatch', label: 'Ready & Dispatched', count: stageCounts.dispatched, meta: `${stageCounts.readyForDispatch} ready to ship`, route: '/dispatch/desk', perm: 'dispatch.read' },
+  ];
+
   return {
     internal,
     groqConfigured: Boolean(String(process.env.GROQ_API_KEY || '').trim()),
@@ -404,6 +427,7 @@ export async function getNationalPortalSummary({ plant, actor }) {
     },
     equipment: {
       stageCounts,
+      departmentPipeline,
       totalOrderValueInr: Number(totalOrderValueInr.toFixed(2)),
       totalInvoicedInr: Number(totalInvoicedInr.toFixed(2)),
       ssCatalogueCount: equipmentCatalogue.filter(x => x.division === 'SS').length,

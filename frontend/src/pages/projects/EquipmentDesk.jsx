@@ -6,19 +6,20 @@ import {
 } from 'lucide-react';
 import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { Stagger, Item } from '../../components/motion.jsx';
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
 const err = e => e?.response?.data?.error?.message || e?.message || 'Request failed.';
 
 const PRESETS = [
-  { label: 'Dynamic Pass Box', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 304 Satin Finish', cleanClass: 'ISO Class 5 (Class 100)', dimensions: '600 x 600 x 600 mm', sellingPrice: '145000' },
-  { label: 'Horizontal Laminar Air Flow (LAF)', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 304 + HEPA H14 (99.99%)', cleanClass: 'ISO Class 5', dimensions: '1200 x 600 x 600 mm', sellingPrice: '185000' },
+  { label: 'Dynamic Pass Box', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 304 Satin Finish (16 SWG)', cleanClass: 'ISO Class 5 (Class 100)', dimensions: '600 x 600 x 600 mm', sellingPrice: '145000' },
+  { label: 'Horizontal Laminar Air Flow (LAF)', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 304 + HEPA H14 (99.995%)', cleanClass: 'ISO Class 5', dimensions: '1200 x 600 x 600 mm', sellingPrice: '185000' },
   { label: 'Cleanroom Air Shower', division: 'CLEAN_ROOM', hsnSac: '84213990', uom: 'NOS', materialGrade: 'SS 304 Double Wall', cleanClass: 'ISO Class 5', dimensions: '1500 x 1200 x 2100 mm', sellingPrice: '285000' },
-  { label: 'Biosafety Cabinet Class II A2', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 304 Interior', cleanClass: 'ISO Class 5', dimensions: '1200 x 750 x 1350 mm', sellingPrice: '240000' },
+  { label: 'Biosafety Cabinet Class II A2', division: 'CLEAN_ROOM', hsnSac: '84213920', uom: 'NOS', materialGrade: 'SS 316L Pharma Interior', cleanClass: 'ISO Class 5 (GMP A)', dimensions: '1200 x 750 x 1350 mm', sellingPrice: '240000' },
   { label: 'Modular Cleanroom Wall Panel (PUF)', division: 'CLEAN_ROOM', hsnSac: '73089090', uom: 'SQM', materialGrade: 'PCGI / SS 304 · 50mm PUF', cleanClass: 'ISO Class 7 / 8', dimensions: '1200 x 3000 x 50 mm', sellingPrice: '3800' },
-  { label: 'SS 304 Cleanroom Work Table', division: 'SS', hsnSac: '94032090', uom: 'NOS', materialGrade: 'SS 304 · 16 SWG Matt', cleanClass: 'GMP Grade', dimensions: '1800 x 750 x 850 mm', sellingPrice: '32000' },
-  { label: 'SS 304 Material Transfer Trolley', division: 'SS', hsnSac: '87168010', uom: 'NOS', materialGrade: 'SS 304 Tubular Frame', cleanClass: 'GMP Grade', dimensions: '900 x 600 x 900 mm', sellingPrice: '24500' },
-  { label: 'SS 304 Garment Storage Cabinet', division: 'SS', hsnSac: '94032090', uom: 'NOS', materialGrade: 'SS 304 · HEPA Optional', cleanClass: 'GMP Grade', dimensions: '1200 x 500 x 1950 mm', sellingPrice: '68000' },
+  { label: 'SS 304 Cleanroom Work Table', division: 'SS', hsnSac: '94032090', uom: 'NOS', materialGrade: 'SS 304 · 16 SWG Matt (Ra <= 0.8um)', cleanClass: 'GMP Grade', dimensions: '1800 x 750 x 850 mm', sellingPrice: '32000' },
+  { label: 'SS 304 Material Transfer Trolley', division: 'SS', hsnSac: '87168010', uom: 'NOS', materialGrade: 'SS 304 TIG Argon Tubular Frame', cleanClass: 'GMP Grade', dimensions: '900 x 600 x 900 mm', sellingPrice: '24500' },
+  { label: 'SS 304 Garment Storage Cabinet', division: 'SS', hsnSac: '94032090', uom: 'NOS', materialGrade: 'SS 304 · HEPA H14 Optional', cleanClass: 'GMP Grade', dimensions: '1200 x 500 x 1950 mm', sellingPrice: '68000' },
 ];
 
 const BLANK_FORM = {
@@ -107,6 +108,18 @@ export default function EquipmentDesk() {
 
   const equip = summary?.equipment || {};
   const stages = equip.stageCounts || {};
+  const deptPipeline = Array.isArray(equip.departmentPipeline) && equip.departmentPipeline.length
+    ? equip.departmentPipeline
+    : [
+        { step: 1, key: 'sales', dept: 'Sales', label: 'SS & Clean Room SOs', count: stages.orders || 0, meta: inr.format(equip.totalOrderValueInr || 0), route: '/sales/orders' },
+        { step: 2, key: 'design', dept: 'Design', label: 'GA & 3D Drawings', count: stages.docsPending || 0, meta: 'GA / DQ-IQ-OQ pack', route: '/design/home' },
+        { step: 3, key: 'bom', dept: 'BOM', label: 'AI BOM & Nesting', count: stages.bomPending || 0, meta: 'orders pending BOM', route: '/production/boms' },
+        { step: 4, key: 'store', dept: 'Store', label: 'MIS & Scrap Return', count: 0, meta: 'SS sheet heat lots', route: '/inventory/balances' },
+        { step: 5, key: 'purchase', dept: 'Purchase', label: '3-Day Purchase SLA', count: 0, meta: 'HEPA & SS sheets', route: '/purchase/desk' },
+        { step: 6, key: 'production', dept: 'Production', label: 'SS / CR Fabrication', count: stages.inProduction || 0, meta: 'Cut · TIG · Buff', route: '/sop/fabrication' },
+        { step: 7, key: 'quality', dept: 'Quality', label: 'ISO & 4-Way QC', count: stages.qcPending || 0, meta: 'PAO · 0.45 m/s · 4-Way', route: '/sop/qc-dispatch' },
+        { step: 8, key: 'dispatch', dept: 'Dispatch', label: 'Packing & Shipment', count: stages.dispatched || 0, meta: `${stages.readyForDispatch || 0} ready · ${inr.format(equip.totalInvoicedInr || 0)}`, route: '/dispatch/desk' },
+      ];
   const query = q.trim().toLowerCase();
 
   const orders = (equip.orders || []).filter(o => {
@@ -125,9 +138,9 @@ export default function EquipmentDesk() {
     <>
       <div className="np-head">
         <div>
-          <div className="np-kicker">National Enterprises · Manufacturing Division</div>
-          <h1>SS & Clean Room Equipment</h1>
-          <p>Punch Marketing Sales Orders and drive every SS & Clean Room equipment unit from BOM through Production, Quality, Documents, Dispatch, and Accounts.</p>
+          <div className="np-kicker">National Enterprises · SS 304/316L &amp; ISO Clean Room</div>
+          <h1>SS &amp; Clean Room Equipment</h1>
+          <p>End-to-end manufacturing desk from Sales Order &amp; Design GA through AI BOM, Store MIS, 3-Day Purchase SLA, TIG Fabrication, ISO/GMP QC, and Dispatch.</p>
         </div>
         <div className="np-row">
           {can('sales.create') && (
@@ -150,55 +163,29 @@ export default function EquipmentDesk() {
         <div className="np-notice np-notice-success">
           <CheckCircle2 size={17} />
           <span>
-            Activated <strong>{createdBanner.sku} — {createdBanner.name}</strong> ({createdBanner.category} shopfloor · HSN {createdBanner.hsnSac}). Ready to punch on Quotations, Sales Orders & BOMs.
+            Activated <strong>{createdBanner.sku} — {createdBanner.name}</strong> ({createdBanner.category} shopfloor · HSN {createdBanner.hsnSac}). Ready to punch on Quotations, Sales Orders &amp; BOMs.
             {' '}<Link to="/sales/orders/new" style={{ fontWeight: 650, color: 'inherit' }}>Punch Sales Order now →</Link>
           </span>
         </div>
       )}
 
-      {/* 7-Stage End-to-End Manufacturing Flow Ribbon */}
+      {/* 8-Department End-to-End SS & Clean Room Manufacturing Lifecycle */}
       <section className="np-panel">
         <div className="np-head-small">
-          <h2>End-to-end order lifecycle</h2>
-          <small style={{ color: 'var(--np-muted)' }}>Click any department to open its live National workbench</small>
+          <h2>8-Stage SS &amp; Clean Room manufacturing process</h2>
+          <small style={{ color: 'var(--np-muted)' }}>Sales → Design → BOM → Store → Purchase → Production → ISO QC → Dispatch</small>
         </div>
-        <div className="np-pipeline">
-          <Link to="/sales/orders" className="np-stage-card">
-            <span>1 · Sales Orders</span>
-            <strong>{stages.orders || 0}</strong>
-            <small>{inr.format(equip.totalOrderValueInr || 0)}</small>
-          </Link>
-          <Link to="/production/boms" className="np-stage-card">
-            <span>2 · BOM & Costing</span>
-            <strong>{stages.bomPending || 0}</strong>
-            <small>orders pending BOM</small>
-          </Link>
-          <Link to="/production/work-orders" className="np-stage-card">
-            <span>3 · Production</span>
-            <strong>{stages.inProduction || 0}</strong>
-            <small>active work orders</small>
-          </Link>
-          <Link to="/quality" className="np-stage-card">
-            <span>4 · Quality (QC)</span>
-            <strong>{stages.qcPending || 0}</strong>
-            <small>awaiting QC sign-off</small>
-          </Link>
-          <Link to="/engineering/packages" className="np-stage-card">
-            <span>5 · Documents</span>
-            <strong>{stages.docsPending || 0}</strong>
-            <small>drawings & DQ/IQ/OQ</small>
-          </Link>
-          <Link to="/dispatch" className="np-stage-card">
-            <span>6 · Dispatch</span>
-            <strong>{stages.dispatched || 0}</strong>
-            <small>{stages.readyForDispatch || 0} ready to ship</small>
-          </Link>
-          <Link to="/accounts/sales-invoices" className="np-stage-card">
-            <span>7 · Accounts</span>
-            <strong>{stages.invoiced || 0}</strong>
-            <small>{inr.format(equip.totalInvoicedInr || 0)}</small>
-          </Link>
-        </div>
+        <Stagger className="np-pipeline np-pipeline-8" gap={0.03} delay={0.02}>
+          {deptPipeline.map(d => (
+            <Item key={d.key}>
+              <Link to={d.route} className="np-stage-card">
+                <span>{d.step} · {d.dept}</span>
+                <strong>{d.count ?? 0}</strong>
+                <small>{d.meta || d.label}</small>
+              </Link>
+            </Item>
+          ))}
+        </Stagger>
       </section>
 
       {/* Filter & Search Bar */}

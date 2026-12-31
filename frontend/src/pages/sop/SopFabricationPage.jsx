@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -7,23 +7,36 @@ import {
   CheckCircle2,
   Play,
   Recycle,
+  Save,
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import { Reveal } from '../../components/motion.jsx';
 import SopStageHeader from './SopStageHeader.jsx';
 import { FABRICATION_CODES, fmtDate, stageLink, useSopOrder } from './sopContext.js';
 
 /**
- * Stage 3 — Shopfloor Fabrication & Sheet Waste (/sop/fabrication).
+ * Stage 3 — Shopfloor Fabrication, SS Engineering Spec & Sheet Waste (/sop/fabrication).
  * Guides floor supervisors sequentially from BOM/Drawing receipt and pre-cutting check
- * through Cutting, Punching (with Store Sheet Waste Return receipt), Bending, Welding,
- * Grinding, and track-specific Surface Treatment, handing over cleanly to Stage 4 (4-Way QC).
+ * through Cutting, Punching (with Store Sheet Waste Return receipt), Bending, Argon TIG Welding,
+ * Grinding, Surface Treatment (Ra <= 0.8um / Passivation), handing over cleanly to Stage 4 (ISO & 4-Way QC).
  */
 export default function SopFabricationPage() {
   const ctx = useSopOrder();
-  const { sop, catalogs, trail, selectedId, busy, loading, mutateSop, addWastage } = ctx;
+  const { sop, metrics, catalogs, trail, selectedId, busy, loading, mutateSop, addWastage } = ctx;
 
   const [opNote, setOpNote] = useState('');
+  const [ssForm, setSsForm] = useState({
+    grade: 'SS 304',
+    gaugeSwg: '16 SWG (1.6mm)',
+    finish: 'Matt / Satin (#4 · Ra <= 0.8µm)',
+    weldType: 'TIG / Argon Purged (Sanitary)',
+    surfaceRoughnessRa: '',
+    sheetNestingYieldPct: '',
+    passivationDone: false,
+    dimensionalCheckPassed: false,
+    inspectorNote: '',
+  });
   const [wasteForm, setWasteForm] = useState({
     material: '',
     sheetGrade: 'SS 304',
@@ -32,6 +45,22 @@ export default function SopFabricationPage() {
     storeReceiptNo: '',
     remarks: '',
   });
+
+  useEffect(() => {
+    if (!sop) return;
+    const s = sop.ssSpec || {};
+    setSsForm({
+      grade: s.grade || 'SS 304',
+      gaugeSwg: s.gaugeSwg || '16 SWG (1.6mm)',
+      finish: s.finish || 'Matt / Satin (#4 · Ra <= 0.8µm)',
+      weldType: s.weldType || 'TIG / Argon Purged (Sanitary)',
+      surfaceRoughnessRa: s.surfaceRoughnessRa || '',
+      sheetNestingYieldPct: s.sheetNestingYieldPct ?? '',
+      passivationDone: Boolean(s.passivationDone),
+      dimensionalCheckPassed: Boolean(s.dimensionalCheckPassed),
+      inspectorNote: s.inspectorNote || '',
+    });
+  }, [sop]);
 
   const catalogByCode = useMemo(
     () => new Map((catalogs?.prodSteps || []).map(c => [c.code, c])),
@@ -61,6 +90,14 @@ export default function SopFabricationPage() {
     );
   };
 
+  const handleSsSpecSave = async e => {
+    e.preventDefault();
+    await mutateSop(
+      { ssSpec: ssForm },
+      'SS Material fabrication spec & quality checkpoints saved.'
+    );
+  };
+
   const handleWasteSubmit = async e => {
     e.preventDefault();
     if (!wasteForm.material.trim() || !wasteForm.wasteQty || !wasteForm.storeReceiptNo.trim()) return;
@@ -79,8 +116,8 @@ export default function SopFabricationPage() {
     <>
       <SopStageHeader
         currentStageKey="fabrication"
-        title="Stage 3 · Shopfloor Fabrication & Sheet Waste"
-        subtitle="Execute operations sequentially from Cutting & Punching through Welding, Grinding, and Surface Treatment, logging punching sheet waste returned to Store."
+        title="Stage 3 · SS Fabrication, Engineering Spec & Sheet Waste"
+        subtitle="Control SS 304/316L grade, gauge, Argon TIG weld, surface finish Ra & passivation alongside all 8 shopfloor operations and Store punching scrap returns."
         ctx={ctx}
       />
 
@@ -109,6 +146,81 @@ export default function SopFabricationPage() {
             </div>
           )}
 
+          {/* SS Material Fabrication Engineering Spec & Passivation Check */}
+          <Reveal amount="some">
+            <section className="np-panel" aria-label="SS material fabrication specification">
+              <div className="np-head-small">
+                <div>
+                  <h2 style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Sparkles size={18} style={{ color: 'var(--np-accent)' }} />
+                    SS Material Fabrication Spec &amp; Passivation QC
+                  </h2>
+                  <p>Record verified stainless steel grade, SWG gauge, Argon TIG weld process, Ra surface finish, sheet nesting yield, and passivation sign-off.</p>
+                </div>
+                <span className={metrics?.ssQcReady ? 'np-status np-completed' : 'np-status np-in_progress'}>
+                  {metrics?.ssQcReady ? 'SS Fabrication QC Ready ✓' : `${metrics?.ssChecksDone ?? 0}/${metrics?.ssChecksTotal ?? 5} verified`}
+                </span>
+              </div>
+
+              <form onSubmit={handleSsSpecSave} style={{ display: 'grid', gap: 12 }}>
+                <div className="np-fields">
+                  <label className="np-field">
+                    <span>Material Grade (MOC)</span>
+                    <select value={ssForm.grade} onChange={e => setSsForm(f => ({ ...f, grade: e.target.value }))}>
+                      {(catalogs?.ssGrades || ['SS 304', 'SS 316', 'SS 316L (Pharma)', 'SS 202', 'PCGI / GI', 'MS CRCA']).map(g => (
+                        <option key={g} value={g}>{g}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="np-field">
+                    <span>Sheet Gauge / Thickness</span>
+                    <input value={ssForm.gaugeSwg} onChange={e => setSsForm(f => ({ ...f, gaugeSwg: e.target.value }))} placeholder="e.g. 16 SWG (1.6mm) / 18 SWG" />
+                  </label>
+                  <label className="np-field">
+                    <span>Surface Finish Standard</span>
+                    <select value={ssForm.finish} onChange={e => setSsForm(f => ({ ...f, finish: e.target.value }))}>
+                      {(catalogs?.ssFinishes || ['Matt / Satin (#4 · Ra <= 0.8µm)', 'Pharma Mirror (#8 · Ra <= 0.4µm)', '2B Mill Finish', 'Electro-Polished (GMP)', 'Powder Coated (60–80µm)']).map(fin => (
+                        <option key={fin} value={fin}>{fin}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="np-field">
+                    <span>Welding Process</span>
+                    <select value={ssForm.weldType} onChange={e => setSsForm(f => ({ ...f, weldType: e.target.value }))}>
+                      {(catalogs?.ssWeldTypes || ['TIG / Argon Purged (Sanitary)', 'TIG Standard', 'MIG', 'Spot / Projection']).map(w => (
+                        <option key={w} value={w}>{w}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="np-field">
+                    <span>Measured Roughness (Ra µm)</span>
+                    <input value={ssForm.surfaceRoughnessRa} onChange={e => setSsForm(f => ({ ...f, surfaceRoughnessRa: e.target.value }))} placeholder="e.g. 0.45 µm" />
+                  </label>
+                  <label className="np-field">
+                    <span>Sheet Nesting Yield (%)</span>
+                    <input type="number" min="0" max="100" step="0.1" value={ssForm.sheetNestingYieldPct} onChange={e => setSsForm(f => ({ ...f, sheetNestingYieldPct: e.target.value }))} placeholder="e.g. 88.5" />
+                  </label>
+                </div>
+
+                <div className="np-row" style={{ gap: 14, justifyContent: 'space-between' }}>
+                  <div className="np-row" style={{ gap: 16 }}>
+                    <label className="np-check">
+                      <input type="checkbox" checked={ssForm.passivationDone} onChange={e => setSsForm(f => ({ ...f, passivationDone: e.target.checked }))} />
+                      <span>Pickling &amp; Passivation Completed (Corrosion-Free)</span>
+                    </label>
+                    <label className="np-check">
+                      <input type="checkbox" checked={ssForm.dimensionalCheckPassed} onChange={e => setSsForm(f => ({ ...f, dimensionalCheckPassed: e.target.checked }))} />
+                      <span>GA Drawing Dimensional Tolerance Passed</span>
+                    </label>
+                  </div>
+                  <button type="submit" className="np-btn np-btn-primary np-btn-sm" disabled={busy}>
+                    <Save size={14} /> Save SS Fabrication Spec
+                  </button>
+                </div>
+              </form>
+            </section>
+          </Reveal>
+
           {trail.fabComplete ? (
             <section className="nsop-spotlight is-complete" role="status">
               <div className="nsop-spotlight-head">
@@ -116,11 +228,11 @@ export default function SopFabricationPage() {
                   <div className="np-kicker" style={{ color: 'var(--np-green)' }}>Stage 3 Complete ✓</div>
                   <h2>All 8 Shopfloor Fabrication Operations Completed</h2>
                   <p>
-                    Cutting, punching, bending, welding, grinding, and surface treatment are signed off. Hand over to Stage 4 for mandatory 4-Stakeholder QC &amp; Payment-Gated Dispatch.
+                    Cutting, punching, bending, welding, grinding, and surface treatment are signed off. Hand over to Stage 4 for ISO Clean Room Validation, mandatory 4-Stakeholder QC &amp; Payment-Gated Dispatch.
                   </p>
                 </div>
                 <Link to={stageLink('/sop/qc-dispatch', selectedId)} className="np-btn np-btn-primary">
-                  Hand Over to Stage 4: 4-Way QC &amp; Dispatch <ArrowRight size={16} />
+                  Hand Over to Stage 4: ISO / 4-Way QC &amp; Dispatch <ArrowRight size={16} />
                 </Link>
               </div>
             </section>
@@ -164,7 +276,7 @@ export default function SopFabricationPage() {
                 <input
                   value={opNote}
                   onChange={e => setOpNote(e.target.value)}
-                  placeholder="Dimensions verified, weld finish OK, batch ref…"
+                  placeholder="Dimensions verified, TIG argon weld finish OK, batch ref…"
                 />
               </label>
             </section>

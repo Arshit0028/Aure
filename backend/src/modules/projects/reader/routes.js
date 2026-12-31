@@ -57,7 +57,7 @@ async function run(job,client,source) {
 
 // Mounted inside the authenticated National plant router. Never allow selecting
 // an arbitrary user, file path, provider URL, prompt or pricing model via HTTP.
-router.use(requirePermission('projects.import'),(req,res,next)=>{
+router.use(requirePermission('projects.create','projects.import'),(req,res,next)=>{
   res.set('Cache-Control','private, no-store');
   next();
 });
