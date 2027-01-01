@@ -24,31 +24,18 @@ const list = (v) => String(v || '').split(/[,;\s]+/).map((s) => s.trim().toLower
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
 
-export function passwordLoginAllowed(env = process.env) {
-  const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
-  const configured = list(env.GOOGLE_WORKSPACE_DOMAINS);
-  const enabled = Boolean(clientId && clientSecret && configured.length);
-  if (!enabled) return true;
-  return String(env.ALLOW_PASSWORD_LOGIN || '').trim().toLowerCase() === 'true';
-}
-
 export function config(env = process.env) {
   const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
   const configured = list(env.GOOGLE_WORKSPACE_DOMAINS);
   // Do not enable a disabled Google configuration; append only the approved work domain.
   const domains = configured.length ? [...new Set([...configured,'nationalgroupinc.com'])] : [];
-  const enabled = Boolean(clientId && clientSecret && domains.length);
-  const passwordLogin = passwordLoginAllowed(env);
   const base = directAddress(env);
   // Endpoint overrides are for local test fixtures only, not production credential destinations.
   const allowTestEndpoints=(env.NODE_ENV || process.env.NODE_ENV)==='test';
   const endpoint=(key,official)=>allowTestEndpoints && env[key] ? env[key] : official;
   return {
-    enabled,
-    passwordLogin,
-    googleOnly: Boolean(enabled && !passwordLogin),
+    enabled: Boolean(clientId && clientSecret && domains.length),
     clientId, clientSecret, domains,
     gmailSend: String(env.GOOGLE_GMAIL_SEND || 'on').toLowerCase() !== 'off',
     redirectUri: String(env.GOOGLE_REDIRECT_URI || '').trim() || (base ? `${base}/api/auth/google/callback` : null),
@@ -157,4 +144,4 @@ export function unseal(sealed) {
   return Buffer.concat([d.update(Buffer.from(enc, 'base64url')), d.final()]).toString('utf8');
 }
 
-export default { config, passwordLoginAllowed, pkce, randomToken, sha256, authorizationUrl, exchangeCode, refreshAccess, revoke, verifyIdToken, seal, unseal, GMAIL_SEND_SCOPE };
+export default { config, pkce, randomToken, sha256, authorizationUrl, exchangeCode, refreshAccess, revoke, verifyIdToken, seal, unseal, GMAIL_SEND_SCOPE };

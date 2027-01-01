@@ -11,7 +11,6 @@ import { unauthorized, badRequest } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { issueSeal } from '../../services/passwordSeal.js';
 import sessions from '../../services/authSessions.js';
-import google from '../../services/google/oauth.js';
 import googleRoutes, { publicUser } from './google.js';
 
 const router = Router();
@@ -45,17 +44,7 @@ router.use('/google', googleRoutes);
    seal is opened before this router (app.js), so /login and /change-password read the fields as before. */
 router.get('/seal', (req, res) => ok(res, issueSeal()));
 
-router.post('/login', authIpLimiter, asyncHandler(async (req, res, next) => {
-  if (!google.passwordLoginAllowed()) {
-    const attemptedEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 254) : undefined;
-    LoginHistory.create({ email: attemptedEmail, success: false, ip: req.ip, userAgent: req.headers['user-agent'], reason: 'password login disabled (google-only)' }).catch(() => {});
-    throw Object.assign(
-      new Error('Manual login ID and password sign-in is disabled. Sign in with Google using your verified work email.'),
-      { status: 403, statusCode: 403, code: 'GOOGLE_ONLY', expose: true },
-    );
-  }
-  return next();
-}), validate({ body: loginSchema }), asyncHandler(async (req, res) => {
+router.post('/login', authIpLimiter, validate({ body: loginSchema }), asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash').populate('roles');
 

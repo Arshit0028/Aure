@@ -52,11 +52,11 @@ services:
       - key: MONGO_URI
         sync: false            # mongodb+srv://erp_app:…@<cluster>.mongodb.net/factory_erp?retryWrites=true&w=majority
       - key: CLIENT_ORIGIN
-        sync: false            # https://nemrgroup.com,https://www.nemrgroup.com
+        sync: false            # https://nemrtechgroup.com,https://www.nemrtechgroup.com
       - key: PUBLIC_BASE_URL
-        sync: false            # https://nemrgroup.com — where links in customer e-mails point
+        sync: false            # https://nemrtechgroup.com — where links in customer e-mails point
       - key: APP_BASE_URL
-        sync: false            # https://nemrgroup.com — where links in approval e-mails point
+        sync: false            # https://nemrtechgroup.com — where links in approval e-mails point
       # Copy these four from the current server's backend/.env exactly (empty stays empty): quotation
       # links already e-mailed to customers are signed with them, and stored bank numbers are
       # encrypted with HR_DATA_KEY. See DEPLOYMENT.md › Secrets.

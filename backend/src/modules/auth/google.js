@@ -60,13 +60,7 @@ function requireEnabled() {
 
 router.get('/config', (req, res) => {
   const c = cfg();
-  ok(res, {
-    enabled: c.enabled,
-    domains: c.enabled ? c.domains : [],
-    gmailSend: c.enabled && c.gmailSend,
-    passwordLogin: c.passwordLogin,
-    googleOnly: c.googleOnly,
-  });
+  ok(res, { enabled: c.enabled, domains: c.enabled ? c.domains : [], gmailSend: c.enabled && c.gmailSend });
 });
 
 async function begin({ mode, origin, returnTo, clientHash, user, loginHint }) {
@@ -176,10 +170,7 @@ router.post('/finish', authIpLimiter, asyncHandler(async (req, res) => {
   const raw = await User.collection.findOne({ _id: user._id }, { projection: VERIFY_PROJECTION });
   if (!isAdminVerified(raw) || lower(raw.email) !== lower(t.email)) {
     await LoginHistory.create({ user: user._id, email: t.email, success: false, ip: req.ip, userAgent: req.headers['user-agent'], reason: 'google: address not verified by an administrator' });
-    const msg = cfg().googleOnly
-      ? 'Your Google email has not been verified by the administrator yet. Ask an administrator to verify your email in Setup › Mail, then sign in with Google again.'
-      : 'Your Google address has not been verified by the administrator. Sign in with your password, or ask them to verify it.';
-    throw Object.assign(new Error(msg), { status: 403, statusCode: 403, code: 'NOT_APPROVED', expose: true });
+    throw Object.assign(new Error('Your Google address has not been verified by the administrator. Sign in with your password, or ask them to verify it.'), { status: 403, statusCode: 403, code: 'NOT_APPROVED', expose: true });
   }
 
   const { accessToken, refreshToken } = await sessions.openSession(user, req);
