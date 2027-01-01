@@ -106,7 +106,7 @@
         },
         {
           "key": "Content-Security-Policy-Report-Only",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://res.cloudinary.com; font-src 'self' data:; connect-src 'self' https://erp-qhwk.onrender.com wss://erp-qhwk.onrender.com https://vitals.vercel-insights.com; frame-src 'self' blob:; worker-src 'self' blob:; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'self'"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://res.cloudinary.com; font-src 'self' data:; connect-src 'self' https://api.nemrtechgroup.com wss://api.nemrtechgroup.com https://erp-qhwk.onrender.com wss://erp-qhwk.onrender.com https://vitals.vercel-insights.com; frame-src 'self' blob:; worker-src 'self' blob:; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'self'"
         },
         {
           "key": "Permissions-Policy",
