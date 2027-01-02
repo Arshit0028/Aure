@@ -9,7 +9,8 @@
  */
 import 'dotenv/config';
 import mongoose from 'mongoose';
-import { connectDatabase } from '../config/database.js';
+import '../tenancy/plantScope.js';
+import { connectDb } from '../config/db.js';
 import '../models/index.js';
 import { Plant } from '../models/admin.js';
 import { ensureSystemRoles } from '../services/ensureSystemRoles.js';
@@ -22,7 +23,7 @@ const apply = args.has('--apply');
 const syncDivisions = args.has('--sync-divisions');
 
 async function main() {
-  await connectDatabase();
+  await connectDb();
   const plants = await Plant.find({ isActive: { $ne: false } }).select('_id code name').lean();
   console.log(`\n=== Enterprise Finance Portal Migration (${apply ? 'APPLY' : 'DRY-RUN'}) ===`);
   console.log(`Active plants: ${plants.map((p) => `${p.code} (${p.name})`).join(', ')}\n`);

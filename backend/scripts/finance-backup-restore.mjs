@@ -10,7 +10,8 @@
 import 'dotenv/config';
 import fs from 'node:fs/promises';
 import mongoose from 'mongoose';
-import { connectDatabase } from '../src/config/database.js';
+import '../src/tenancy/plantScope.js';
+import { connectDb } from '../src/config/db.js';
 import '../src/models/index.js';
 import { Plant } from '../src/models/admin.js';
 import {
@@ -48,7 +49,7 @@ async function run() {
     return;
   }
 
-  await connectDatabase();
+  await connectDb();
 
   if (has('--backup')) {
     const plant = await resolvePlant(getArg('--plant'));
