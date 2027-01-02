@@ -3,10 +3,23 @@ import { PARENTS, deriveDivision, invalidateAccess, loadAccess } from '../tenanc
 import { invalidateVisibility, MODULES } from '../tenancy/ownerScope.js';
 import { recordAudit } from './audit.js';
 import { OPERATIONAL_DIVISIONS, operationalChoices } from './prDivisions.js';
+import {
+  SHOPFLOOR_CATALOG,
+  normalizeShopfloors,
+  deriveDivisionsFromShopfloors,
+  isFloorIsolatedRoleSet,
+  syncUserDivisionsFromShopfloors,
+  syncAllUsersFromShopfloors,
+} from './shopfloorDivisions.js';
+import { workspaceShopfloors } from './shopfloors.js';
+import { floorAssignmentError } from '../tenancy/shopfloorPolicy.js';
+import { currentPlantScope, homePlant, assignedPlantScope } from '../tenancy/plantScope.js';
+import { shopfloorPlantIds } from './shopfloorPlants.js';
 
 /**
- * Access control administration: divisions, who belongs to which, management-
- * approved exceptions, the access policy switch and its pre-flight check.
+ * Access control administration: shopfloor-derived operational divisions,
+ * configurable division rules, who belongs to which, management-approved
+ * exceptions, the access policy switch and its pre-flight check.
  * Every change: reason required, audit-logged, never by the person it concerns.
  */
 const db = () => mongoose.connection.db;
@@ -27,7 +40,7 @@ const audit = (actor, entityType, entityNumber, message, entityId) => recordAudi
 
 export const DEFAULT_DIVISIONS = [
   { code: 'TRANSFORMER', name: 'Transformer', groups: ['A', 'B', 'C', 'D', 'E'], categoryPattern: '', note: 'Transformers, compact sub-stations, MV (HT) and LV (LT) panels, bus ducts' },
-  { code: 'MEDICAL', name: 'Medical', groups: [], categoryPattern: 'medical', note: 'Medical equipment' },
+  { code: 'MEDICAL', name: 'Medical', groups: ['F'], categoryPattern: 'medical', note: 'Medical equipment' },
 ];
 
 /* --------------------------------- divisions --------------------------------- */
@@ -51,27 +64,61 @@ export async function saveDivision({ body = {}, actor }) {
 
 /* ----------------------------------- people ----------------------------------- */
 export async function people() {
-  const [users, roles, grants] = await Promise.all([
-    db().collection('users').find({}).project({ name: 1, email: 1, isActive: 1, roles: 1, divisions: 1, primaryDivision: 1, allDivisions: 1, reportsTo: 1, shopfloors: 1 }).sort({ name: 1 }).toArray(),
+  const [users, roles, grants, activeDivs, plantAccessRows] = await Promise.all([
+    db().collection('users').find({}).project({
+      name: 1, email: 1, isActive: 1, roles: 1, divisions: 1, primaryDivision: 1, allDivisions: 1,
+      reportsTo: 1, shopfloors: 1, operationalDivisions: 1, divisionSource: 1, divisionSyncedAt: 1,
+    }).sort({ name: 1 }).toArray(),
     db().collection('roles').find({}).project({ code: 1 }).toArray(),
     db().collection('accessgrants').find({ revokedAt: null, expiresAt: { $gt: new Date() } }).toArray(),
+    db().collection('divisions').find({ active: { $ne: false } }).toArray(),
+    db().collection('user_plant_access').find({}).project({ user: 1, allPlants: 1, plants: 1 }).toArray().catch(() => []),
   ]);
   const code = new Map(roles.map((r) => [S(r._id), r.code]));
+  const plantByUser = new Map(plantAccessRows.map((p) => [S(p.user), p]));
   return users.map((u) => {
     const roleCodes = (u.roles || []).map((r) => code.get(S(r))).filter(Boolean);
+    const floors = normalizeShopfloors(u.shopfloors || []);
+    const derived = deriveDivisionsFromShopfloors(floors, activeDivs, { preferredPrimary: u.primaryDivision });
+    const locked = roleCodes.some((r) => ALWAYS_ALL().includes(r));
+    const allDivs = Boolean(u.allDivisions) || locked;
+    const effectiveDivisions = allDivs ? [] : (floors.length ? derived.divisions : (u.divisions || []));
+    const effectivePrimary = floors.length ? derived.primaryDivision : (u.primaryDivision || (u.divisions || [])[0] || null);
+    const pa = plantByUser.get(S(u._id));
+    const multiPlant = Boolean(pa?.allPlants || (pa?.plants || []).length !== 1);
     return {
-      _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, roles: roleCodes,
-      divisions: u.divisions || [], primaryDivision: u.primaryDivision || null, allDivisions: Boolean(u.allDivisions) || roleCodes.some((r) => ALWAYS_ALL().includes(r)),
-      locked: roleCodes.some((r) => ALWAYS_ALL().includes(r)),
-      shopfloors: u.shopfloors || [],
+      _id: u._id,
+      name: u.name,
+      email: u.email,
+      active: u.isActive !== false,
+      roles: roleCodes,
+      isFloorRole: isFloorIsolatedRoleSet(roleCodes),
+      divisions: effectiveDivisions,
+      storedDivisions: u.divisions || [],
+      derivedDivisions: derived.divisions,
+      primaryDivision: effectivePrimary,
+      allDivisions: allDivs,
+      locked,
+      shopfloors: floors,
+      divisionSource: locked ? 'MANAGEMENT' : (floors.length ? 'SHOPFLOOR' : (u.divisionSource || (allDivs ? 'ALL' : 'MANUAL'))),
+      divisionSyncedAt: u.divisionSyncedAt || null,
+      needsSync: !allDivs && floors.length > 0 && (
+        JSON.stringify([...(u.divisions || [])].sort()) !== JSON.stringify([...derived.divisions].sort())
+        || (u.primaryDivision || null) !== derived.primaryDivision
+      ),
+      multiPlant,
       exceptions: grants.filter((g) => S(g.user) === S(u._id)).map((g) => ({ _id: g._id, division: g.division, expiresAt: g.expiresAt })),
     };
   });
 }
+
 export async function assignPerson({ userId, body = {}, actor }) {
   mustAdmin(actor); notSelf(actor, userId);
   const why = reasonOf(body.reason);
-  const known = new Set((await divisions()).filter((d) => d.active !== false).map((d) => d.code));
+  const known = new Set([
+    ...(await divisions()).filter((d) => d.active !== false).map((d) => d.code),
+    ...SHOPFLOOR_CATALOG.map((f) => f.key),
+  ]);
   const list = [...new Set((body.divisions || []).map((d) => String(d).toUpperCase()))];
   const bad = list.filter((d) => !known.has(d));
   if (bad.length) throw E(400, `Unknown division: ${bad.join(', ')}.`, 'BAD_DIVISION');
@@ -81,10 +128,81 @@ export async function assignPerson({ userId, body = {}, actor }) {
   if (primary && !all && !list.includes(primary)) throw E(400, 'The primary division must be one of the divisions.', 'BAD_PRIMARY');
   const u = await db().collection('users').findOne({ _id: OID(userId) }, { projection: { name: 1, email: 1, divisions: 1, allDivisions: 1 } });
   if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
-  await db().collection('users').updateOne({ _id: u._id }, { $set: { divisions: list, primaryDivision: primary, allDivisions: all, accessChangedAt: new Date(), accessChangedBy: actor?._id } });
+  await db().collection('users').updateOne(
+    { _id: u._id },
+    { $set: { divisions: list, primaryDivision: primary, allDivisions: all, divisionSource: all ? 'ALL' : 'MANUAL', accessChangedAt: new Date(), accessChangedBy: actor?._id } },
+  );
   invalidateAccess();
   await audit(actor, 'User', u.email, `Divisions: ${(u.allDivisions ? 'ALL' : (u.divisions || []).join(', ')) || 'none'} → ${all ? 'ALL' : list.join(', ')} (primary ${primary || '—'}) — ${why}`, u._id);
   return (await people()).find((p) => S(p._id) === S(u._id));
+}
+
+/**
+ * Assigns one or more shopfloors directly to an employee and automatically
+ * synchronises their operational divisions and security boundary access.
+ */
+export async function assignShopfloors({ userId, body = {}, actor }) {
+  mustAdmin(actor); notSelf(actor, userId);
+  const why = reasonOf(body.reason);
+  const raw = Array.isArray(body.shopfloors) ? body.shopfloors : null;
+  if (!raw) throw E(400, 'Send the shopfloors array: { shopfloors: ["HT_PANEL", ...] }.', 'BAD_SHOPFLOORS');
+  const validKeys = new Set(SHOPFLOOR_CATALOG.map((f) => f.key));
+  const requested = [...new Set(raw.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))];
+  const invalid = requested.filter((k) => !validKeys.has(k));
+  if (invalid.length) throw E(400, `Unknown shopfloor(s): ${invalid.join(', ')}.`, 'BAD_SHOPFLOORS');
+
+  const uid = OID(userId);
+  const [u, scope, assignment, working, assigned, owners] = await Promise.all([
+    db().collection('users').findOne({ _id: uid }, { projection: { name: 1, email: 1, shopfloors: 1, allDivisions: 1, primaryDivision: 1 } }),
+    currentPlantScope(),
+    db().collection('user_plant_access').findOne({ user: uid }).catch(() => null),
+    homePlant(),
+    assignedPlantScope(),
+    shopfloorPlantIds(),
+  ]);
+  if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
+
+  const ids = (assignment?.plants || []).map(String);
+  if (scope && ids.length && !assignment?.allPlants && !scope.ids.some((id) => ids.includes(String(id)))) {
+    throw E(403, 'This employee belongs to another plant. Switch to their authorized plant to edit.', 'WRONG_PLANT');
+  }
+  if (assigned.scope && (assignment?.allPlants || ids.some((id) => !assigned.scope.ids.some((p) => String(p) === id)))) {
+    throw E(403, 'Only an administrator with access to all of this employee’s assigned plants may edit their shared login.', 'SHARED_LOGIN');
+  }
+
+  const nationalId = String(owners.national || '');
+  const before = normalizeShopfloors(u.shopfloors || []);
+  const problem = floorAssignmentError({
+    before,
+    next: requested,
+    nationalWorkspace: Boolean(nationalId && working && String(working) === nationalId),
+    targetShared: Boolean(assignment?.allPlants || ids.some((id) => id !== nationalId)),
+    supportedWorkspace: Boolean(working && [owners.nemr, owners.national].filter(Boolean).some((p) => String(p) === String(working))),
+    targetWorkspace: Boolean(working && (assignment?.allPlants || ids.includes(String(working)))),
+    multiPlant: Boolean(assignment?.allPlants || ids.length !== 1),
+  });
+  if (problem) throw E(400, problem, 'SHOPFLOOR_POLICY');
+
+  await db().collection('users').updateOne(
+    { _id: uid },
+    { $set: { shopfloors: requested, updatedBy: actor?._id, updatedAt: new Date() } },
+  );
+  await syncUserDivisionsFromShopfloors(uid, {
+    shopfloors: requested,
+    actor,
+    reason: why,
+    preferredPrimary: body.primaryDivision || u.primaryDivision,
+    allDivisions: typeof body.allDivisions === 'boolean' ? body.allDivisions : (requested.length ? false : u.allDivisions),
+  });
+  await audit(actor, 'User', u.email, `Shopfloors: ${before.join(', ') || 'none'} → ${requested.join(', ') || 'none'} (divisions auto-synced) — ${why}`, uid);
+  return (await people()).find((p) => S(p._id) === S(uid));
+}
+
+export async function syncFromShopfloors({ body = {}, actor }) {
+  mustAdmin(actor);
+  const dryRun = body.dryRun === true;
+  const why = dryRun ? 'Dry-run preview' : reasonOf(body.reason || 'Synchronise operational divisions from shopfloors');
+  return syncAllUsersFromShopfloors({ actor, reason: why, dryRun });
 }
 
 /** The same divisions for several people at once (everyone the pre-flight lists). Own account skipped. */
@@ -103,18 +221,41 @@ export async function assignPeople({ body = {}, actor }) {
 
 /**
  * What the signed-in person holds — for the "no division" banner and for forms that let them file
- * a record under one of their divisions when nothing it is raised against decides.
+ * a record under one of their shopfloor-derived operational divisions.
  */
 export async function myAccess(user) {
   const { policy, divisions: active } = await loadAccess();
   const enforced = Boolean(policy?.divisionEnforced);
   const unrestricted = isAccessAdmin(user);
-  const u = await db().collection('users').findOne({ _id: OID(user._id) }, { projection: { divisions: 1, primaryDivision: 1, allDivisions: 1 } });
+  const u = await db().collection('users').findOne(
+    { _id: OID(user._id) },
+    { projection: { divisions: 1, primaryDivision: 1, allDivisions: 1, shopfloors: 1 } },
+  );
+  const floors = normalizeShopfloors(u?.shopfloors || []);
   const all = unrestricted || Boolean(u?.allDivisions);
-  const own = (u?.divisions || []).map((d) => String(d).toUpperCase());
-  const named = (c) => ({ code: c, name: active.find((d) => d.code === c)?.name || c });
-  const choices = (all ? active.map((d) => d.code) : own.filter((c) => active.some((d) => d.code === c))).map(named);
-  return { enforced, all, divisions: own.map(named), primary: u?.primaryDivision || own[0] || null, choices, available: active.map((d) => named(d.code)), operationalDivisions: operationalChoices(choices.map(d=>d.code)) };
+  const derived = floors.length ? deriveDivisionsFromShopfloors(floors, active, { preferredPrimary: u?.primaryDivision }) : null;
+  const own = derived ? derived.divisions : (u?.divisions || []).map((d) => String(d).toUpperCase());
+  const floorLabel = (c) => SHOPFLOOR_CATALOG.find((f) => f.key === c)?.label;
+  const named = (c) => ({ code: c, name: active.find((d) => d.code === c)?.name || floorLabel(c) || c });
+  const activeCodes = active.map((d) => d.code);
+  const choices = (all ? activeCodes : own.filter((c) => activeCodes.includes(c) || SHOPFLOOR_CATALOG.some((f) => f.key === c))).map(named);
+  const opChoices = floors.length && !all
+    ? floors.map((k) => {
+        const legacy = OPERATIONAL_DIVISIONS.find((x) => x.code === k);
+        const cat = SHOPFLOOR_CATALOG.find((x) => x.key === k);
+        return legacy || { code: k, name: cat?.label || k, parent: null, group: cat?.groups?.[0] || null };
+      })
+    : operationalChoices(choices.map((d) => d.code));
+  return {
+    enforced,
+    all,
+    shopfloors: floors,
+    divisions: own.map(named),
+    primary: (derived?.primaryDivision || u?.primaryDivision || own[0] || null),
+    choices,
+    available: active.map((d) => named(d.code)),
+    operationalDivisions: opChoices,
+  };
 }
 
 /* ---------------------------------- exceptions ---------------------------------- */
@@ -125,7 +266,9 @@ export async function grant({ body = {}, actor }) {
   mustAdmin(actor); notSelf(actor, body.user);
   const why = reasonOf(body.reason);
   const division = String(body.division || '').toUpperCase();
-  if (!(await divisions()).some((d) => d.code === division && d.active !== false)) throw E(400, 'Choose an active division.', 'BAD_DIVISION');
+  const validDiv = (await divisions()).some((d) => d.code === division && d.active !== false)
+    || SHOPFLOOR_CATALOG.some((f) => f.key === division);
+  if (!validDiv) throw E(400, 'Choose an active division or shopfloor.', 'BAD_DIVISION');
   const days = Math.min(90, Math.max(1, Number(body.days) || 7));
   const u = await db().collection('users').findOne({ _id: OID(body.user) }, { projection: { name: 1, email: 1, divisions: 1, allDivisions: 1, isActive: 1 } });
   if (!u || u.isActive === false) throw E(404, 'User not found or inactive.', 'NOT_FOUND');
@@ -150,8 +293,9 @@ export async function revoke({ id, body = {}, actor }) {
 
 /* ------------------------------ policy & pre-flight ------------------------------ */
 export async function preflight() {
-  const people_ = await people();
-  const unassigned = people_.filter((p) => p.active && !p.allDivisions && !p.divisions.length);
+  const [people_, wsFloors] = await Promise.all([people(), workspaceShopfloors({ includeLegacy: true })]);
+  const unassigned = people_.filter((p) => p.active && !p.allDivisions && !p.divisions.length && !p.shopfloors.length);
+  const syncPendingCount = people_.filter((p) => p.active && p.needsSync).length;
   const docs = [];
   for (const name of Object.keys(PARENTS)) {
     const M = mongoose.models[name];
@@ -163,7 +307,24 @@ export async function preflight() {
   const roles = await db().collection('roles').find({}).project({ code: 1 }).toArray();
   const roleNoRules = roles.filter((r) => !ALWAYS_ALL().includes(r.code) && !rules.some((x) => x.role === r.code)).map((r) => r.code);
   const { policy } = await loadAccess();
-  return { operationalDivisions: OPERATIONAL_DIVISIONS, policy: { divisionEnforced: Boolean(policy?.divisionEnforced), ownerDefault: policy?.ownerDefault || 'ALL', activatedAt: policy?.activatedAt || null }, unassigned: unassigned.map((p) => ({ _id: p._id, name: p.name, email: p.email })), documents: docs, rolesWithoutRules: roleNoRules, ready: !unassigned.length && !docs.length };
+  return {
+    operationalDivisions: OPERATIONAL_DIVISIONS,
+    shopfloorCatalog: wsFloors.map((f) => ({
+      code: f.key,
+      key: f.key,
+      name: f.label,
+      label: f.label,
+      groups: f.groups || [],
+      isPlantSpecific: f.key === 'SS' || f.key === 'CLEAN_ROOM',
+      isLegacy: f.key === 'OTHER',
+    })),
+    syncPendingCount,
+    policy: { divisionEnforced: Boolean(policy?.divisionEnforced), ownerDefault: policy?.ownerDefault || 'ALL', activatedAt: policy?.activatedAt || null },
+    unassigned: unassigned.map((p) => ({ _id: p._id, name: p.name, email: p.email })),
+    documents: docs,
+    rolesWithoutRules: roleNoRules,
+    ready: !unassigned.length && !docs.length,
+  };
 }
 export async function setPolicy({ activate, reason, actor, force = false }) {
   mustAdmin(actor);
@@ -255,4 +416,4 @@ export async function backfillDivisions({ apply = false, defaultDivision = null 
   return report;
 }
 
-export default { DEFAULT_DIVISIONS, divisions, saveDivision, people, assignPerson, grants, grant, revoke, preflight, setPolicy, denials, defaultLevel, backfillDivisions, planBackfill, isAccessAdmin, MODULES };
+export default { DEFAULT_DIVISIONS, divisions, saveDivision, people, assignPerson, assignShopfloors, syncFromShopfloors, grants, grant, revoke, preflight, setPolicy, denials, defaultLevel, backfillDivisions, planBackfill, isAccessAdmin, MODULES };

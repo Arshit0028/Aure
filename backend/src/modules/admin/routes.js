@@ -19,6 +19,7 @@ import { UserPlantAccess } from '../../models/userPlantAccess.js';
 import { floorAssignmentError, SS_FLOORS } from '../../tenancy/shopfloorPolicy.js';
 import { shopfloorPlantIds } from '../../services/shopfloorPlants.js';
 import { validateNewUserOperationalDivisions } from '../../services/prDivisions.js';
+import { syncUserDivisionsFromShopfloors, normalizeShopfloors } from '../../services/shopfloorDivisions.js';
 
 const router = Router();
 
@@ -45,6 +46,15 @@ async function divisionsFromForm(payload, actor) {
 }
 async function assignNewUserDivisions(doc, req) {
   const ac = await import('../../services/accessControl.js');
+  if (Array.isArray(doc.shopfloors) && doc.shopfloors.length && !req.newUserDivisions?.allDivisions) {
+    await syncUserDivisionsFromShopfloors(doc._id, {
+      shopfloors: doc.shopfloors,
+      actor: req.user,
+      preferredPrimary: req.newUserDivisions?.primaryDivision || null,
+      reason: 'Derived automatically from shopfloor assignment on user creation (Setup › Users)',
+    }).catch((e) => console.warn('[users] shopfloor divisions not synced on create:', e.message));
+    return;
+  }
   let want = req.newUserDivisions;
   if (!want) {
     /* One division only: that is the person's. Several: listed on Setup › Divisions & isolation. */
@@ -103,19 +113,22 @@ router.use('/users', crudRouter({
     delete payload.accessPlants;
     /* Refused before the user is saved, so nobody is created half-set-up. */
     if (req.newUserPlants.allPlants || req.newUserPlants.plants.length) await checkPlantGrant(req.newUserPlants);
-    /* Divisions likewise (Setup › Divisions & isolation): chosen here, saved through assignPerson after. */
+    /* Divisions likewise (Setup › Divisions & isolation): chosen here or derived from shopfloors after. */
     req.newUserDivisions = await divisionsFromForm(payload, req.user);
     // Never accept raw floor grants through the generic user create payload.
     if(Object.hasOwn(payload,'shopfloors'))throw badRequest('Choose operational divisions using accessOperationalDivisions.');
     if(payload.accessOperationalDivisions!==undefined){
       const ac=await import('../../services/accessControl.js');
       if(!ac.isAccessAdmin(req.user))throw forbidden('Only management or an administrator may assign operational divisions.');
-      const active=(await ac.divisions()).filter(d=>d.active!==false).map(d=>d.code);
-      const selected=req.newUserDivisions;
       const raw=payload.accessOperationalDivisions;
       if(!Array.isArray(raw))throw badRequest('Choose operational divisions from the list.');
-      const requested=[...new Set(raw.map(x=>String(x).trim().toUpperCase()))];
-      const nationalFloors=requested.filter(k=>SS_FLOORS.includes(k));
+      const requested=[...new Set(raw.map(x=>String(x).trim().toUpperCase()).filter(Boolean))];
+      const normalized=normalizeShopfloors(requested);
+      if(normalized.length!==requested.length){
+        const bad=requested.filter(k=>!normalized.includes(k));
+        throw badRequest(`Unknown operational division / shopfloor: ${bad.join(', ')}.`);
+      }
+      const nationalFloors=normalized.filter(k=>SS_FLOORS.includes(k));
       if(nationalFloors.length){
         const [owners,working]=await Promise.all([shopfloorPlantIds(),homePlant()]);
         const ids=req.newUserPlants.plants.map(String);
@@ -124,8 +137,15 @@ router.use('/users', crudRouter({
           targetWorkspace:ids.includes(String(working)), multiPlant:req.newUserPlants.allPlants || ids.length!==1});
         if(problem)throw badRequest(problem);
       }
-      const floors=validateNewUserOperationalDivisions(requested.filter(k=>!SS_FLOORS.includes(k)),{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
-      if(floors?.length || nationalFloors.length)payload.shopfloors=[...(floors||[]),...nationalFloors];
+      // If explicit legacy boundaries were also supplied without allDivisions, validate against them only when explicitly restricted;
+      // otherwise derive operational divisions freely from the selected shopfloors (no hardcoded Medical/Transformer wall).
+      const active=(await ac.divisions()).filter(d=>d.active!==false).map(d=>d.code);
+      const selected=req.newUserDivisions;
+      if (selected && !selected.allDivisions && selected.divisions?.length) {
+        const nonPlant = normalized.filter(k=>!SS_FLOORS.includes(k));
+        if (nonPlant.length) validateNewUserOperationalDivisions(nonPlant,{boundaries:selected.divisions,allBoundaries:false,activeBoundaries:active});
+      }
+      if(normalized.length)payload.shopfloors=normalized;
     }
     delete payload.accessOperationalDivisions;
     delete payload.accessDivisions; delete payload.accessAllDivisions; delete payload.accessPrimaryDivision;
@@ -342,12 +362,23 @@ router.post('/users/:id/shopfloors', authenticate, requirePermission('admin.upda
   user.shopfloors = keys;
   user.updatedBy = req.user._id;
   await user.save();
+  const synced = await syncUserDivisionsFromShopfloors(user._id, {
+    shopfloors: keys,
+    actor: req.user,
+    reason: req.body?.reason || 'Shopfloor assignment updated (Setup › Assign employee access)',
+  });
   await recordAudit({
     action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id, entityNumber: user.email, actor: req.user, ip: req.ip, requestId: req.id,
-    before: { shopfloors: before }, after: { shopfloors: keys },
-    message: `Shop floors: ${before.join(', ') || 'unassigned'} → ${keys.join(', ') || 'unassigned'}${req.body?.reason ? ` — ${req.body.reason}` : ''}`,
+    before: { shopfloors: before }, after: { shopfloors: keys, divisions: synced?.divisions || [], primaryDivision: synced?.primaryDivision || null },
+    message: `Shop floors: ${before.join(', ') || 'unassigned'} → ${keys.join(', ') || 'unassigned'} (divisions synced: ${(synced?.divisions || []).join(', ') || 'none'})${req.body?.reason ? ` — ${req.body.reason}` : ''}`,
   });
-  ok(res, { id: user._id, shopfloors: keys });
+  ok(res, {
+    id: user._id,
+    shopfloors: keys,
+    divisions: synced?.divisions || [],
+    primaryDivision: synced?.primaryDivision || null,
+    operationalDivisions: synced?.operationalDivisions || keys,
+  });
 }));
 
 router.post('/users/:id/access', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {

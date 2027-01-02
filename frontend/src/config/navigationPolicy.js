@@ -14,6 +14,7 @@ export const MODULE_READ = Object.freeze({
   upkeep: ['maintenance.read'],
   dispatch: ['dispatch.read'],
   finance: ['accounts.read'],
+  financePortal: ['finance.read'],
   admin: ['admin.read'],
   gate: ['gate.read'],
 });
@@ -53,6 +54,9 @@ export const ROLE_MODULES = Object.freeze({
   DISPATCH: ['dispatch', 'sop'],
   ACCOUNTS: ['finance'],
   ACCOUNTS_MANAGER: ['finance'],
+  FINANCE_VIEWER: ['financePortal'],
+  FINANCE_OFFICER: ['financePortal'],
+  FINANCE_MANAGER: ['financePortal'],
   HR_EXECUTIVE: ['hr'],
   HR_MANAGER: ['hr'],
 });
@@ -72,6 +76,7 @@ export const MODULE_DOMAINS = Object.freeze({
   upkeep: ['maintenance'],
   dispatch: ['dispatch'],
   finance: ['accounts'],
+  financePortal: ['finance'],
   admin: ['admin'],
   gate: ['gate'],
 });
@@ -79,7 +84,7 @@ export const MODULE_DOMAINS = Object.freeze({
 const ACTIVE_ACTIONS = new Set(['create', 'update', 'post', 'approve', 'cancel', 'import', 'delete', 'export']);
 const DIRECT_MODULES = new Set([
   'projects', 'sales', 'hr', 'costing', 'purchase', 'store',
-  'production', 'quality', 'upkeep', 'dispatch', 'finance', 'admin', 'gate',
+  'production', 'quality', 'upkeep', 'dispatch', 'finance', 'financePortal', 'admin', 'gate',
 ]);
 
 export function moduleReadAllowed(module, allowed) {

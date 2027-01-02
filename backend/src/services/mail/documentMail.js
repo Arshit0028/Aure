@@ -265,8 +265,9 @@ export function floorPeople(users, { floors, plant, excludeId, access = new Map(
 }
 
 async function floorsOfOrder(o) {
-  const { shopfloorOf } = await import('../shopfloors.js');
-  const byLine = new Map((o.lines || []).map((l) => [S(l._id), shopfloorOf(l.item)]));
+  const { shopfloorOf, shopfloorPlantIds } = await import('../shopfloors.js');
+  const owners = await shopfloorPlantIds();
+  const byLine = new Map((o.lines || []).map((l) => [S(l._id), shopfloorOf(l.item, owners)]));
   const floors = [...new Map([...byLine.values()].map((f) => [f.key, f])).values()];
   return { floors, of: (l) => byLine.get(S(l._id))?.label || 'Other' };
 }

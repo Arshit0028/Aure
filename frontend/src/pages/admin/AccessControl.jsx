@@ -161,7 +161,9 @@ export default function AccessControl() {
     try {
       const { data } = await post(`/admin/users/${selected._id}/shopfloors`, { shopfloors: [...draftFloors], reason: reason.trim() || undefined });
       setPeople((list) => (list || []).map((p) => (String(p._id) === String(selected._id) ? { ...p, shopfloors: data.shopfloors } : p)));
-      setFlash({ tone: 'ok', text: `Product lines for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'no floors assigned'}.` });
+      const floorNames = data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'no floors assigned';
+      const syncedDivs = Array.isArray(data.divisions) && data.divisions.length ? ` · Operational divisions auto-synced: ${data.divisions.join(', ')}` : '';
+      setFlash({ tone: 'ok', text: `Shopfloors for ${selected.name}: ${floorNames}${syncedDivs}.` });
     } catch (err) {
       setFlash({ tone: 'alert', text: err.message || 'Shop floors were not saved.' });
     } finally {

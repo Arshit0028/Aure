@@ -166,16 +166,18 @@ export async function createProject({body,file,files=[file],large,actor,session}
   const aiPlanSummary=Array.isArray(body.materialPlans)&&body.materialPlans.length
     ? await applyInitialMaterialPlans({plant:plant._id,project:p,plans:body.materialPlans,actor,session})
     : {updatedPoints:0,addedMaterials:0,createdUoms:[],createdItems:[]};
+  const createdSourceDocs=[];
   for(const [i,original] of files.entries()){
     const multi=files.length>1;
     const gridfsId=large?.get(i);
     if(original.buffer.length>INLINE_DOCUMENT_BYTES&&!gridfsId)throw conflict('Large attachment was not staged.');
-    await Doc.create([{plant:p.plant,project:p._id,kind:multi?'TENDER_SOURCE':'ANNEXURE',
+    const [createdDoc]=await Doc.create([{plant:p.plant,project:p._id,kind:multi?'TENDER_SOURCE':'ANNEXURE',
       documentKey:multi?'S'+(i+1):'DEFAULT',revision:1,status:'APPROVED',
       name:String(original.originalname).slice(0,200),mime:original.mimetype||'application/octet-stream',
       checksum:hashes[i],bytes:original.buffer.length,
       ...(gridfsId?{gridfsId}:{content:original.buffer}),
       createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
+    const meta=createdDoc.toObject();delete meta.content;createdSourceDocs.push(meta);
   }
   const createdNotes=[];
   if(review.newCount)createdNotes.push(review.newCount+' item master'+(review.newCount===1?'':'s'));
@@ -186,7 +188,13 @@ export async function createProject({body,file,files=[file],large,actor,session}
   const masterSuffix=createdNotes.length?' Auto-created '+createdNotes.join(', ')+'.':'';
   await audit(p,actor,'CREATE','Created project and locked BOQ revision 1.'+masterSuffix,session);
   const createdObj=p.toObject();
-  afterCommit(session,()=>emitProjectHandoverAsync({
+  afterCommit(session,()=>{
+    if(createdSourceDocs.length){
+      import('../finance/syncService.js')
+        .then(async(m)=>{for(const d of createdSourceDocs)await m.syncProjectDocumentToFinance(createdObj,d,{actor});})
+        .catch((err)=>console.warn('[finance-sync] Project source doc sync skipped:',err?.message));
+    }
+    return emitProjectHandoverAsync({
     plant:plant._id,
     project:createdObj,
     actor,
@@ -206,7 +214,8 @@ export async function createProject({body,file,files=[file],large,actor,session}
       :'Review raw material takeoffs (Groq AI), classify In-House vs Subcontract lines, and attach signed Award / PO & Agreement documents.',
     toPermissions:['projects.approve','purchase.read','inventory.read'],
     dedupeKey:'PRJ_CREATE:'+String(createdObj._id),
-  }));
+  });
+  });
   return createdObj;
 }
 function lineBasicPaise(line, qtyValue) {
@@ -790,7 +799,13 @@ export async function uploadDocument({plant,id,actor,body,file,large,session}){
   const fields=kind==='BG'?{bgNumber:text(body.bgNumber,'BG number'),bank:text(body.bank,'Bank'),bgValue:paise(body.bgValue,'BG value'),validityDate:date(body.validityDate,'BG expiry',true)}:{};
   const [doc]=await Doc.create([{plant,project:p._id,kind,documentKey,revision:(latest?.revision||0)+1,status:'DRAFT',name:String(file.originalname).slice(0,200),mime:file.mimetype||'application/octet-stream',checksum,bytes:file.buffer.length,...(gridfsId?{gridfsId}:{content:file.buffer}),clientReference:text(body.clientReference||'','Reference',200,false),createdBy:actor._id,...fields}],{session});
   p.version++;await p.save({session});await audit(p,actor,'UPDATE','Attached project document '+kind,session);
-  const obj=doc.toObject();delete obj.content;delete obj.gridfsId;return obj;
+  const obj=doc.toObject();delete obj.content;
+  const pSnap={_id:p._id,plant:p.plant,number:p.number,name:p.name,clientName:p.clientName,tenderNo:p.tenderNo,salesOrder:p.salesOrder};
+  const dSnap={...obj};
+  afterCommit(session,()=>import('../finance/syncService.js')
+    .then((m)=>m.syncProjectDocumentToFinance(pSnap,dSnap,{actor}))
+    .catch((err)=>console.warn('[finance-sync] Project upload doc sync skipped:',err?.message)));
+  delete obj.gridfsId;return obj;
 }
 export async function documentAction({plant,id,docId,actor,action,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');

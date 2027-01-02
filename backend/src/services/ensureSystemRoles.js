@@ -1,7 +1,7 @@
 import { Role } from '../models/index.js';
 import { ROLE_META, ROLE_TEMPLATES } from '../utils/permissions.js';
 
-const NATIONAL_PROJECT_ROLE_CODES = [
+const SYSTEM_ENSURED_ROLE_CODES = [
   'PROJECT_SUPERVISOR',
   'PROJECT_MANAGER',
   'PROJECT_POINT_MANAGER',
@@ -9,14 +9,17 @@ const NATIONAL_PROJECT_ROLE_CODES = [
   'PROJECT_STORE',
   'PROJECT_ACCOUNTS',
   'PROJECT_VIEWER',
+  'FINANCE_VIEWER',
+  'FINANCE_OFFICER',
+  'FINANCE_MANAGER',
 ];
 
 let ensuredOnce = null;
 
 /**
- * Safely ensures newly added National Project hierarchy roles (especially PROJECT_SUPERVISOR)
- * exist in MongoDB and upgrades uncustomized PROJECT_MANAGER roles with projects.approve so
- * deployments work immediately without running a manual seed script.
+ * Safely ensures newly added National Project hierarchy roles and dedicated
+ * Enterprise Finance Portal roles exist in MongoDB so deployments work
+ * immediately without running a manual seed script.
  *
  * Skips automatic writes during isolated unit/CI tests unless `force: true` is passed.
  */
@@ -24,7 +27,7 @@ export async function ensureSystemRoles({ force = false } = {}) {
   if (!force && process.env.NODE_ENV === 'test') {
     return { created: [], updated: [], skipped: true };
   }
-  const existing = await Role.find({ code: { $in: NATIONAL_PROJECT_ROLE_CODES } })
+  const existing = await Role.find({ code: { $in: SYSTEM_ENSURED_ROLE_CODES } })
     .select('_id code permissions isSystem')
     .lean();
   const byCode = new Map(existing.map((r) => [r.code, r]));
@@ -32,7 +35,7 @@ export async function ensureSystemRoles({ force = false } = {}) {
   const created = [];
   const updated = [];
 
-  for (const code of NATIONAL_PROJECT_ROLE_CODES) {
+  for (const code of SYSTEM_ENSURED_ROLE_CODES) {
     const template = ROLE_TEMPLATES[code];
     if (!template) continue;
     const meta = ROLE_META[code] || {};

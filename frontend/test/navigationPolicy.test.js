@@ -189,5 +189,29 @@ test('strict National ModuleShell enforces job roles and hides ungranted modules
   assert.deepEqual(admin.map(m => m.id), ['overview', 'projects', 'equipment', 'sop', 'sales', 'purchase', 'store', 'production', 'quality', 'finance', 'admin']);
 });
 
+test('dedicated Finance Portal stays strictly independent of Accounts in both NEMR and National portals', () => {
+  const nav = [
+    { id: 'overview', always: true, home: '/', sections: [{ items: [{ to: '/' }] }] },
+    { id: 'finance', home: '/accounts/reports', sections: [{ items: [{ to: '/accounts/reports', perm: 'accounts.read' }] }] },
+    { id: 'financePortal', home: '/finance-portal', sections: [{ items: [{ to: '/finance-portal', perm: 'finance.read' }] }] },
+    { id: 'admin', home: '/admin/access', sections: [{ items: [{ to: '/admin/access', perm: 'admin.read' }] }] },
+  ];
+
+  // Accounts users NEVER see Finance Portal in either NEMR or National
+  for (const opts of [{ national: false }, { national: true, strictNational: true }]) {
+    const accounts = filterNavigation(nav, ['accounts.read', 'accounts.create', 'accounts.approve'], ['ACCOUNTS_MANAGER'], opts);
+    assert.deepEqual(accounts.map((m) => m.id), ['overview', 'finance']);
+
+    // Explicitly authorised Finance Portal users see Finance Portal and NOT Accounts
+    const fpOfficer = filterNavigation(nav, ['finance.read', 'finance.create', 'finance.update'], ['FINANCE_OFFICER'], opts);
+    assert.deepEqual(fpOfficer.map((m) => m.id), ['overview', 'financePortal']);
+
+    // Admin sees both
+    const admin = filterNavigation(nav, ['*'], ['ADMIN'], opts);
+    assert.deepEqual(admin.map((m) => m.id), ['overview', 'finance', 'financePortal', 'admin']);
+  }
+});
+
+
 
 
