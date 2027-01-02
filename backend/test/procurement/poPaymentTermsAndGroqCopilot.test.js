@@ -379,3 +379,75 @@ test('copilotTools database tools enforce per-collection permissions and convert
     mongoose.models.NationalProject = prevProj;
   }
 });
+
+test('EmailLog schema accepts VendorBill, FinancialObligation, NationalProject and UPLOADED_ATTACHMENT and PO payment-term bill inherits po.plant', async () => {
+  const { EmailLog } = await import('../../src/models/salesCrm.js');
+  for (const entityType of ['VendorBill', 'FinancialObligation', 'NationalProject']) {
+    const doc = new EmailLog({
+      number: `EMA/TEST/${entityType}`,
+      entityType,
+      entityId: new ObjectId(),
+      entityNumber: 'REF-001',
+      to: ['accounts@nemrgroup.com'],
+      subject: `Test ${entityType} mail`,
+      attachments: [{ filename: 'proof.jpg', size: 1234, source: 'UPLOADED_ATTACHMENT' }],
+    });
+    await doc.validate();
+  }
+
+  // Verify createBillFromPoTerm stamps plant from PO so Accounts email handoff never rejects missing plant
+  const prevPo = mongoose.models.PurchaseOrder;
+  const prevBill = mongoose.models.VendorBill;
+  const prevAudit = mongoose.models.AuditEvent;
+  const prevSeriesFindOne = NumberSeries.findOne;
+  const prevSeriesFau = NumberSeries.findOneAndUpdate;
+  try {
+    const plantId = new ObjectId();
+    const poId = new ObjectId();
+    const supId = new ObjectId();
+    const itemId = new ObjectId();
+    mongoose.models.PurchaseOrder = fakeModel([{
+      _id: poId,
+      plant: plantId,
+      number: 'PO/2027/00101',
+      status: 'APPROVED',
+      receiptStatus: 'NOT_RECEIVED',
+      supplier: { _id: supId, name: 'Thermal Tech', paymentTermDays: 30 },
+      paymentTerms: '40% advance with PO, 60% against delivery',
+      paymentTermDays: 30,
+      supplyType: 'INTRA',
+      date: new Date('2027-01-01T00:00:00Z'),
+      approvedAt: new Date('2027-01-01T00:00:00Z'),
+      subTotal: 100000,
+      taxTotal: 18000,
+      grandTotal: 118000,
+      lines: [
+        { _id: new ObjectId(), item: { _id: itemId, sku: 'CU-01', name: 'Copper Winding', hsnSac: '7408' }, description: 'Copper Winding', quantity: 10, rate: 10000, discountPct: 0, taxRate: 18 },
+      ],
+    }]);
+    mongoose.models.VendorBill = fakeModel([]);
+    mongoose.models.AuditEvent = fakeModel([]);
+    const series = { _id: new ObjectId(), documentType: 'VendorBill', prefix: 'VB', padding: 5, nextNumber: 42, resetPolicy: 'NEVER', lastResetKey: null };
+    NumberSeries.findOne = async () => ({ ...series });
+    NumberSeries.findOneAndUpdate = async (f, u) => {
+      const prev = { ...series };
+      if (u.$inc) series.nextNumber += u.$inc.nextNumber;
+      return prev;
+    };
+    const bill = await createBillFromPoTerm({
+      poId: S(poId),
+      milestoneIndex: 0,
+      sendToAccounts: false,
+      actor: { _id: new ObjectId(), name: 'Buyer' },
+      tx: (fn) => fn(null),
+    });
+    assert.equal(S(bill.plant), S(plantId), 'payment-term VendorBill must inherit PO plant');
+  } finally {
+    mongoose.models.PurchaseOrder = prevPo;
+    mongoose.models.VendorBill = prevBill;
+    mongoose.models.AuditEvent = prevAudit;
+    NumberSeries.findOne = prevSeriesFindOne;
+    NumberSeries.findOneAndUpdate = prevSeriesFau;
+  }
+});
+

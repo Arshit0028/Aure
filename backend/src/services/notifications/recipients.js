@@ -152,9 +152,10 @@ export async function notificationScope(event,doc){
   if(!["WorkOrder","Bom","SalesOrder","Quotation","DesignPackage","DesignRevision"].includes(type))return {plant};
   const ids=["SalesOrder","Quotation"].includes(type)?(source.lines||[]).map(l=>l.item?._id||l.item):[source.item?._id||source.item];
   if(!ids.length||ids.some(v=>!userId(v)))return {plant,floorKeys:[]};
-  const items=await mongoose.models.Item.find({_id:{$in:ids}}).select("_id category subCategory specSheet name specifications").lean();
+  const items=await mongoose.models.Item.find({_id:{$in:ids}}).select("_id plant category subCategory specSheet name specifications").lean();
   if(items.length!==new Set(ids.map(String)).size)return {plant,floorKeys:[]};
-  const {shopfloorOf}=await import("../shopfloors.js");
-  return {plant,floorKeys:[...new Set(items.map(i=>shopfloorOf(i).key))]};
+  const {shopfloorOf,shopfloorPlantIds}=await import("../shopfloors.js");
+  const owners=await shopfloorPlantIds();
+  return {plant,floorKeys:[...new Set(items.map(i=>shopfloorOf(i,owners).key))]};
 }
 export default {resolveRecipients,usersWithPermission,eventAudience,notificationScope};

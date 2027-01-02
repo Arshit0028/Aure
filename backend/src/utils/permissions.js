@@ -47,6 +47,7 @@ export const MODULES = [
   "purchase",
   "inventory",
   "accounts",
+  "finance",
   "production",
   "design",
   "quality",
@@ -80,6 +81,7 @@ export const MODULE_META = {
   },
   inventory: { label: "Store", hint: "Stock, movements and the ledger" },
   accounts: { label: "Finance", hint: "Journals, ledgers and reports" },
+  finance: { label: "Finance Portal", hint: "Bank guarantees, financial vaults, compliance & obligations — Admin & authorised users only" },
   production: { label: "Production", hint: "BOMs, work orders, output" },
   design: { label: "Design control", hint: "Drawing packages and revisions" },
   quality: { label: "Quality", hint: "Inspections and non-conformance" },
@@ -452,6 +454,28 @@ export const ROLE_TEMPLATES = {
     "accounts.export",
     ...readOnly("sales", "purchase", "inventory", "production"),
   ],
+
+  /* Dedicated Enterprise Finance Portal roles — strictly independent of Accounts. */
+  FINANCE_VIEWER: [
+    "finance.read",
+    "finance.export",
+  ],
+
+  FINANCE_OFFICER: [
+    "finance.read",
+    "finance.create",
+    "finance.update",
+    "finance.import",
+    "finance.export",
+  ],
+
+  FINANCE_MANAGER: [
+    "finance.read",
+    "finance.update",
+    "finance.approve",
+    "finance.post",
+    "finance.export",
+  ],
 };
 
 /** Display & reporting hierarchy metadata for the roles and employee access screens. */
@@ -535,6 +559,28 @@ export const ROLE_META = {
   DISPATCH: { label: "Dispatch clerk", module: "dispatch", level: 1, reportsTo: "PLANT_HEAD" },
   ACCOUNTS: { label: "Accountant", module: "accounts", level: 1, reportsTo: "ACCOUNTS_MANAGER" },
   ACCOUNTS_MANAGER: { label: "Finance manager", module: "accounts", level: 2, reportsTo: "PLANT_HEAD", oversees: ["ACCOUNTS", "PROJECT_ACCOUNTS"] },
+  FINANCE_VIEWER: {
+    label: "Finance Portal viewer",
+    module: "finance",
+    level: 1,
+    reportsTo: "FINANCE_MANAGER",
+    summary: "Read-only and export access to the dedicated Finance Portal vault, Bank Guarantees and compliance reports.",
+  },
+  FINANCE_OFFICER: {
+    label: "Finance Portal officer",
+    module: "finance",
+    level: 2,
+    reportsTo: "FINANCE_MANAGER",
+    summary: "Uploads financial vault documents, registers Bank Guarantees & obligations, triggers AI extraction and raises amendment requests.",
+  },
+  FINANCE_MANAGER: {
+    label: "Finance Portal approver",
+    module: "finance",
+    level: 3,
+    reportsTo: "PLANT_HEAD",
+    oversees: ["FINANCE_OFFICER", "FINANCE_VIEWER"],
+    summary: "Verifies AI-extracted financial records, approves amendments & extensions, manages escalation rules and audits Finance Portal compliance.",
+  },
 };
 
 /** Ordered reporting chains exposed to Setup › Employee Access for clear hierarchy assignment. */
@@ -556,7 +602,8 @@ export const ROLE_HIERARCHY = Object.freeze({
     { department: "SS & Clean Room Production", chain: ["PRODUCTION_OPERATOR", "PRODUCTION_PLANNER", "PRODUCTION_MANAGER"] },
     { department: "Quality & Validation", chain: ["QUALITY"] },
     { department: "Dispatch & Gate", chain: ["DISPATCH", "MAINTENANCE"] },
-    { department: "Finance & Accounts", chain: ["ACCOUNTS", "ACCOUNTS_MANAGER"] },
+    { department: "Accounts", chain: ["ACCOUNTS", "ACCOUNTS_MANAGER"] },
+    { department: "Finance Portal (Vault & BGs)", chain: ["FINANCE_VIEWER", "FINANCE_OFFICER", "FINANCE_MANAGER"] },
     { department: "HR", chain: ["HR_EXECUTIVE", "HR_MANAGER"] },
   ],
 });

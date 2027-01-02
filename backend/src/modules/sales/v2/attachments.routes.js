@@ -155,6 +155,12 @@ router.post('/:entityType/:entityId', can('sales.attachment.create'), asyncRoute
   });
   await audit({ action: 'ATTACH', entityType: req.params.entityType, entityId: doc._id, entityNumber: doc.number, actor: req.user, message: name, req });
 
+  if (req.params.entityType === 'SalesOrder') {
+    import('../../finance/syncService.js')
+      .then((m) => m.syncSalesAttachmentToFinance(doc, added, { actor: req.user }))
+      .catch((err) => console.warn('[finance-sync] SalesOrder attachment sync skipped:', err?.message));
+  }
+
   created(res, added);
 }));
 

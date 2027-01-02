@@ -111,7 +111,7 @@ export const ENTITIES = Object.freeze({
   SalesOrder: {
     model: 'SalesOrder',
     label: 'sales order',
-    docTypes: ['CUSTOMER_PO', 'PO_AMENDMENT', 'LOI', 'GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'TENDER', 'ENQUIRY', 'CORRESPONDENCE', 'OTHER'],
+    docTypes: ['CUSTOMER_PO', 'PO_AMENDMENT', 'LOI', 'ABG', 'PBG', 'BANK_GUARANTEE', 'CONTRACT_AGREEMENT', 'INVOICE_COPY', 'PAYMENT_PROOF', 'INSURANCE', 'FINANCIAL_APPROVAL', 'GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'TENDER', 'ENQUIRY', 'CORRESPONDENCE', 'OTHER'],
     select: 'number customer plant lead status confirmedAt invoiceStatus customerPoNumber customerPoDate inquiry inquiryNumber',
     numberOf: (d) => d.number || 'sales order',
     closed: (d) => d.status === 'CANCELLED',
@@ -570,7 +570,29 @@ async function commit({ entityType, cfg, parent, input, file, prepared, actor, c
     badge: input.docType, actor,
   });
 
-  return { document: toDto(doc.toObject(), entityType, String(parent._id)), warnings };
+  let financeSync = null;
+  if (entityType === 'SalesOrder') {
+    try {
+      const { syncBusinessDocumentToFinance } = await import('../../modules/finance/syncService.js');
+      const synced = await syncBusinessDocumentToFinance(doc.toObject(), { actor });
+      if (synced?.document || synced?.folderPath) {
+        financeSync = {
+          synced: Boolean(synced.synced || synced.alreadyExists),
+          category: synced.document?.category || null,
+          categoryLabel: synced.categoryLabel || null,
+          folderPath: synced.folderPath || null,
+        };
+      }
+    } catch (err) {
+      console.warn('[finance-sync] SalesOrder BusinessDocument sync skipped:', err?.message);
+    }
+  }
+
+  return {
+    document: toDto(doc.toObject(), entityType, String(parent._id)),
+    warnings,
+    ...(financeSync ? { financeSync } : {}),
+  };
 }
 
 /* ------------------------------------------------------------------------ *

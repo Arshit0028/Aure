@@ -35,6 +35,8 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   r.get('/people', read, run(async (req, res) => send(res, await ac.people())));
   r.post('/people/bulk', write, json, run(async (req, res) => send(res, await ac.assignPeople({ body: req.body, actor: req.user }))));
   r.patch('/people/:id', write, json, run(async (req, res) => send(res, await ac.assignPerson({ userId: req.params.id, body: req.body, actor: req.user }))));
+  r.patch('/people/:id/shopfloors', write, json, run(async (req, res) => send(res, await ac.assignShopfloors({ userId: req.params.id, body: req.body, actor: req.user }))));
+  r.post('/sync-shopfloors', write, json, run(async (req, res) => send(res, await ac.syncFromShopfloors({ body: req.body, actor: req.user }))));
   r.get('/exceptions', read, run(async (req, res) => send(res, await ac.grants())));
   r.post('/exceptions', write, json, run(async (req, res) => send(res, await ac.grant({ body: req.body, actor: req.user }))));
   r.post('/exceptions/:id/revoke', write, json, run(async (req, res) => send(res, await ac.revoke({ id: req.params.id, body: req.body, actor: req.user }))));

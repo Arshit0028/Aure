@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import { validateProcurementDivision } from '../services/prDivisions.js';
+import { deriveDivisionsFromShopfloors, shopfloorKeyForGroup } from './shopfloorDivisionRules.js';
+import { explicitFloorKey } from './shopfloorPolicy.js';
 
 /**
  * Division isolation — "Transformer people see Transformer work; Medical people
@@ -83,31 +85,54 @@ export async function loadAccess() {
 const userCache = new Map();
 /** Tests: a user's divisions without a database. */
 export function primeUser(userId, v) { userCache.set(S(userId), { at: Date.now() + 3600e3, v }); }
-/** A user's divisions: own assignment + active, unexpired exceptions. */
+/** A user's divisions: own assignment + shopfloor-derived operational divisions + active, unexpired exceptions. */
 export async function userDivisions(user) {
   const k = S(user._id);
   const hit = userCache.get(k);
   if (hit && Date.now() - hit.at < 30_000) return hit.v;
-  const [u, grants] = await Promise.all([
-    db().collection('users').findOne({ _id: new mongoose.Types.ObjectId(k) }, { projection: { divisions: 1, allDivisions: 1, primaryDivision: 1 } }),
+  const [u, grants, accessState] = await Promise.all([
+    db().collection('users').findOne(
+      { _id: new mongoose.Types.ObjectId(k) },
+      { projection: { divisions: 1, allDivisions: 1, primaryDivision: 1, shopfloors: 1 } },
+    ),
     db().collection('accessgrants').find({ user: new mongoose.Types.ObjectId(k), kind: 'DIVISION', revokedAt: null, expiresAt: { $gt: new Date() } }).toArray().catch(() => []),
+    loadAccess(),
   ]);
-  const v = { all: Boolean(u?.allDivisions), own: u?.divisions || [], granted: grants.map((g) => g.division), primary: u?.primaryDivision || u?.divisions?.[0] || null };
+  const storedOwn = (u?.divisions || []).map((d) => String(d).toUpperCase());
+  const floors = Array.isArray(u?.shopfloors) ? u.shopfloors : [];
+  const derived = floors.length
+    ? deriveDivisionsFromShopfloors(floors, accessState?.divisions || [], { preferredPrimary: u?.primaryDivision })
+    : null;
+  // When an employee has assigned shopfloors, derive their effective divisions dynamically from those shopfloors
+  // while preserving any explicitly configured divisions if no shopfloors are assigned (shared teams).
+  const own = derived ? derived.divisions : storedOwn;
+  const primary = derived ? (derived.primaryDivision || u?.primaryDivision || own[0] || null) : (u?.primaryDivision || own[0] || null);
+  const v = {
+    all: Boolean(u?.allDivisions),
+    own,
+    shopfloors: derived ? derived.shopfloors : [],
+    granted: grants.map((g) => g.division),
+    primary,
+  };
   userCache.set(k, { at: Date.now(), v });
   return v;
 }
 
 /* ---------------------------- pure rules (tested) ---------------------------- */
 
-/** Which division a product belongs to, by Product Master group letter or category text. */
+/** Which division a product belongs to, by Product Master group letter, category text, or explicit shopfloor. */
 export function divisionOfProduct(product, divisions, groupOf) {
   if (!product) return null;
   const g = groupOf ? groupOf(product)?.letter : null;
   const text = `${product.category || ''} ${product.subCategory || ''} ${product.name || ''}`;
-  for (const d of divisions) {
+  for (const d of divisions || []) {
     if (g && g !== 'Z' && (d.groups || []).includes(g)) return d.code;
     if (d.categoryPattern && new RegExp(d.categoryPattern, 'i').test(text)) return d.code;
   }
+  const specGroup = (product.specSheet || []).find((s) => String(s?.label || '').toLowerCase() === 'group')?.value;
+  const explicit = explicitFloorKey(specGroup || product.category);
+  if (explicit) return explicit;
+  if (g && g !== 'Z') return shopfloorKeyForGroup(g);
   return null;
 }
 
@@ -169,7 +194,14 @@ export async function deriveDivision(name, doc, { userId, lookup } = {}) {
      chose for it, then their own. The save check below still refuses one they do not hold. */
   if (doc.division) return String(doc.division).toUpperCase();
   const uid = userId || doc.owner || doc.createdBy;
-  if (uid) { const u = await db().collection('users').findOne({ _id: new mongoose.Types.ObjectId(S(uid)) }, { projection: { primaryDivision: 1, divisions: 1 } }); return u?.primaryDivision || u?.divisions?.[0] || null; }
+  if (uid) {
+    const u = await db().collection('users').findOne({ _id: new mongoose.Types.ObjectId(S(uid)) }, { projection: { primaryDivision: 1, divisions: 1, shopfloors: 1 } });
+    if (u?.shopfloors?.length) {
+      const derived = deriveDivisionsFromShopfloors(u.shopfloors, divisions, { preferredPrimary: u.primaryDivision });
+      if (derived.primaryDivision) return derived.primaryDivision;
+    }
+    return u?.primaryDivision || u?.divisions?.[0] || null;
+  }
   return null;
 }
 

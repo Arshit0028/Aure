@@ -177,7 +177,7 @@ async function sendViaSmtp({ smtp, to, subject, text, html, bill, actor }) {
 
 async function notifyAccountsInApp(bill, actor) {
   try {
-    const Notification = mongoose.models.Notification;
+    const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
     const User = mongoose.models.User;
     const Role = mongoose.models.Role;
     if (!Notification || !User || !Role) return;
@@ -198,11 +198,13 @@ async function notifyAccountsInApp(bill, actor) {
     const hasVar = Math.abs(priceVar) > 0.005 || (bill.match?.issues || []).some((i) => i.code === 'PRICE');
     const title = hasVar ? `Rate variance bill ${bill.number} awaits Finance` : `Vendor bill ${bill.number} forwarded to Accounts`;
     const body = `${bill.supplier?.name || 'Supplier'} · Invoice ${bill.supplierBillNo || '—'} · Total ${fmtInr(bill.grandTotal)}${Math.abs(priceVar) > 0.005 ? ` · Rate variance ${priceVar > 0 ? '+' : ''}${fmtInr(priceVar)}` : ''}`;
+    const eventType = hasVar ? 'vendor_bill.rate_variance' : 'vendor_bill.accounts_handoff';
     await Notification.insertMany(users.map((u) => ({
       recipient: u._id,
       plant: bill.plant || undefined,
       module: 'accounts',
-      eventKey: hasVar ? 'vendor_bill.rate_variance' : 'vendor_bill.accounts_handoff',
+      type: eventType,
+      eventKey: eventType,
       severity: hasVar ? 'WARNING' : 'INFO',
       title,
       body,
@@ -210,8 +212,7 @@ async function notifyAccountsInApp(bill, actor) {
       entityId: bill._id,
       entityNumber: bill.number,
       link: `/purchase/bills/${bill._id}`,
-      actor: actor?._id,
-      actorName: actor?.name || 'System',
+      createdBy: actor?._id,
     })), { ordered: false }).catch(() => {});
   } catch { /* in-app bell is best-effort */ }
 }
@@ -299,7 +300,8 @@ export async function handoffBill(id, actor, emailOrOpts = false) {
     } catch (error) {
       await model().updateOne({ _id: id, accountsMailPending: now }, { $unset: { accountsMailPending: 1 } });
       if (opts.email && !opts.autoEmail) {
-        throw conflict('Bill forwarded in the ERP. Email failed. Check Mail history before retrying.');
+        const detail = error?.expose && error?.message ? error.message : 'Email failed. Check Mail history before retrying.';
+        throw conflict(`Bill forwarded in the ERP. ${detail}`);
       }
       mailStatus = 'FAILED';
       mailNote = error?.message || 'Automatic email failed — retry using Email Accounts.';

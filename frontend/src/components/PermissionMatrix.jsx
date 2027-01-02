@@ -44,7 +44,7 @@ const MODULE_TONE = {
   production: 'teal', design: 'teal',
   inventory: 'amber',
   quality: 'rose', maintenance: 'rose',
-  accounts: 'emer'
+  accounts: 'emer', finance: 'iris'
 };
 
 const TONE_VAR = {

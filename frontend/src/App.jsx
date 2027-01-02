@@ -237,6 +237,11 @@ const PartyLedger = lazyPage(() => import("./pages/finance/PartyLedger.jsx"));
 const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
 const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
 const ReceiptsRegister = lazyPage(() => import("./pages/finance/ReceiptsRegister.jsx"));
+const FinanceOverview = lazyPage(() => import("./pages/financePortal/FinanceOverview.jsx"));
+const FinanceVault = lazyPage(() => import("./pages/financePortal/FinanceVault.jsx"));
+const FinanceObligations = lazyPage(() => import("./pages/financePortal/FinanceObligations.jsx"));
+const FinanceCalendar = lazyPage(() => import("./pages/financePortal/FinanceCalendar.jsx"));
+const FinanceGovernance = lazyPage(() => import("./pages/financePortal/FinanceGovernance.jsx"));
 const CostAnalysis = lazyPage(() => import("./pages/costing/CostAnalysis.jsx"));
 const GateShell = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateShell })));
 const GateToday = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateToday })));
@@ -341,7 +346,7 @@ function JoiningGate({ userId, children }) {
  * Home: HR staff (HR permission, no ERP module) land in the HR workspace;
  * everyone else on the ERP dashboard.
  */
-const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.read", "accounts.read", "quality.read", "dispatch.read", "maintenance.read", "costing.read"];
+const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.read", "accounts.read", "finance.read", "quality.read", "dispatch.read", "maintenance.read", "costing.read"];
 function HomeGate() {
   const { search } = useLocation();
   const { can } = useAuth();
@@ -864,6 +869,13 @@ function routeTree() {
           path="accounts/payable-aging"
           element={<FinancialReports />}
         />
+
+        {/* ---------------------- Enterprise Finance Portal ------------------ */}
+        <Route path="finance-portal" element={<FinanceOverview />} />
+        <Route path="finance-portal/vault" element={<FinanceVault />} />
+        <Route path="finance-portal/obligations" element={<FinanceObligations />} />
+        <Route path="finance-portal/calendar" element={<FinanceCalendar />} />
+        <Route path="finance-portal/governance" element={<FinanceGovernance />} />
 
         <Route path="reports" element={<Reports />} />
         <Route path="reports/employee-performance" element={<EmployeePerformance />} />

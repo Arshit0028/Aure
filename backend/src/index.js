@@ -150,6 +150,7 @@ async function start() {
 
   import("./services/warrantyRegister.js").then(m=>m.startWarrantyReminderTimer()).catch(err=>logger.warn({err},"warranty reminders not started"));
   import("./modules/projects/bgReminders.js").then(m=>m.startProjectBgReminderTimer()).catch(err=>logger.warn({err},"project BG reminders not started"));
+  import("./modules/finance/reminderEngine.js").then(m=>m.startFinanceReminderTimer()).catch(err=>logger.warn({err},"finance portal reminders not started"));
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })
     .catch((err) => logger.warn({ err }, "realtime channel not started — screens fall back to polling"));

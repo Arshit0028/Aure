@@ -1046,6 +1046,60 @@ const ALL_MODULES = [
   },
 
   {
+    id: "financePortal",
+    domains: ["finance"],
+    label: "Finance Portal",
+    caption: "Bank guarantees, vault & compliance",
+    icon: ShieldCheck,
+    hue: "iris",
+    home: "/finance-portal",
+    match: (p) => p.startsWith("/finance-portal"),
+    sections: [
+      {
+        label: "Treasury & Vault",
+        items: [
+          {
+            to: "/finance-portal",
+            label: "Exposure overview",
+            icon: LayoutDashboard,
+            perm: "finance.read",
+            end: true,
+          },
+          {
+            to: "/finance-portal/vault",
+            label: "Document vault & folders",
+            icon: FileStack,
+            perm: "finance.read",
+          },
+          {
+            to: "/finance-portal/obligations",
+            label: "Bank guarantees (ABG / PBG)",
+            icon: Landmark,
+            perm: "finance.read",
+          },
+        ],
+      },
+      {
+        label: "Compliance & Governance",
+        items: [
+          {
+            to: "/finance-portal/calendar",
+            label: "Expiry calendar & timeline",
+            icon: CalendarDays,
+            perm: "finance.read",
+          },
+          {
+            to: "/finance-portal/governance",
+            label: "Reminders, audit & recovery",
+            icon: AlarmClock,
+            perm: "finance.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
     id: "admin",
     domains: ["admin"],
     label: "Setup",
