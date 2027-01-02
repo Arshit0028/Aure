@@ -515,6 +515,7 @@ export async function createBillFromPoTerm({
 
     const [created] = await M('VendorBill').create([{
       number: await nextNumber('VendorBill'),
+      ...(po.plant ? { plant: po.plant?._id || po.plant } : {}),
       supplier: po.supplier?._id || po.supplier,
       purchaseOrder: po._id,
       billingMode: 'PO_PAYMENT_TERM',

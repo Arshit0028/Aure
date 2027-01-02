@@ -570,13 +570,29 @@ async function commit({ entityType, cfg, parent, input, file, prepared, actor, c
     badge: input.docType, actor,
   });
 
+  let financeSync = null;
   if (entityType === 'SalesOrder') {
-    import('../../modules/finance/syncService.js')
-      .then((m) => m.syncBusinessDocumentToFinance(doc.toObject(), { actor }))
-      .catch((err) => console.warn('[finance-sync] SalesOrder BusinessDocument sync skipped:', err?.message));
+    try {
+      const { syncBusinessDocumentToFinance } = await import('../../modules/finance/syncService.js');
+      const synced = await syncBusinessDocumentToFinance(doc.toObject(), { actor });
+      if (synced?.document || synced?.folderPath) {
+        financeSync = {
+          synced: Boolean(synced.synced || synced.alreadyExists),
+          category: synced.document?.category || null,
+          categoryLabel: synced.categoryLabel || null,
+          folderPath: synced.folderPath || null,
+        };
+      }
+    } catch (err) {
+      console.warn('[finance-sync] SalesOrder BusinessDocument sync skipped:', err?.message);
+    }
   }
 
-  return { document: toDto(doc.toObject(), entityType, String(parent._id)), warnings };
+  return {
+    document: toDto(doc.toObject(), entityType, String(parent._id)),
+    warnings,
+    ...(financeSync ? { financeSync } : {}),
+  };
 }
 
 /* ------------------------------------------------------------------------ *

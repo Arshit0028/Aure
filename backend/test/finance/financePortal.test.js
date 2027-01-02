@@ -257,3 +257,20 @@ test('Routine hard deletion is blocked by Finance Mongoose schema guards and spr
   assert.equal(safeSpreadsheetCell('+cmd|calc'), "'+cmd|calc");
   assert.equal(safeSpreadsheetCell('SBI Bank'), 'SBI Bank');
 });
+
+test('SalesOrder BusinessDocuments exposes ABG/PBG/Bank Guarantee & Finance doc types mapped to Finance Portal folders', async () => {
+  const { ENTITIES } = await import('../../src/services/documents/businessDocuments.js');
+  const { DOC_TYPES } = await import('../../src/models/businessDocument.js');
+  const soTypes = ENTITIES.SalesOrder.docTypes;
+  for (const key of ['ABG', 'PBG', 'BANK_GUARANTEE', 'CONTRACT_AGREEMENT', 'INVOICE_COPY', 'PAYMENT_PROOF', 'INSURANCE', 'FINANCIAL_APPROVAL']) {
+    assert.ok(soTypes.includes(key), `SalesOrder docTypes should include ${key}`);
+    assert.ok(DOC_TYPES[key], `DOC_TYPES should define label for ${key}`);
+  }
+  assert.equal(classifyToFinanceCategory({ docType: 'ABG' }).category, 'BANK_GUARANTEES');
+  assert.equal(classifyToFinanceCategory({ docType: 'PBG' }).category, 'BANK_GUARANTEES');
+  assert.equal(classifyToFinanceCategory({ docType: 'BANK_GUARANTEE' }).category, 'BANK_GUARANTEES');
+  assert.equal(classifyToFinanceCategory({ docType: 'PAYMENT_PROOF' }).category, 'INVOICES_PAYMENTS');
+  assert.equal(classifyToFinanceCategory({ docType: 'INSURANCE' }).category, 'INSURANCE_SECURITIES');
+  assert.equal(classifyToFinanceCategory({ docType: 'FINANCIAL_APPROVAL' }).category, 'FINANCIAL_APPROVALS');
+});
+

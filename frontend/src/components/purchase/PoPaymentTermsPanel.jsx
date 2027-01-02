@@ -136,15 +136,19 @@ export function CreatePoTermBillModal({
         remarks: remarks.trim() || undefined,
         sendToAccounts,
       });
+      const handoff = data?.handoff;
       const mailNote =
-        data?.handoff?.mailStatus === "SENT"
-          ? ` · auto-emailed ${data.handoff.recipient}`
+        handoff?.mailStatus === "SENT"
+          ? ` · auto-emailed ${handoff.recipient}`
           : sendToAccounts
             ? " · forwarded to Finance inbox"
             : "";
       toast.success(
         `Vendor bill ${data.number} created (${fmtMoney(data.grandTotal)})${mailNote}`,
       );
+      if (sendToAccounts && handoff && handoff.mailStatus !== "SENT" && handoff.mailNote) {
+        toast.error(`Accounts email not sent: ${handoff.mailNote}`);
+      }
       onClose?.();
       await onCreated?.(data);
       if (data?._id) navigate(`/purchase/bills/${data._id}`);

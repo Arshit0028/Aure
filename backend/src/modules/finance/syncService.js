@@ -179,21 +179,33 @@ function extFromName(name, mimeType = '') {
  * Zero binary duplication; preserves superseding version history.
  */
 export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
-  if (!bd || bd.entityType !== 'SalesOrder' || !bd.entityId || !bd.plant) return null;
-
-  const existing = await FinanceDocument.findOne({
-    plant: OID(bd.plant),
-    sourceKind: 'BUSINESS_DOCUMENT',
-    sourceId: OID(bd._id),
-  }).setOptions(SYS_OPTS).lean();
-  if (existing) return { synced: false, alreadyExists: true, document: existing };
+  if (!bd || bd.entityType !== 'SalesOrder' || !bd.entityId) return null;
 
   const order = await SalesOrder.findById(bd.entityId)
     .setOptions(SYS_OPTS)
     .select('number customer plant customerPoNumber')
     .populate('customer', 'name code')
     .lean();
-  if (!order) return null;
+  const plantRef = bd.plant || order?.plant;
+  if (!order || !plantRef) return null;
+
+  const existing = await FinanceDocument.findOne({
+    plant: OID(plantRef),
+    sourceKind: 'BUSINESS_DOCUMENT',
+    sourceId: OID(bd._id),
+  }).setOptions(SYS_OPTS).lean();
+  if (existing) {
+    const existingFolder = existing.folder
+      ? await FinanceFolder.findById(existing.folder).setOptions(SYS_OPTS).select('path categoryLabel').lean()
+      : null;
+    return {
+      synced: false,
+      alreadyExists: true,
+      document: existing,
+      folderPath: existingFolder?.path || null,
+      categoryLabel: existingFolder?.categoryLabel || FINANCE_CATEGORY_LABEL[existing.category] || null,
+    };
+  }
 
   const customerId = order.customer?._id || bd.customer || null;
   const customerName = order.customer?.name || 'Customer';
@@ -204,7 +216,7 @@ export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
   });
 
   const folder = await ensureFinanceFolder({
-    plant: bd.plant,
+    plant: plantRef,
     customer: customerId,
     customerName,
     entityType: 'SalesOrder',
@@ -219,7 +231,7 @@ export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
   let documentKey = `BD:${S(order._id)}:${bd.docType}:${bd.referenceKey || S(bd._id)}`;
   if (bd.supersedes) {
     const prev = await FinanceDocument.findOne({
-      plant: OID(bd.plant),
+      plant: OID(plantRef),
       sourceKind: 'BUSINESS_DOCUMENT',
       sourceId: OID(bd.supersedes),
     }).setOptions(SYS_OPTS).lean();
@@ -232,7 +244,7 @@ export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
 
   try {
     const created = await FinanceDocument.create([{
-      plant: OID(bd.plant),
+      plant: OID(plantRef),
       folder: folder._id,
       customer: customerId ? OID(customerId) : null,
       customerKey: folder.customerKey,
@@ -283,7 +295,7 @@ export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
     }
     await refreshFolderCount(folder._id);
     await appendFinanceAudit({
-      plant: bd.plant,
+      plant: plantRef,
       action: 'SYNC',
       entityType: 'FinanceDocument',
       entityId: doc._id,
@@ -292,11 +304,23 @@ export async function syncBusinessDocumentToFinance(bd, { actor = null } = {}) {
       after: { sourceKind: 'BUSINESS_DOCUMENT', sourceId: S(bd._id), category, folder: folder.path, sha256: doc.file.sha256 },
       reason: `Auto-synced Sales Order document (${bd.docType}) into Finance Portal`,
     });
-    return { synced: true, alreadyExists: false, document: doc };
+    return {
+      synced: true,
+      alreadyExists: false,
+      document: doc,
+      folderPath: folder.path,
+      categoryLabel: folder.categoryLabel,
+    };
   } catch (err) {
     if (err?.code === 11000) {
-      const dup = await FinanceDocument.findOne({ plant: OID(bd.plant), sourceKind: 'BUSINESS_DOCUMENT', sourceId: OID(bd._id) }).setOptions(SYS_OPTS).lean();
-      return { synced: false, alreadyExists: true, document: dup };
+      const dup = await FinanceDocument.findOne({ plant: OID(plantRef), sourceKind: 'BUSINESS_DOCUMENT', sourceId: OID(bd._id) }).setOptions(SYS_OPTS).lean();
+      return {
+        synced: false,
+        alreadyExists: true,
+        document: dup,
+        folderPath: folder.path,
+        categoryLabel: folder.categoryLabel,
+      };
     }
     throw err;
   }

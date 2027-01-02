@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   BadgeCheck,
@@ -8,10 +9,12 @@ import {
   Eye,
   FileText,
   History,
+  Landmark,
   Link2,
   Paperclip,
   Pencil,
   RefreshCw,
+  ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
@@ -95,7 +98,34 @@ export function ApprovalBadge({ status, prefix }) {
   return <span className={`bd-tag bd-approval bd-approval--${status.toLowerCase()}`}>{prefix ? `${prefix}: ` : ""}{APPROVAL[status] || status}</span>;
 }
 const NEEDS_DATE = ["CUSTOMER_PO", "PO_AMENDMENT", "LOI"];
-const SHOWS_AMOUNT = ["CUSTOMER_PO", "PO_AMENDMENT", "LOI"];
+const BG_TYPES = ["ABG", "PBG", "BANK_GUARANTEE"];
+const BANK_FINANCE_TYPES = [
+  "ABG",
+  "PBG",
+  "BANK_GUARANTEE",
+  "CONTRACT_AGREEMENT",
+  "INVOICE_COPY",
+  "PAYMENT_PROOF",
+  "INSURANCE",
+  "FINANCIAL_APPROVAL",
+];
+const FINANCE_FOLDER_BY_DOC_TYPE = {
+  ABG: "Bank Guarantees (ABG, PBG and Others)",
+  PBG: "Bank Guarantees (ABG, PBG and Others)",
+  BANK_GUARANTEE: "Bank Guarantees (ABG, PBG and Others)",
+  CUSTOMER_PO: "Purchase Orders & Contracts",
+  PO_AMENDMENT: "Purchase Orders & Contracts",
+  LOI: "Purchase Orders & Contracts",
+  CONTRACT_AGREEMENT: "Purchase Orders & Contracts",
+  TENDER: "Purchase Orders & Contracts",
+  ENQUIRY: "Purchase Orders & Contracts",
+  INVOICE_COPY: "Invoices & Payment Records",
+  PAYMENT_PROOF: "Invoices & Payment Records",
+  INSURANCE: "Insurance & Securities",
+  FINANCIAL_APPROVAL: "Financial Approvals",
+  CORRESPONDENCE: "Correspondence",
+};
+const SHOWS_AMOUNT = ["CUSTOMER_PO", "PO_AMENDMENT", "LOI", ...BANK_FINANCE_TYPES];
 const FLAG_TEXT = {
   "pdf-javascript": "This PDF contains scripts",
   "pdf-launch-action": "This PDF tries to launch programs",
@@ -343,10 +373,12 @@ export default function BusinessDocuments({
         { onProgress: setProgress },
       );
       closeForm();
+      const syncPath = result?.financeSync?.folderPath;
+      const syncNote = syncPath ? ` Auto-filed in Finance Portal (${syncPath}).` : "";
       await changed(
         result?.warnings?.length
-          ? result.warnings.join(" ")
-          : `${result?.document?.title || "Document"} attached.`,
+          ? `${result.warnings.join(" ")}${syncNote}`
+          : `${result?.document?.title || "Document"} attached.${syncNote}`,
       );
     } catch (err) {
       const e = await errorOf(err);
@@ -758,18 +790,34 @@ export default function BusinessDocuments({
         <h2 id={`bd-${entityId}-h`}>
           <Paperclip size={16} aria-hidden="true" /> {heading}
         </h2>
-        {mayUpload && !form && (
-          <button
-            type="button"
-            className="btn btn--primary btn--sm"
-            onClick={() => openForm()}
-          >
-            <Upload size={14} />{" "}
-            {entityType === "Plant"
-              ? "Add company document"
-              : "Attach document"}
-          </button>
-        )}
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {entityType === "SalesOrder" && can("finance.read") && (
+            <Link className="btn btn--ghost btn--sm" to="/finance-portal/vault">
+              <ShieldCheck size={14} /> Finance Portal
+            </Link>
+          )}
+          {entityType === "SalesOrder" && mayWrite && !form && (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => openForm("ABG")}
+            >
+              <Landmark size={14} /> Upload Bank / Finance Doc
+            </button>
+          )}
+          {mayUpload && !form && (
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => openForm()}
+            >
+              <Upload size={14} />{" "}
+              {entityType === "Plant"
+                ? "Add company document"
+                : "Attach document"}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="card__body">
@@ -850,6 +898,19 @@ export default function BusinessDocuments({
                 history.
               </div>
             )}
+            {entityType === "SalesOrder" && form.docType && (
+              <div className="bd-doc__note" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <Landmark size={14} aria-hidden="true" />
+                <span>
+                  Auto-organises into Finance Portal →{" "}
+                  <strong>
+                    Plant / Customer / Sales Order /{" "}
+                    {FINANCE_FOLDER_BY_DOC_TYPE[form.docType] || "Other Documents"}
+                  </strong>{" "}
+                  (folder created automatically on first upload).
+                </span>
+              </div>
+            )}
             <div className="bd-grid">
               <label className="bd-field">
                 <span>What is it?</span>
@@ -873,7 +934,9 @@ export default function BusinessDocuments({
                 <span>
                   {form.docType === "CUSTOMER_PO"
                     ? "PO number"
-                    : "Reference no."}
+                    : BG_TYPES.includes(form.docType)
+                      ? "BG / Guarantee number"
+                      : "Reference no."}
                   {NEEDS_NUMBER.includes(form.docType) ? "" : " (optional)"}
                 </span>
                 <input
@@ -881,14 +944,22 @@ export default function BusinessDocuments({
                   maxLength={60}
                   onChange={setField("reference")}
                   placeholder={
-                    form.docType === "CUSTOMER_PO" ? "As printed on the PO" : ""
+                    form.docType === "CUSTOMER_PO"
+                      ? "As printed on the PO"
+                      : BG_TYPES.includes(form.docType)
+                        ? "e.g. BG/2026/00142"
+                        : ""
                   }
                   required={NEEDS_NUMBER.includes(form.docType)}
                 />
               </label>
               <label className="bd-field">
                 <span>
-                  {form.docType === "CUSTOMER_PO" ? "PO date" : "Document date"}
+                  {form.docType === "CUSTOMER_PO"
+                    ? "PO date"
+                    : BG_TYPES.includes(form.docType)
+                      ? "Issue date"
+                      : "Document date"}
                   {NEEDS_DATE.includes(form.docType) ? "" : " (optional)"}
                 </span>
                 <input
@@ -900,7 +971,9 @@ export default function BusinessDocuments({
                 />
               </label>
               <label className="bd-field">
-                <span>Valid until (optional)</span>
+                <span>
+                  {BG_TYPES.includes(form.docType) ? "Expiry date" : "Valid until"} (optional)
+                </span>
                 <input
                   type="date"
                   value={form.validUntil}
@@ -917,12 +990,18 @@ export default function BusinessDocuments({
               )}
               {SHOWS_AMOUNT.includes(form.docType) && (
                 <label className="bd-field">
-                  <span>Value, INR (optional)</span>
+                  <span>
+                    {BG_TYPES.includes(form.docType) ? "Guarantee value, INR" : "Value, INR"} (optional)
+                  </span>
                   <input
                     inputMode="decimal"
                     value={form.amount}
                     onChange={setField("amount")}
-                    placeholder="Total as on the document"
+                    placeholder={
+                      BG_TYPES.includes(form.docType)
+                        ? "Guarantee amount in INR"
+                        : "Total as on the document"
+                    }
                   />
                 </label>
               )}
