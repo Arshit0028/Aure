@@ -1,3 +1,4 @@
+import { workOrderBomPicker } from "../../services/workOrderBomPicker.js";
 import { Router } from "express";
 import mongoose from "mongoose";
 import { authenticate, requirePermission } from "../../middleware/auth.js";
@@ -294,6 +295,13 @@ router.get(
  * carries only drawings keeps the old guard.
  */
 const attachBomGuard = production();
+router.get(
+  "/work-orders/:id/approved-boms",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    ok(res, await workOrderBomPicker(req.params.id));
+  }),
+);
 const attachDrawingGuard = production("design.create", "design.update");
 router.patch(
   "/work-orders/:id/engineering",
