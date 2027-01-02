@@ -1,3 +1,4 @@
+import ApprovedBomPicker from "../components/ApprovedBomPicker.jsx";
 import { useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import DesignControl from "../components/DesignControl.jsx";
@@ -408,7 +409,11 @@ export default function WorkOrderDetail() {
       </section>
 
       <section id="wo-bom" className="wo-section" style={{ marginBottom: 0 }}>
-        <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
+        <WorkOrderLineBom key={id + ":" + (wo.bom?._id || wo.bom || "empty")} woId={id} wo={wo} availability={availability}>
+          {can("production.create") && !wo.bom && !wo.pendingBom && !wo.bomCustomised &&
+            !bomView?.pending && !bomView?.bom && !wo.components?.some(c => c.issuedQty > 0) &&
+            ["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(wo.status) &&
+            <ApprovedBomPicker key={id} id={id} onChanged={refreshAll} />}
           <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={refreshAll} />
         </WorkOrderLineBom>
       </section>
@@ -939,7 +944,7 @@ function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
 
       {!engineeringDone && (
         <div className="s-nudge s-nudge--warn" style={{ marginTop: 12 }}>
-          Upload the BOM and Drawing directly in the sections below — both attach automatically to this work order and keep the Order Package updated.
+          Attach an approved BOM or upload a BOM and drawing below — both attach automatically to this work order and keep the Order Package updated.
         </div>
       )}
 

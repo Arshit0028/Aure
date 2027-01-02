@@ -30,14 +30,16 @@ export default function BomEditor() {
   const navigate = useNavigate();
   const toast = useToast();
   /* Opened from "BOM status by product" with the product already chosen. */
-  const handed = useLocation().state?.product || null;
+  const entry = useLocation().state;
+  const handed = entry?.product || null;
+  const template = !id && handed && entry?.workOrderTemplate;
   const [loading, setLoading] = useState(Boolean(id));
   const [busy, setBusy] = useState(false);
   const excelInput=useRef(null);
   const [product, setProduct] = useState(id ? null : handed);
   const [copyFrom, setCopyFrom] = useState("");
   const [boms, setBoms] = useState([]);
-  const [f, setF] = useState({ code: "", quantity: "1", notes: "", components: [], operations: [] });
+  const [f, setF] = useState({ code: "", quantity: "1", notes: template?.notes || "", components: template?.components || [], operations: [] });
   const [number, setNumber] = useState(null);
   /* The Item Master browser: tick several materials and add them in one go (round 101). */
   const [choosing, setChoosing] = useState(false);
@@ -140,10 +142,11 @@ export default function BomEditor() {
     <>
       <PageHeader eyebrow="Production · Engineering" title={id ? `Edit ${number || "BOM"}` : "New bill of material"}
         subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
-        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !!importReview || !!columnLayout || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || (template && f.components.some(c => !(Number(c.quantity) > 0))) || !!importReview || !!columnLayout || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+      {template && <p role="status">{template.notes} Enter a positive stock quantity for each retained material or remove it.</p>}
       <Panel title="Product">
         {/* Group → product → rating → winding → construction, as on a quotation. */}
-        {id ? (
+        {id || template ? (
           <div><ItemCell item={product} /></div>
         ) : (
           <>
@@ -203,7 +206,7 @@ export default function BomEditor() {
           <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th className="right" title="The BOM's own price, ₹ per the item's unit. Empty: the item's rate is used.">Rate (₹)</th><th className="right">Amount (₹)</th><th>Critical</th><th /></tr></thead>
           <tbody>{f.components.map((c, i) => (
             <tr key={c.item}>
-              <td><ItemCell name={c.name} sku={c.sku} /></td>
+              <td><ItemCell name={c.name} sku={c.sku} />{c.unit && <small>{c.unit}</small>}</td>
               <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" value={c.quantity} onChange={(e) => setRow(i, "quantity", e.target.value)} /></td>
               <td className="right"><input className="input num-input" style={{ width: 70 }} inputMode="decimal" value={c.scrapPct} onChange={(e) => setRow(i, "scrapPct", e.target.value)} /></td>
               <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" aria-label={`Rate of ${c.sku}`} placeholder="item's" value={c.rate ?? ""} onChange={(e) => setRow(i, "rate", e.target.value)} /></td>

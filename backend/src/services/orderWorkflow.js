@@ -1,3 +1,4 @@
+import { attachmentProblem, productMismatch } from "./workOrderBomChoices.js";
 import mongoose from "mongoose";
 import { withLock } from "./locks.js";
 import {
@@ -807,6 +808,20 @@ export async function attachEngineering({
   if (bomId) {
     const bom = await Bom.findById(bomId).lean();
     if (!bom) throw notFound("BOM not found");
+    if (manual) {
+      const { isWaiting } = await import("../middleware/designHandover.js");
+      if (!actor?.permissionSet?.has?.("design.update") && !actor?.permissionSet?.has?.("design.approve") && await isWaiting(wo))
+        throw conflict("Production is view-only until Design hands over this order.");
+      const product = await Item.findById(asId(wo.item)).select("sku").lean();
+      if (!product) throw notFound("Product not found");
+      if (productMismatch(wo, product.sku))
+        throw conflict("Correct the work order product to the 630 kVA 11/0.800 kV inverter-duty model first.");
+      const reason = attachmentProblem(wo, bom, product.sku);
+      if (reason) throw conflict(reason);
+      if (!["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(wo.status) || wo.bomCustomised)
+        throw conflict("Only an uncustomised planning order can attach an approved BOM.");
+      wo.$where = { ...wo.$where, bom: null, pendingBom: null, status: wo.status, item: asId(wo.item) };
+    }
     if (String(bom.item) !== String(asId(wo.item)))
       throw conflict("That BOM is for a different item than this work order.");
     const foreign = op.foreignOrder(bom, { customerId: asId(wo.customer), packageId: wo.orderPackage });
