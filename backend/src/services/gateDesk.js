@@ -1,3 +1,4 @@
+import { withLock } from './locks.js';
 import mongoose from 'mongoose';
 import { withoutOwnerScope } from '../tenancy/ownerScope.js';
 import { withoutDivisionScope } from '../tenancy/divisionScope.js';
@@ -87,19 +88,37 @@ export async function openOrders(search) {
   }));
 }
 
-export async function vehicleIn({ body = {}, actor }) {
+export async function vehicleIn({ body = {}, actor, bill }) {
+  const log = () => recordArrival({ body, actor, bill });
+  return body.purchaseOrder ? withLock('gate:arrival:' + String(body.purchaseOrder).toLowerCase(), log) : log();
+}
+
+async function recordArrival({ body, actor, bill }) {
   const svc = await ge();
   const payload = {
     sourceType: body.sourceType || 'PURCHASE_ORDER', purchaseOrder: body.purchaseOrder, partyName: body.partyName,
     vehicleNumber: String(body.vehicleNumber || '').toUpperCase().replace(/\s+/g, ''), driverName: body.driverName, driverPhone: body.driverPhone,
-    supplierInvoiceNo: body.invoiceNo, remarks: body.remarks, lines: body.lines,
+    supplierInvoiceNo: body.invoiceNo, supplierInvoiceDate: bill ? body.invoiceDate : undefined, remarks: body.remarks, lines: body.lines,
   };
   if (payload.sourceType === 'PURCHASE_ORDER' && payload.lines !== undefined) {
     if (!Array.isArray(payload.lines) || !payload.lines.length) throw E(400, 'Enter at least one invoice quantity.', 'QTY_INVALID');
     const { checkGateEntry } = await import('./procurement/receiving.js');
-    await desk(() => checkGateEntry(payload));
+    const position = await desk(() => checkGateEntry(payload));
+    if (bill) {
+      for (const input of payload.lines) {
+        const line = position?.lines.find(l => S(l) === input.purchaseOrderLine);
+        if (!line || !(input.documentQty <= line.receivable)) {
+          throw E(409, 'The PO balance changed. Refresh the order and review the quantities.', 'STALE_PO');
+        }
+      }
+      const duplicate = await desk(() => M('GateEntry').findOne({
+        purchaseOrder: payload.purchaseOrder, supplierInvoiceNo: payload.supplierInvoiceNo,
+        gateStatus: { $ne: 'TURNED_AWAY' },
+      }).collation({ locale: 'en', strength: 2 }).select('number').lean());
+      if (duplicate) throw E(409, 'This bill is already logged on ' + duplicate.number + '.', 'DUPLICATE_BILL');
+    }
   }
-  const g = await desk(() => svc.createGateEntry({ payload, actor }));
+  const g = await desk(() => svc.createGateEntry({ payload, actor, bill }));
   await recordAudit({ action: 'CREATE', module: 'gate', entityType: 'GateEntry', entityId: g._id, entityNumber: g.number, actor, message: `Vehicle ${payload.vehicleNumber} in` }).catch(() => {});
   return inwardView(await desk(() => svc.getGateEntry(g._id)));
 }

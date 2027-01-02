@@ -1,6 +1,8 @@
+import GateBillPhoto, { preparePhoto } from "../../components/GateBillPhoto.jsx";
+import { exactOrder, matchBill } from "../../components/gateBillMatch.js";
 import GateQuantities from "../../components/GateQuantities.jsx";
 import { invoiceLines } from "../../components/receiptLines.js";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { Refused } from "../../auth/RequirePermission.jsx";
 import {
@@ -285,13 +287,48 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
     load();
   }, [load, refreshSignal]);
 
-  const findPo = (q) =>
-    api
-      .get("/gate/open-orders", { params: { search: q } })
-      .then((r) => setOrders(unwrap(r) || []))
-      .catch(() => {});
+  const [scan, setScan] = useState(null);
+  const [reviewed, setReviewed] = useState(false);
+  const launched = useRef(false);
+  const searchId = useRef(0);
+  const findPo = useCallback(async q => {
+    const id = ++searchId.current;
+    const rows = unwrap(await api.get("/gate/open-orders", { params: { search: q } })) || [];
+    if (id !== searchId.current) return [];
+    setOrders(rows);
+    return rows;
+  }, []);
+
+  const readPhoto = async original => {
+    if (form.purchaseOrder && Object.values(form.qty).some(Boolean) &&
+        !window.confirm("Replace the entered quantities with a new bill review?")) return;
+    ++searchId.current;
+    setScan({ loading: true });
+    setReviewed(false);
+    let file;
+    let bill;
+    try {
+      file = await preparePhoto(original);
+      const data = new FormData();
+      data.append("file", file);
+      bill = unwrap(await api.post("/gate/bill-preview", data, { timeout: 55000, silent: true }));
+      const rows = await findPo(bill.poNumber || "");
+      const order = exactOrder(bill, rows);
+      if (!order && !rows.length && bill.poNumber) await findPo("");
+      setForm(prev => prev && ({ ...prev, invoiceNo: bill.invoiceNo, invoiceDate: bill.invoiceDate,
+        driverName: bill.driverName || prev.driverName, driverPhone: bill.driverPhone || prev.driverPhone,
+        vehicleNumber: bill.vehicleNumber || prev.vehicleNumber,
+        purchaseOrder: order?._id || "", qty: matchBill(bill, order).qty }));
+      setScan({ file, bill });
+    } catch (e) {
+      if (file) setForm(prev => prev && ({ ...prev, purchaseOrder: "", qty: {}, invoiceNo: bill?.invoiceNo || "", invoiceDate: bill?.invoiceDate || "" }));
+      setScan({ file, bill, error: err(e) });
+    }
+  };
 
   const openVehicleIn = useCallback(() => {
+    setScan(null);
+    setReviewed(false);
     setForm({
       sourceType: "PURCHASE_ORDER",
       vehicleNumber: "",
@@ -302,11 +339,14 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
       partyName: "",
       remarks: "",
     });
-    findPo("");
-  }, []);
+    findPo("").catch(() => setOrders([]));
+  }, [findPo]);
 
   useEffect(() => {
-    if (!compact && new URLSearchParams(search).get("new") === "1" && can("gate.create")) {
+    if (compact || new URLSearchParams(search).get("new") !== "1") {
+      launched.current = false;
+    } else if (!launched.current && can("gate.create")) {
+      launched.current = true;
       openVehicleIn();
     }
   }, [compact, search, can, openVehicleIn]);
@@ -317,6 +357,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
       await fn();
       toast.success(ok);
       setForm(null);
+      setScan(null);
       setTurnAwayTarget(null);
       setTurnAwayReason("");
       load();
@@ -328,6 +369,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
     }
   };
 
+  const cancelArrival = () => { setForm(null); setScan(null); setReviewed(false); };
   const selectedOrder = orders.find((o) => o._id === form?.purchaseOrder);
   const recordArrival = () => {
     const { qty, ...payload } = form;
@@ -335,6 +377,13 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
       payload.lines = invoiceLines(selectedOrder?.lines, qty);
       if (!payload.lines.length) throw new Error("Enter at least one invoice quantity.");
     } else delete payload.purchaseOrder;
+    if (scan?.file) {
+      if (!reviewed || !selectedOrder) throw new Error("Review the bill and PO first.");
+      const data = new FormData();
+      data.append("entry", JSON.stringify({ ...payload, reviewed }));
+      data.append("file", scan.file);
+      return api.post("/gate/inward-bill", data);
+    }
     return api.post("/gate/inward", payload);
   };
 
@@ -363,7 +412,7 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
               <RefreshCw size={14} /> Refresh
             </button>
             {can("gate.create") && (
-              <button type="button" className="btn btn--primary" onClick={openVehicleIn}>
+              <button type="button" className="btn btn--primary" disabled={!!form} onClick={openVehicleIn}>
                 <Truck size={14} /> Vehicle in
               </button>
             )}
@@ -372,19 +421,21 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
       )}
 
       {form && (
-        <div className="hr-card" style={{ padding: 16, display: "grid", gap: 12, marginBottom: compact ? 14 : 0, borderColor: "#14b8a6" }}>
+        <fieldset disabled={busy || scan?.loading} onChangeCapture={() => setReviewed(false)} className="hr-card" style={{ minWidth: 0, padding: 16, display: "grid", gap: 12, marginBottom: compact ? 14 : 0, borderColor: "#14b8a6" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <strong style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
               <Truck size={16} /> Record arriving vehicle
             </strong>
-            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setForm(null)} aria-label="Close">
+            <button type="button" className="btn btn--ghost btn--sm" onClick={cancelArrival} aria-label="Close">
               <X size={14} />
             </button>
           </div>
+          {form.sourceType === "PURCHASE_ORDER" && <GateBillPhoto scan={scan} order={selectedOrder}
+            onPhoto={readPhoto} onRemove={openVehicleIn} />}
           <div className="hr-form">
             <label className="hr-field">
               <span>Against</span>
-              <select className="input" value={form.sourceType} onChange={(e) => setForm({ ...form, sourceType: e.target.value })}>
+              <select className="input" disabled={!!scan?.file} value={form.sourceType} onChange={(e) => setForm({ ...form, sourceType: e.target.value })}>
                 <option value="PURCHASE_ORDER">Purchase order</option>
                 <option value="OTHER">Other (no PO)</option>
               </select>
@@ -392,9 +443,15 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
             {form.sourceType === "PURCHASE_ORDER" ? (
               <label className="hr-field hr-field--wide">
                 <span>Purchase order *</span>
-                <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(240px, 2fr)", gap: 8 }}>
-                  <input className="input" placeholder="Search PO or supplier…" onChange={(e) => findPo(e.target.value)} />
-                  <select className="input" value={form.purchaseOrder} onChange={(e) => setForm({ ...form, purchaseOrder: e.target.value, qty: {} })}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 8 }}>
+                  <input className="input" key={scan?.file ? "bill" : "manual"} placeholder="Search PO or supplier…" onChange={(e) => {
+                    setForm({ ...form, purchaseOrder: "", qty: {} });
+                    findPo(e.target.value).catch(e => toast.error(err(e)));
+                  }} />
+                  <select className="input" value={form.purchaseOrder} onChange={(e) => {
+                    const order = orders.find(o => o._id === e.target.value);
+                    setForm({ ...form, purchaseOrder: e.target.value, qty: scan?.bill ? matchBill(scan.bill, order).qty : {} });
+                  }}>
                     <option value="">Choose PO…</option>
                     {orders.map((o) => (
                       <option key={o._id} value={o._id}>
@@ -430,24 +487,31 @@ export function GateInward({ compact = false, refreshSignal = 0, onChanged }) {
               <span>Remarks</span>
               <input className="input" value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Seal no., packages, notes…" />
             </label>
+            {scan?.file && <label className="hr-field"><span>Bill date</span>
+              <input className="input" type="date" value={form.invoiceDate || ""} onChange={e => setForm({ ...form, invoiceDate: e.target.value })}/>
+            </label>}
           </div>
           {form.sourceType === "PURCHASE_ORDER" && selectedOrder && (
             <GateQuantities lines={selectedOrder.lines} qty={form.qty} onChange={(qty) => setForm({ ...form, qty })} />
           )}
+          {scan?.file && <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)}/>
+            I checked the supplier, PO, invoice number, vehicle and all delivered quantities against the photo.
+          </label>}
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button type="button" className="btn" onClick={() => setForm(null)}>
+            <button type="button" className="btn" onClick={cancelArrival}>
               Cancel
             </button>
             <button
               type="button"
               className="btn btn--primary"
-              disabled={busy || !form.vehicleNumber.trim() || (form.sourceType === "PURCHASE_ORDER" && !form.purchaseOrder)}
+              disabled={busy || (scan?.file && (!reviewed || !form.invoiceNo.trim() || !selectedOrder || !Object.values(form.qty).some(q => Number(q) > 0))) || !form.vehicleNumber.trim() || (form.sourceType === "PURCHASE_ORDER" && !form.purchaseOrder)}
               onClick={() => act(recordArrival, "Vehicle logged in — Store notified")}
             >
-              <CheckCircle2 size={14} /> {busy ? "Recording…" : "Record vehicle in"}
+              <CheckCircle2 size={14} /> {busy ? "Recording…" : scan?.file ? "Log entry & attach bill" : "Record vehicle in"}
             </button>
           </div>
-        </div>
+        </fieldset>
       )}
 
       <div className="hr-card">
