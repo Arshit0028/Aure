@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { scanBill, reviewedBill } from '../../services/gateBill.js';
 import express, { Router } from 'express';
 import multer from 'multer';
 import mongoose from 'mongoose';
@@ -39,6 +41,16 @@ export function installCostGate(app, { authenticate, requirePermission }) {
   g.get('/dashboard', R, run(async (req, res) => send(res, await gate.dashboard())));
   g.get('/inward', R, run(async (req, res) => send(res, await gate.inward(req.query))));
   g.get('/open-orders', R, run(async (req, res) => send(res, await gate.openOrders(req.query.search))));
+  const billUpload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fields: 1, fileSize: 3 * 1024 * 1024, fieldSize: 65536 } });
+  const scanLimit = rateLimit({ windowMs: 60000, limit: 12, keyGenerator: req => String(req.user._id),
+    message: { error: { message: 'Too many scans. Wait a minute or enter the bill manually.' } } });
+  g.post('/bill-preview', C, scanLimit, billUpload.single('file'), run(async (req, res) => {
+    send(res, await scanBill(req.file));
+  }));
+  g.post('/inward-bill', C, billUpload.single('file'), run(async (req, res) => {
+    const body = reviewedBill(req.body, req.file);
+    send(res, await gate.vehicleIn({ body, actor: req.user, bill: req.file }), 201);
+  }));
   g.post('/inward', C, json, run(async (req, res) => send(res, await gate.vehicleIn({ body: req.body, actor: req.user }), 201)));
   g.post('/inward/:id/out', U, json, run(async (req, res) => send(res, await gate.vehicleOut({ id: req.params.id, actor: req.user }))));
   g.post('/inward/:id/turn-away', U, json, run(async (req, res) => send(res, await gate.turnAway({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));

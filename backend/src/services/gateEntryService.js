@@ -1,3 +1,4 @@
+import { saveArrival } from './gateBill.js';
 import {
   GateEntry,
   PurchaseOrder,
@@ -73,7 +74,7 @@ export async function openPurchaseOrders({
     );
 }
 
-export async function createGateEntry({ payload = {}, actor }) {
+export async function createGateEntry({ payload = {}, actor, bill }) {
   const sourceType = payload.sourceType || "PURCHASE_ORDER";
 
   if (!payload.vehicleNumber) {
@@ -214,7 +215,7 @@ export async function createGateEntry({ payload = {}, actor }) {
     if (!exists) throw badRequest("Supplier not found.");
   }
 
-  const doc = await GateEntry.create({
+  const fields = {
     number: await nextNumber("GateEntry"),
     entryDate: payload.entryDate || new Date(),
     entryTime: payload.entryTime,
@@ -248,7 +249,8 @@ export async function createGateEntry({ payload = {}, actor }) {
     status: "POSTED",
     remarks: payload.remarks,
     createdBy: actor?._id,
-  });
+  };
+  const doc = await saveArrival(GateEntry, fields, bill, actor);
 
   await recordAudit({
     action: "CREATE",
