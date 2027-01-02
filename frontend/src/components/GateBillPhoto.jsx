@@ -5,7 +5,7 @@ import { matchBill } from "./gateBillMatch.js";
 export async function preparePhoto(file) {
   if (file.size > 20000000) throw new Error("Choose a photo under 20 MB.");
   if (file.size <= 3 * 1024 * 1024 && ["image/jpeg", "image/png"].includes(file.type)) return file;
-  const bitmap = await createImageBitmap(file).catch(() => null);
+  const bitmap = await window.createImageBitmap?.(file).catch(() => null);
   if (!bitmap) throw new Error("Use a JPEG or PNG photo.");
   const canvas = document.createElement("canvas");
   const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
